@@ -2319,9 +2319,9 @@ function taskDetail(id) {
   const statusField = canChangeStatus
     ? selectField('', 'status', ACTIVE_TASK_STATUSES, task.status, 'form="dialog-form" aria-label="状态"')
     : statusBadge(task.status);
-  const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${statusField}</div>`;
+  const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}<span data-task-planned-hours-badge>${plannedHoursBadge(task, '计划投入工时 ')}</span>${statusField}</div>`;
   const estimateField = canEditEstimate
-    ? `<div class="field"><label>预计工时（小时，选填）<input name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写"></label><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
+    ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>保存</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击保存生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
     : '';
   const fields = taskDetails(task, {
     editable: { proj: canEditProject, deviceType: false, pri: true, status: true, desc: canEditDetails },
@@ -2457,28 +2457,34 @@ function taskDetail(id) {
   }
   if (canEditEstimate) {
     const estField = form.elements.estimated_hours;
-    estField?.addEventListener('blur', () => {
+    const saveEstBtn = form.querySelector('[data-action-save-estimate]');
+    saveEstBtn?.addEventListener('click', () => {
       let latest;
       try { latest = getRow('tasks', task.id); } catch { return; }
+      formError(formMessage, '');
       const raw = estField.value.trim();
-      if (!raw) {
-        if ((latest.estimated_hours ?? null) === null) return;
-        void autoSave({ estimated_hours: null }, {
-          rollback: () => { try { estField.value = getRow('tasks', task.id).estimated_hours ?? ''; } catch { /* ignore */ } },
-          message: '预计工时已清空。'
-        });
+      let nextVal = null;
+      if (raw) {
+        nextVal = Number(raw);
+        if (!Number.isFinite(nextVal) || nextVal < 0.01 || nextVal !== Number(nextVal.toFixed(2))) {
+          formError(formMessage, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
+          return;
+        }
+      }
+      if (nextVal === (latest.estimated_hours ?? null)) {
+        toast('预计工时未变化。');
         return;
       }
-      const nextVal = Number(raw);
-      if (!Number.isFinite(nextVal) || nextVal < 0.01 || nextVal !== Number(nextVal.toFixed(2))) {
-        formError(formMessage, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
-        estField.value = latest.estimated_hours ?? '';
-        return;
-      }
-      if (nextVal === latest.estimated_hours) return;
+      saveEstBtn.disabled = true;
       void autoSave({ estimated_hours: nextVal }, {
         rollback: () => { try { estField.value = getRow('tasks', task.id).estimated_hours ?? ''; } catch { /* ignore */ } },
-        message: '预计工时已更新。'
+        message: nextVal === null ? '预计工时已清空。' : '预计工时已保存。'
+      }).finally(() => {
+        saveEstBtn.disabled = false;
+        const badgeWrap = dialog.querySelector('[data-task-planned-hours-badge]');
+        if (badgeWrap) {
+          try { badgeWrap.innerHTML = plannedHoursBadge(getRow('tasks', task.id), '计划投入工时 '); } catch { /* ignore */ }
+        }
       });
     });
   }
