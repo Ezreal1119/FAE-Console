@@ -2976,7 +2976,7 @@ function taskUploadHistorySection(task) {
   const exceptions = task.exception_count > 0 && !task.exception_active
     ? action('异常记录', 'task-exception-history', task.id, 'button') : '';
   const appendDelivery = task.status === '已完成' && task.canAppendDelivery
-    ? `<button type="button" class="button" data-action="task-attachment-append" data-id="${text(JSON.stringify([task.id, 'delivery']))}">补传交付文件</button>`
+    ? action('补传交付文件', 'task-attachment-append', JSON.stringify([task.id, 'delivery']), 'button primary')
     : '';
   const actions = uploads + changes + exceptions + appendDelivery;
   return actions ? `<div class="task-upload-history-bar">${actions}</div>` : '';

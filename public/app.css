@@ -516,6 +516,7 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .file-selected-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); font-size: .86rem; }
 .file-selected-list li span { min-width: 0; overflow-wrap: anywhere; }
 .task-upload-history-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-upload-history-bar > [data-action="task-attachment-append"] { margin-inline-start: auto; }
 .upload-history-list { display: grid; gap: 8px; max-block-size: min(55dvh, 420px); overflow-y: auto; overscroll-behavior: contain; margin-bottom: 8px; }
 .upload-history-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
 .upload-history-actions { display: flex; gap: 6px; flex-shrink: 0; }
