@@ -80,11 +80,15 @@ export function formatWorkingDuration(ms) {
 }
 
 export function taskTimings(task, at = Date.now()) {
-  if (task.completion_timings) return task.completion_timings;
   const completed = task.status === '已完成';
   const pending = task.status === '待规划';
   const end = completed ? Date.parse(task.completed_at) : at;
   const assigned = Date.parse(task.first_assigned_at);
+  const preciseCompletion = !completed || !/^\d{4}-\d{2}-\d{2}$/.test(task.completed_at);
+  const deliveryMs = preciseCompletion && Number.isFinite(assigned) && Number.isFinite(end) && assigned <= end
+    ? end - assigned
+    : null;
+  if (task.completion_timings) return { ...task.completion_timings, delivery_ms: deliveryMs };
   const recordedPlan = Date.parse(task.planning_confirmed_at ?? task.started_at);
   // Older tasks store the planning preview rounded to the minute.
   const planned = !task.planning_confirmed_at && recordedPlan < assigned && assigned - recordedPlan < minuteMs
@@ -100,7 +104,7 @@ export function taskTimings(task, at = Date.now()) {
   return {
     response_ms: duration(assigned, pending ? end : planned),
     execution_ms: pending ? null : duration(planned, end, executionDeduction),
-    delivery_ms: duration(assigned, end, deduction),
+    delivery_ms: deliveryMs,
     exception_ms: (task.exception_frozen_ms ?? 0) + activeFreeze
   };
 }

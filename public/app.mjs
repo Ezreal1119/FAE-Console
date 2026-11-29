@@ -155,15 +155,17 @@ function normalizeTask(row) {
   const originalLocalFile = row.attachPath && /^(?:[a-z]:[\\/]|[\\/])/i.test(row.attachPath);
   const startTime = formatPlanningTime(row.started_at) || sharedDate(row.start_time, row.start, row.created_at);
   const dueTime = formatPlanningTime(row.planned_due_at) || dateValue(row.due, row.created_at);
+  const endTime = /^\d{4}-\d{2}-\d{2}$/.test(row.completed_at) ? row.completed_at
+    : formatPlanningTime(row.completed_at) || sharedDate(row.end_time, row.end, row.created_at);
   const attachments = row.attachments ?? [];
   const files = originalLocalFile && row.attach && !attachments.some(file => file.kind === 'legacy')
     ? [...attachments, { id: null, kind: 'legacy', name: row.attach }]
     : attachments;
   return {
     ...row,
-    startTime, dueTime,
+    startTime, dueTime, endTime,
     startDate: startTime.slice(0, 10),
-    endDate: formatPlanningTime(row.completed_at).slice(0, 10) || sharedDate(row.end_time, row.end, row.created_at),
+    endDate: endTime.slice(0, 10),
     dueDate: dueTime.slice(0, 10),
     attachments: files
   };
@@ -664,7 +666,7 @@ const taskColumns = [
   { key: 'owner_name', label: '负责人', adminOnly: true, cell: task => `<td>${shown(task.owner_name)}</td>` },
   { key: 'startTime', label: '开始时间', sortKey: 'startTime', cell: task => `<td class="task-date">${shown(task.startTime)}</td>` },
   { key: 'dueTime', label: '计划完成时间', sortKey: 'dueTime', cell: taskDeadlineCell },
-  { key: 'endDate', label: '完成日期', sortKey: 'endDate', cell: task => `<td class="task-date">${shown(task.endDate)}</td>` },
+  { key: 'endDate', label: '完成时间', sortKey: 'endTime', cell: task => `<td class="task-date">${shown(task.endTime)}</td>` },
   ...taskListTimingFields.map(([key, label]) => ({
     key, label, sortKey: key, cell: (task, _isOverdue, _at, timings) =>
       `<td class="task-date">${taskTimingValue(task, key, timings[key])}</td>`
@@ -683,7 +685,7 @@ const taskDisplayFields = taskColumns;
 const requiredTaskFields = new Set(['code', 'proj', 'status']);
 const taskDisplayStorageKey = () => 'yxt-web-task-display-' + state.user.id;
 const taskSortDefaults = {
-  project_stage: 'ascending', pri: 'descending', dueTime: 'ascending', startTime: 'ascending', endDate: 'ascending',
+  project_stage: 'ascending', pri: 'descending', dueTime: 'ascending', startTime: 'ascending', endTime: 'ascending',
   ...Object.fromEntries(taskListTimingFields.map(([key]) => [key, 'descending']))
 };
 
@@ -2507,7 +2509,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
       isPlanning ? ['计划投入工时', plannedHoursBadge(task), true] : ['优先级', priorityBadge(task.pri), true]
     ] : []),
     ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
-    ...(isCompleted ? [['完成日期', task.endDate]] : []),
+    ...(isCompleted ? [['完成时间', task.endTime]] : []),
     ...(task.attachments.some(file => file.kind === 'legacy') ? [['历史附件', taskFiles(task, 'legacy'), true]] : [])
   ]);
   const demandSection = taskDemandSection(task, source, inDialog);

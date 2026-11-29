@@ -486,6 +486,23 @@ function taskTimingFields(db, task) {
   };
 }
 
+function migrateTaskDeliveryDuration(store) {
+  const updates = new Map();
+  for (const task of store.read().tasks) {
+    if (task.status !== '已完成' || !task.completion_timings) continue;
+    const { delivery_ms } = taskTimings({ ...task, first_assigned_at: firstTaskAssignment(task) });
+    if (delivery_ms !== task.completion_timings.delivery_ms) updates.set(task.id, delivery_ms);
+  }
+  if (updates.size === 0) return;
+  store.update(db => {
+    for (const task of db.tasks) {
+      if (updates.has(task.id)) {
+        task.completion_timings = { ...task.completion_timings, delivery_ms: updates.get(task.id) };
+      }
+    }
+  });
+}
+
 function activeTaskException(db, taskId) {
   const last = db.taskExceptions?.[taskId]?.rows.at(-1);
   return last && last.ended_at == null ? last : null;
@@ -1152,6 +1169,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
   }
   migrateTaskOverdue(store);
   migrateDevelopmentTasksToPlanning(store);
+  migrateTaskDeliveryDuration(store);
 
   return {
     query(user, { table, op, eq, payload }) {

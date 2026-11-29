@@ -49,13 +49,38 @@ test('completion uses the confirmed planning time and saves the calculation on t
   assert.equal(started.planned_due_at, timestamp('2026-11-27T16:29:00'));
   setTime('2026-11-27T15:30:00');
   const preview = taskTimings(started);
-  assert.deepEqual(preview, { response_ms: 299 * minute, execution_ms: minute, delivery_ms: 5 * hour, exception_ms: 0 });
+  assert.deepEqual(preview, { response_ms: 299 * minute, execution_ms: minute, delivery_ms: 390 * minute, exception_ms: 0 });
   const { task: completed } = records.completeTask(assignee, {
     taskId: task.id, expectedVersion: started.version, changes: { result: '已交付' }, hours: 999
   });
   assert.equal(completed.hours, undefined);
   assert.deepEqual(completed.completion_timings, preview);
   assert.deepEqual(taskTimings(completed, Date.now() + hour), preview);
+});
+
+test('existing completion snapshots use calendar time for delivery without changing the recorded working durations', t => {
+  const { store } = fixture(t, '2026-11-30T11:00:00');
+  const recorded = { response_ms: 30 * minute, execution_ms: 15 * minute, delivery_ms: 45 * minute, exception_ms: 15 * minute };
+  const completed = {
+    status: '已完成', task_kind: 'L', creator_id: dispatcher.id, assignee_id: assignee.id,
+    created_at: timestamp('2026-11-27T18:00:00'), completed_at: timestamp('2026-11-30T10:00:00'),
+    completion_timings: recorded
+  };
+  const expected = { ...recorded, delivery_ms: 64 * hour };
+  assert.deepEqual(taskTimings({ ...completed, first_assigned_at: completed.created_at }), expected);
+  store.update(db => {
+    db.tasks.push(
+      { ...completed, id: db.seq.task++, code: 'L-RECORDED' },
+      { ...completed, id: db.seq.task++, code: 'L-DATE-ONLY', completed_at: undefined, end_time: '2026-11-30' }
+    );
+  });
+  const records = openRecords(store);
+  const stored = store.read().tasks;
+  assert.deepEqual(stored[0].completion_timings, expected);
+  assert.deepEqual(stored[1].completion_timings, { ...recorded, delivery_ms: null });
+  assert.deepEqual(records.query(dispatcher, { table: 'tasks', op: 'select', eq: ['id', stored[0].id] }).data[0].completion_timings, expected);
+  openRecords(store);
+  assert.deepEqual(store.read().tasks.map(task => task.completion_timings), stored.map(task => task.completion_timings));
 });
 
 test('working durations include the last Saturday and separate rejected exceptions from deductions', () => {
@@ -69,10 +94,10 @@ test('working durations include the last Saturday and separate rejected exceptio
   };
   const at = time('2026-11-28T10:00:00');
   assert.deepEqual(taskTimings(task, at), {
-    response_ms: hour, execution_ms: hour, delivery_ms: 2 * hour, exception_ms: 3 * hour
+    response_ms: hour, execution_ms: hour, delivery_ms: 19 * hour, exception_ms: 3 * hour
   });
   assert.deepEqual(taskTimings({ ...task, exception_active: null, exception_frozen_ms: 3 * hour }, at), {
-    response_ms: hour, execution_ms: 2 * hour, delivery_ms: 3 * hour, exception_ms: 3 * hour
+    response_ms: hour, execution_ms: 2 * hour, delivery_ms: 19 * hour, exception_ms: 3 * hour
   });
   assert.equal(taskTimings({ ...task, status: '已完成', hours: 42 }).delivery_ms, null);
   assert.equal(taskTimings({ ...task, status: '待规划' }, at).execution_ms, null);
@@ -103,7 +128,7 @@ test('completion deducts resolved exceptions while retaining rejected time in th
     taskId, expectedVersion: rejected.version, changes: { result: '已交付' }
   });
   assert.deepEqual(task.completion_timings, {
-    response_ms: 30 * minute, execution_ms: 135 * minute, delivery_ms: 165 * minute, exception_ms: 45 * minute
+    response_ms: 30 * minute, execution_ms: 135 * minute, delivery_ms: 3 * hour, exception_ms: 45 * minute
   });
   assert.equal(task.overdue_ms, 75 * minute);
 });
