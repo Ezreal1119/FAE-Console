@@ -16,7 +16,7 @@ const guidelinesBody = $('#guidelines-dialog-body');
 const guidelinesConfirm = $('#confirm-guidelines');
 const guidelinesScrollHint = $('#guidelines-scroll-hint');
 const STATUS = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成'];
-const TASK_STATUS_FILTERS = ['未完成', ...STATUS];
+const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', '已完成'];
 const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
@@ -29,7 +29,7 @@ const projectPages = ['projects', 'projectDetail', 'projectConfig'];
 const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfig: 'project-config' };
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980'];
 const defaultFilters = {
-  taskQuery: '', taskStatus: '未完成', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine',
+  taskQuery: '', taskStatus: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine',
   demandQuery: '', demandType: '', approvalQuery: '', approvalStatus: '',
   projectApprovalQuery: '', projectApprovalStatus: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
@@ -174,10 +174,32 @@ function weekRange() {
   return [isoDate(from), isoDate(to)];
 }
 function inWeek(value, [from, to]) { return value >= from && value <= to; }
-function overdue(task, at = Date.now()) {
-  if (task.status === '已完成' || !task.dueTime) return false;
+function taskDeadlineMs(task) {
   const deadline = Date.parse(task.planned_due_at);
-  return Number.isFinite(deadline) ? at > deadline : task.dueDate < formatPlanningTime(new Date(at).toISOString()).slice(0, 10);
+  if (Number.isFinite(deadline)) return deadline;
+  if (task.dueDate) {
+    const fallback = Date.parse(task.dueDate + 'T23:59:59+08:00');
+    if (Number.isFinite(fallback)) return fallback;
+  }
+  return null;
+}
+function overdueMs(task, at = Date.now()) {
+  if (task.status === '已完成' || !task.dueTime) return 0;
+  const deadline = taskDeadlineMs(task);
+  if (deadline === null) return 0;
+  return at > deadline ? at - deadline : 0;
+}
+function overdue(task, at = Date.now()) {
+  return overdueMs(task, at) > 0;
+}
+function formatOverdueDuration(ms) {
+  const totalMinutes = Math.max(1, Math.floor(ms / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}分钟`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours < 24) return `${totalHours}小时`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours ? `${days}天${remHours}小时` : `${days}天`;
 }
 function assignedToMe(task) { return same(task.assignee_id, state.user.id); }
 function canEditTask(task) { return admin() || same(task.creator_id ?? task.owner_id, state.user.id); }
@@ -679,9 +701,30 @@ function taskSortValue(task, key) {
   const hours = Number(value);
   return Number.isFinite(hours) ? hours : null;
 }
+function defaultTaskSort(tasks) {
+  const at = Date.now();
+  const rank = task => {
+    if (task.status === '已完成') return 3;
+    if (overdue(task, at)) return 0;
+    if (taskDeadlineMs(task) !== null) return 1;
+    return 2;
+  };
+  const createdMs = task => Date.parse(task.created_at) || 0;
+  return [...tasks].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 0 || ra === 1) {
+      const da = taskDeadlineMs(a) ?? Infinity;
+      const db = taskDeadlineMs(b) ?? Infinity;
+      if (da !== db) return da - db;
+    }
+    return (createdMs(b) - createdMs(a)) || (b.id - a.id);
+  });
+}
 function sortedTaskList() {
   const tasks = filteredTasks();
-  if (!state.taskSort) return tasks;
+  if (!state.taskSort) return defaultTaskSort(tasks);
   const { key, direction } = state.taskSort;
   const multiplier = direction === 'ascending' ? 1 : -1;
   return tasks.sort((a, b) => {
@@ -705,15 +748,22 @@ function taskFiles(task, kind, { allowAppend = true } = {}) {
   if (canAppend) links.push(action('补传' + attachmentLabels[kind], 'task-attachment-append', JSON.stringify([task.id, kind]), 'link'));
   return links.join('') || '—';
 }
-function taskDeadlineCell(task, isOverdue) {
-  return `<td data-task-deadline="${text(task.id)}" class="task-date task-due-date${isOverdue ? ' text-red' : ''}">${shown(task.dueTime)}</td>`;
+function taskDeadlineMarkup(task, at = Date.now()) {
+  const ms = overdueMs(task, at);
+  if (ms > 0) {
+    return `<div class="task-due-wrap"><span>${shown(task.dueTime)}</span><span class="overdue-badge">已逾期：${text(formatOverdueDuration(ms))}</span></div>`;
+  }
+  return shown(task.dueTime);
+}
+function taskDeadlineCell(task, isOverdue, at = Date.now()) {
+  return `<td data-task-deadline="${text(task.id)}" class="task-date task-due-date${isOverdue ? ' text-red' : ''}">${taskDeadlineMarkup(task, at)}</td>`;
 }
 function taskRows(tasks) {
   const columns = visibleTaskColumns();
   const at = Date.now();
   return tasks.map(task => {
     const isOverdue = overdue(task, at);
-    return `<tr>${columns.map(column => column.cell(task, isOverdue)).join('')}</tr>`;
+    return `<tr>${columns.map(column => column.cell(task, isOverdue, at)).join('')}</tr>`;
   }).join('');
 }
 function updateTaskOverdueIndicators() {
@@ -722,7 +772,9 @@ function updateTaskOverdueIndicators() {
   for (const cell of content.querySelectorAll('[data-task-deadline]')) {
     const task = state.tasks.find(row => same(row.id, cell.dataset.taskDeadline));
     if (!task) continue;
-    cell.classList.toggle('text-red', overdue(task, at));
+    const isOver = overdue(task, at);
+    cell.classList.toggle('text-red', isOver);
+    cell.innerHTML = taskDeadlineMarkup(task, at);
   }
 }
 function tasksPage() {
@@ -4401,6 +4453,186 @@ $('#auth-form').addEventListener('submit', async event => {
     submit.disabled = false;
   }
 });
+
+const customSelectChevron = '<svg class="custom-select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6.25L8 10.25L12 6.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const customSelectCheck = '<svg class="custom-select-check" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.2L6.5 11.2L12.5 5.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+let activeCustomSelect = null;
+
+function closeActiveCustomSelect() {
+  if (!activeCustomSelect) return;
+  const { menu, trigger, cleanup } = activeCustomSelect;
+  activeCustomSelect = null;
+  menu.remove();
+  trigger.setAttribute('aria-expanded', 'false');
+  cleanup?.();
+}
+
+function enhanceSelect(select) {
+  if (!select || select.dataset.customSelect === '1' || select.multiple || select.size > 1) return;
+  select.dataset.customSelect = '1';
+  const wrap = document.createElement('div');
+  wrap.className = 'custom-select';
+  select.parentNode?.insertBefore(wrap, select);
+  wrap.appendChild(select);
+  select.classList.add('custom-select-native');
+  select.tabIndex = -1;
+  select.setAttribute('aria-hidden', 'true');
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'custom-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  if (select.getAttribute('aria-label')) trigger.setAttribute('aria-label', select.getAttribute('aria-label'));
+  trigger.innerHTML = `<span class="custom-select-value"></span>${customSelectChevron}`;
+  wrap.appendChild(trigger);
+  const valueEl = trigger.querySelector('.custom-select-value');
+
+  function sync() {
+    const chosen = select.selectedOptions?.[0] ?? select.options[select.selectedIndex] ?? null;
+    valueEl.textContent = chosen ? chosen.textContent : '';
+    valueEl.classList.toggle('is-placeholder', Boolean(chosen && chosen.disabled && chosen.value === ''));
+    trigger.disabled = select.disabled;
+  }
+  sync();
+  select.addEventListener('change', sync);
+  const attrObserver = new MutationObserver(sync);
+  attrObserver.observe(select, { attributes: true, attributeFilter: ['disabled'], childList: true, subtree: true });
+
+  function open() {
+    if (select.disabled) return;
+    if (activeCustomSelect?.select === select) {
+      closeActiveCustomSelect();
+      return;
+    }
+    closeActiveCustomSelect();
+    const menu = document.createElement('ul');
+    menu.className = 'custom-select-menu';
+    menu.setAttribute('role', 'listbox');
+    const items = [...select.options];
+    let activeIndex = Math.max(0, items.findIndex(opt => opt.selected && !opt.disabled));
+    menu.innerHTML = items.map((opt, idx) =>
+      `<li class="custom-select-option${idx === activeIndex ? ' is-active' : ''}" role="option" data-idx="${idx}" aria-selected="${opt.selected}"${opt.disabled ? ' aria-disabled="true"' : ''}><span>${text(opt.textContent)}</span>${customSelectCheck}</li>`
+    ).join('');
+    const host = select.closest('dialog[open]') || document.body;
+    host.appendChild(menu);
+
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = Math.max(rect.width, 132);
+    menu.style.minWidth = `${Math.round(menuWidth)}px`;
+    const menuRect = menu.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const openUp = spaceBelow < Math.min(menuRect.height, 260) && spaceAbove > spaceBelow;
+    const top = openUp
+      ? Math.max(8, rect.top - Math.min(menuRect.height, 260) - 6)
+      : Math.min(window.innerHeight - 40, rect.bottom + 6);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(menuRect.width, menuWidth) - 8));
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.left = `${Math.round(left)}px`;
+    trigger.setAttribute('aria-expanded', 'true');
+    menu.children[activeIndex]?.scrollIntoView({ block: 'nearest' });
+
+    function choose(index) {
+      const opt = items[index];
+      if (!opt || opt.disabled) return;
+      const changed = select.value !== opt.value;
+      select.value = opt.value;
+      sync();
+      closeActiveCustomSelect();
+      trigger.focus({ preventScroll: true });
+      if (changed) select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function move(delta) {
+      if (!items.length) return;
+      let next = activeIndex;
+      for (let i = 0; i < items.length; i++) {
+        next = (next + delta + items.length) % items.length;
+        if (!items[next].disabled) break;
+      }
+      menu.children[activeIndex]?.classList.remove('is-active');
+      activeIndex = next;
+      const node = menu.children[activeIndex];
+      if (node) {
+        node.classList.add('is-active');
+        node.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    menu.addEventListener('mousedown', event => event.preventDefault());
+    menu.addEventListener('click', event => {
+      const li = event.target.closest('[data-idx]');
+      if (li) choose(Number(li.dataset.idx));
+    });
+
+    const onDocDown = event => {
+      if (!menu.contains(event.target) && !trigger.contains(event.target)) closeActiveCustomSelect();
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeActiveCustomSelect();
+        trigger.focus({ preventScroll: true });
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        move(1);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        move(-1);
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        choose(activeIndex);
+      }
+    };
+    const onScroll = event => {
+      if (event.target instanceof Node && menu.contains(event.target)) return;
+      closeActiveCustomSelect();
+    };
+    document.addEventListener('mousedown', onDocDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', closeActiveCustomSelect);
+    window.addEventListener('scroll', onScroll, true);
+
+    activeCustomSelect = {
+      select, menu, trigger,
+      cleanup: () => {
+        document.removeEventListener('mousedown', onDocDown, true);
+        document.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('resize', closeActiveCustomSelect);
+        window.removeEventListener('scroll', onScroll, true);
+      }
+    };
+  }
+
+  trigger.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    open();
+  });
+  trigger.addEventListener('keydown', event => {
+    if (activeCustomSelect?.select === select) return;
+    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      open();
+    }
+  });
+}
+
+function enhanceSelectsIn(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  if (root.tagName === 'SELECT') enhanceSelect(root);
+  root.querySelectorAll('select:not([data-custom-select="1"])').forEach(enhanceSelect);
+}
+
+new MutationObserver(mutations => {
+  for (const mutation of mutations) {
+    for (const node of mutation.addedNodes) {
+      if (node.nodeType === 1) enhanceSelectsIn(node);
+    }
+  }
+}).observe(document.body, { childList: true, subtree: true });
+enhanceSelectsIn(document.body);
 
 try {
   const result = await request('/api/me', { silentSession: true });
