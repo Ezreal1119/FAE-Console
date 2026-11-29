@@ -889,7 +889,7 @@ function taskDeadlineCountdown(due, at) {
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
   const minutes = totalMinutes % 60;
-  const duration = [days && `${days}天`, hours && `${hours}小时`, `${minutes}分`].filter(Boolean).join('-');
+  const duration = [days && `${days}天`, hours && `${hours}小时`, `${minutes}分`].filter(Boolean).join('');
   return { label: `${overdue ? '已超时' : '剩余'} ${duration}`, overdue };
 }
 function updateTaskClocks() {
