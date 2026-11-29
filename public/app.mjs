@@ -3028,19 +3028,23 @@ function taskForm(demand) {
   const priorityField = isDispatch
     ? `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => option(item, priority, `${item}（${PRIORITY_BUFFER_HOURS[item]}小时余量）`)).join('')}</select></label>`
     : selectField('优先级', 'pri', PRIORITY, priority);
+  const defaultDeviceType = isDispatch ? (demand.project_device_type ?? null) : null;
   const deviceTypeField = lockedDeviceType
     ? `<label>设备类型<input type="text" value="${text(lockedDeviceType)}" readonly disabled></label>`
     : taskOptionField('device_type', isDispatch);
+  const estimatedHoursField = isDispatch
+    ? field('预计工时（小时，选填）', 'estimated_hours', defaultEstimatedHours, 'type="number" min="0.01" step="0.01" inputmode="decimal"')
+    : '';
   const fields = identityFields +
-    `<div class="form-grid">${kindField}${priorityField}${deviceTypeField}</div>` +
-    (isDispatch ? field('预计工时（小时，选填）', 'estimated_hours', defaultEstimatedHours, 'type="number" min="0.01" step="0.01" inputmode="decimal"') : '') +
+    `<div class="form-grid">${kindField}${priorityField}${deviceTypeField}${estimatedHoursField}</div>` +
     area(isDispatch ? '任务描述' : '任务描述（必填）', 'desc', demand?.descr, !isDispatch) +
     choiceStatus;
   let project, owner, loadChoices;
   let defaultOwnerApplied = false;
   const form = modalForm(demand ? '派发任务' : '新建任务', demand?.code || '', fields, async values => {
     const formUser = state.user;
-    const patch = lockedDeviceType ? { device_type: lockedDeviceType } : taskOptions.changes();
+    const selectedDeviceType = lockedDeviceType ?? taskOptions.value('device_type');
+    const patch = selectedDeviceType ? { device_type: selectedDeviceType } : {};
     if (!isDispatch) {
       const proj = project.value();
       if (proj !== null) patch.proj = proj;
@@ -3072,7 +3076,7 @@ function taskForm(demand) {
     }
     toast(demand ? '任务已派发。' : '任务已创建。');
   }, { submit: demand ? '派发任务' : '保存' });
-  const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, {}, ['device_type']);
+  const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, { device_type: defaultDeviceType }, ['device_type']);
   if (!isDispatch) {
     project = bindChoice(form.querySelector('[data-choice=proj]'), { value: null, label: '' }, { allowCustom: true });
   }
