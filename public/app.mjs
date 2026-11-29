@@ -2311,6 +2311,7 @@ function taskDetail(id) {
   const isAssignee = assignedToMe(task);
   const isPlanning = task.status === '待规划';
   const canEditDetails = canEditTask(task);
+  const canEditEstimate = isPlanning && task.canEditEstimatedHours;
   const canEditProject = canEditDetails && task.demand_id == null;
   const canChangeStatus = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
   const optionKinds = [];
@@ -2319,10 +2320,14 @@ function taskDetail(id) {
     ? selectField('', 'status', ACTIVE_TASK_STATUSES, task.status, 'form="dialog-form" aria-label="状态"')
     : statusBadge(task.status);
   const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${statusField}</div>`;
+  const estimateField = canEditEstimate
+    ? `<div class="field"><label>预计工时（小时，选填）<input name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写"></label><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
+    : '';
   const fields = taskDetails(task, {
     editable: { proj: canEditProject, deviceType: false, pri: true, status: true, desc: canEditDetails },
     hideOwner
   }) +
+    estimateField +
     (canEditDetails ? area('任务描述', 'desc', task.desc, false) : '') +
     (canChangeStatus ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
@@ -2448,6 +2453,33 @@ function taskDetail(id) {
         rollback: () => { try { statusSelect.value = getRow('tasks', task.id).status; } catch { /* ignore */ } },
         message: '任务状态已更新。'
       }).finally(() => { statusSelect.disabled = false; });
+    });
+  }
+  if (canEditEstimate) {
+    const estField = form.elements.estimated_hours;
+    estField?.addEventListener('blur', () => {
+      let latest;
+      try { latest = getRow('tasks', task.id); } catch { return; }
+      const raw = estField.value.trim();
+      if (!raw) {
+        if ((latest.estimated_hours ?? null) === null) return;
+        void autoSave({ estimated_hours: null }, {
+          rollback: () => { try { estField.value = getRow('tasks', task.id).estimated_hours ?? ''; } catch { /* ignore */ } },
+          message: '预计工时已清空。'
+        });
+        return;
+      }
+      const nextVal = Number(raw);
+      if (!Number.isFinite(nextVal) || nextVal < 0.01 || nextVal !== Number(nextVal.toFixed(2))) {
+        formError(formMessage, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
+        estField.value = latest.estimated_hours ?? '';
+        return;
+      }
+      if (nextVal === latest.estimated_hours) return;
+      void autoSave({ estimated_hours: nextVal }, {
+        rollback: () => { try { estField.value = getRow('tasks', task.id).estimated_hours ?? ''; } catch { /* ignore */ } },
+        message: '预计工时已更新。'
+      });
     });
   }
   if (canEditDetails) {
@@ -2956,11 +2988,31 @@ function updateStartDialogDuePreview() {
 
 function confirmTaskStart(plan, task, draftHours) {
   const input = taskStartDialog.querySelector('[name=plan_hours]');
+  const arrows = taskStartDialog.querySelector('.plan-hours-arrows');
+  const lockNote = $('#task-start-lock-note');
   const priority = normalizeTaskPriority(plan.task?.pri ?? task.pri) || '中';
+  const lockedHours = plan.task?.estimated_hours ?? task.estimated_hours ?? null;
+  const dispatcherName = plan.task?.dispatched_by_name || task.dispatched_by_name || '派发人';
   startDialogContext = { startedAt: plan.startedAt, priority };
   $('#task-start-priority').innerHTML = priorityBadge(priority);
   $('#task-start-time').textContent = formatPlanningTime(plan.startedAt);
-  input.value = draftHours ?? task.planned_hours ?? task.estimated_hours ?? '';
+  if (lockedHours != null) {
+    input.value = String(lockedHours);
+    input.readOnly = true;
+    if (arrows) arrows.hidden = true;
+    if (lockNote) {
+      lockNote.textContent = `该计划投入工时已由「${dispatcherName}」设定并锁定，如需调整请联系派发人修改。`;
+      lockNote.hidden = false;
+    }
+  } else {
+    input.value = draftHours ?? task.planned_hours ?? '';
+    input.readOnly = false;
+    if (arrows) arrows.hidden = false;
+    if (lockNote) {
+      lockNote.textContent = '';
+      lockNote.hidden = true;
+    }
+  }
   input.setCustomValidity('');
   updateStartDialogDuePreview();
   taskStartDialog.returnValue = 'cancel';
@@ -3037,6 +3089,7 @@ function taskForm(demand) {
     : '';
   const fields = identityFields +
     `<div class="form-grid">${kindField}${priorityField}${deviceTypeField}${estimatedHoursField}</div>` +
+    (isDispatch ? '<p class="muted text-small" data-dispatch-estimate-note style="margin:-4px 0 0;"></p>' : '') +
     area(isDispatch ? '任务描述' : '任务描述（必填）', 'desc', demand?.descr, !isDispatch) +
     choiceStatus;
   let project, owner, loadChoices;
@@ -3077,6 +3130,32 @@ function taskForm(demand) {
     toast(demand ? '任务已派发。' : '任务已创建。');
   }, { submit: demand ? '派发任务' : '保存' });
   const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, { device_type: defaultDeviceType }, ['device_type']);
+  if (isDispatch) {
+    const estInput = form.elements.estimated_hours;
+    const priSelect = form.elements.pri;
+    const noteEl = form.querySelector('[data-dispatch-estimate-note]');
+    const updateDispatchEstimateNote = () => {
+      if (!noteEl) return;
+      const raw = estInput?.value?.trim() || '';
+      if (!raw) {
+        noteEl.textContent = '预计工时选填：留空由负责人开始规划时自行填写；填写后负责人开始规划时将锁定不可修改，在负责人规划前可在任务详情中修改或留空。';
+        return;
+      }
+      const hours = Number(raw);
+      if (!Number.isFinite(hours) || hours < 0.01 || hours !== Number(hours.toFixed(2))) {
+        noteEl.textContent = '请输入有效的预计工时（最小 0.01 小时，最多两位小数）。';
+        return;
+      }
+      const claimAt = new Date(Date.now() + 2 * 3600_000).toISOString();
+      const due = plannedCompletion(claimAt, hours, priSelect?.value || priority);
+      noteEl.textContent = due
+        ? `如果负责人在 2 小时内认领任务，预计可在 ${formatPlanningTime(due)} 之前完成。填写后负责人开始规划时将锁定不可修改（规划前可在任务详情中修改或留空，规划后仅可通过审批延长交期）。`
+        : '预计工时超出可计算范围。';
+    };
+    estInput?.addEventListener('input', updateDispatchEstimateNote);
+    priSelect?.addEventListener('change', updateDispatchEstimateNote);
+    updateDispatchEstimateNote();
+  }
   if (!isDispatch) {
     project = bindChoice(form.querySelector('[data-choice=proj]'), { value: null, label: '' }, { allowCustom: true });
   }

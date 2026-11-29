@@ -14,7 +14,7 @@ const fields = {
   tasks: {
     proj: 100, owner_name: 100, assignee_id: 0, status: 20, pri: 20, due: 10, start: 10, end: 10,
     device_type: 100,
-    start_time: 10, end_time: 10, hours: 0, planned_hours: 0, result: 10000, desc: 10000
+    start_time: 10, end_time: 10, hours: 0, planned_hours: 0, estimated_hours: 0, result: 10000, desc: 10000
   },
   demands: { proj: 100, descr: 10000, proposer: 100, dispatcher_id: 0 }
 };
@@ -39,6 +39,7 @@ const taskHistoryFieldLabels = {
   device_type: '设备类型',
   pri: '优先级',
   status: '状态',
+  estimated_hours: '预计工时',
   desc: '任务描述'
 };
 
@@ -62,6 +63,7 @@ function taskFieldDiffs(before, after, keys = Object.keys(taskHistoryFieldLabels
     if (prev === next) continue;
     const label = taskHistoryFieldLabels[key];
     if (key === 'desc') changes.push(`修改${label}`);
+    else if (key === 'estimated_hours') changes.push(`${label}：${prev != null ? prev + 'h' : '空'} → ${next != null ? next + 'h' : '空'}`);
     else changes.push(`${label}：${prev || '空'} → ${next || '空'}`);
   }
   return changes;
@@ -87,6 +89,11 @@ function cleanFields(table, payload) {
     if (key === 'hours' || key === 'planned_hours') {
       if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
         throw new RequestError(400, key === 'hours' ? '投入工时须为非负数。' : '计划工时须为非负数。');
+      }
+      patch[key] = value;
+    } else if (key === 'estimated_hours') {
+      if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value !== Number(value.toFixed(2)))) {
+        throw new RequestError(400, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
       }
       patch[key] = value;
     } else if (key === 'assignee_id' || key === 'dispatcher_id') {
@@ -290,7 +297,6 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
   const deviceType = project.device_type ?? null;
   const estimatedHours = typeof reqRow.planned_hours === 'number' && Number.isFinite(reqRow.planned_hours) && reqRow.planned_hours > 0
     ? Number(reqRow.planned_hours.toFixed(2)) : null;
-  const due = estimatedHours != null ? plannedCompletion(timestamp, estimatedHours, defaultPriority) : null;
   const taskPatch = {
     assignee_id: npiId,
     proj: project.name,
@@ -298,7 +304,7 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
     pri: defaultPriority,
     desc: demand.descr,
     estimated_hours: estimatedHours,
-    ...(due ? { status: '开发中', started_at: timestamp, planned_hours: estimatedHours, planned_due_at: due } : { status: '待规划' })
+    status: '待规划'
   };
   const taskRow = insertRecord(db, dispatcher, 'tasks', taskPatch, recordTaskChange, {
     demand_id: demand.id,
@@ -330,14 +336,14 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
       filePart = `；上传交付文件：${deliveryFiles.map(file => file.name).join('、')}`;
     }
   }
-  appendTaskHistory(db, dispatcher, taskRow.id, (due
-    ? `从项目需求自动派发并开始规划（负责人：${taskRow.owner_name}，计划投入工时：${estimatedHours}h）`
+  appendTaskHistory(db, dispatcher, taskRow.id, (estimatedHours != null
+    ? `从项目需求自动派发任务（负责人：${taskRow.owner_name}，预设预计工时：${estimatedHours}h）`
     : `从项目需求自动派发任务（负责人：${taskRow.owner_name}）`) + filePart);
   notifyUsers(db, [npiId], {
     category: 'task_notice',
     event: 'assigned',
     title: `收到新的项目任务：${taskRow.code}`,
-    body: `项目「${project.name}（${project.project_type || DEFAULT_PROJECT_TYPE}）」已自动派发任务「${taskRow.code}」给你${due ? `（已自动开始规划，计划工时 ${estimatedHours}h）` : ''}。`,
+    body: `项目「${project.name}（${project.project_type || DEFAULT_PROJECT_TYPE}）」已自动派发任务「${taskRow.code}」给你${estimatedHours != null ? `（预设预计工时 ${estimatedHours}h，请及时开始规划）` : '，请及时开始规划'}。`,
     actor_name: '管理员',
     target_type: 'task',
     target_id: taskRow.id
@@ -477,6 +483,7 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
     canAppendDelivery: canAppendAttachment(user, task, 'delivery'),
     canDeleteDelivery: canDeleteDeliveryAttachment(user, task),
     canExtend: canExtendTask(db, user, task),
+    canEditEstimatedHours: canEditEstimatedHours(db, user, task),
     hasPendingExtension,
     history_count: historyCount,
     project_stage: resolvedProject ? (resolvedProject.stage || defaultProjectStage) : null,
@@ -540,6 +547,17 @@ function appendMessages(db, recipientIds, { category, event, title, body, actor_
     db.messages.unshift(message);
     enqueueDirectMessage?.(db, message);
   }
+}
+
+function canEditEstimatedHours(db, user, task) {
+  if (task.status !== '待规划') return false;
+  if (isDemandApprover(user, db)) return true;
+  if ((task.creator_id ?? task.owner_id) === user.id) return true;
+  if (isAdmin(user)) {
+    const project = resolveProjectForRecord(db, task.project_id, task.proj);
+    if (project && validId(project.npi_manager_id) && project.npi_manager_id === user.id) return true;
+  }
+  return false;
 }
 
 function canExtendTask(db, user, task) {
@@ -1086,6 +1104,15 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           let taskBefore = null;
           if (table === 'tasks') {
             const current = list[index].status;
+            if (Object.hasOwn(patch, 'estimated_hours')) {
+              if (!canEditEstimatedHours(db, user, list[index])) {
+                throw new RequestError(403, '仅任务派发人或审批人可在待规划阶段修改预计工时。');
+              }
+              if (patch.estimated_hours != null &&
+                  !plannedCompletion(now(), patch.estimated_hours, normalizeTaskPriority(list[index].pri) || defaultPriority)) {
+                throw new RequestError(400, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
+              }
+            }
             if (Object.hasOwn(patch, 'status') && patch.status !== current) {
               if (list[index].assignee_id !== user.id) {
                 throw new RequestError(403, '只有当前任务负责人可以切换任务状态。');
@@ -1095,7 +1122,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               }
             }
             const t = list[index];
-            taskBefore = { proj: t.proj, device_type: t.device_type, pri: normalizeTaskPriority(t.pri), status: t.status, desc: t.desc };
+            taskBefore = {
+              proj: t.proj, device_type: t.device_type, pri: normalizeTaskPriority(t.pri),
+              status: t.status, estimated_hours: t.estimated_hours ?? null, desc: t.desc
+            };
           }
           const updated = applyPatch(db, user, table, list[index], patch, recordTaskChange);
           if (taskBefore) {
@@ -1109,6 +1139,22 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                 event: 'desc_updated',
                 title: `任务描述已更新：${updated.row.code}`,
                 body: `${actorName} 更新了任务「${updated.row.code}」${updated.row.proj ? `（${updated.row.proj}）` : ''}的任务描述，请及时查看。`,
+                actor_name: actorName,
+                target_type: 'task',
+                target_id: updated.row.id
+              });
+            }
+            if ((taskBefore.estimated_hours ?? null) !== (updated.row.estimated_hours ?? null) &&
+                validId(updated.row.assignee_id) && updated.row.assignee_id !== user.id) {
+              const actorName = displayName(db, user);
+              const nextEst = updated.row.estimated_hours;
+              notifyUsers(db, [updated.row.assignee_id], {
+                category: 'task_notice',
+                event: 'estimated_hours_updated',
+                title: `任务预计工时已更新：${updated.row.code}`,
+                body: nextEst != null
+                  ? `${actorName} 已将任务「${updated.row.code}」的预计工时设为 ${nextEst}h，开始规划时将按此工时锁定。`
+                  : `${actorName} 已清空任务「${updated.row.code}」的预计工时，开始规划时可由你自行填写。`,
                 actor_name: actorName,
                 target_type: 'task',
                 target_id: updated.row.id
@@ -1238,7 +1284,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       checkTaskPeople(changes, false);
       if (Object.hasOwn(patch, 'pri')) throw new RequestError(400, '开始规划时优先级为只读。');
       if (Object.hasOwn(patch, 'device_type')) throw new RequestError(400, '任务派发后设备类型不可修改。');
-      if (['status', 'hours', 'result'].some(field => Object.hasOwn(patch, field))) {
+      if (['status', 'hours', 'result', 'estimated_hours'].some(field => Object.hasOwn(patch, field))) {
         throw new RequestError(400, '开始任务时只填写计划投入工时。');
       }
       const { row } = store.update(db => {
@@ -1247,6 +1293,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           throw new RequestError(409, '规划凭证已失效，请刷新并重新打开开始规划。');
         }
         if (!changeable(db, user, 'tasks', task, 'update', patch)) throw new RequestError(403, '你没有权限修改这些任务信息。');
+        if (task.estimated_hours != null && plannedHours !== task.estimated_hours) {
+          throw new RequestError(400, '该任务的计划投入工时已由派发人设定并锁定，如需调整请联系派发人修改。');
+        }
         const startedAt = new Date(minute * 60_000).toISOString();
         const priority = normalizeTaskPriority(task.pri);
         const due = plannedCompletion(startedAt, plannedHours, TASK_PRIORITIES.includes(priority) ? priority : defaultPriority);
@@ -1289,7 +1338,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!patch.result) throw new RequestError(400, '请填写完成结果。');
       if (Object.hasOwn(patch, 'pri')) throw new RequestError(400, '任务派发后优先级不可修改。');
       if (Object.hasOwn(patch, 'device_type')) throw new RequestError(400, '任务派发后设备类型不可修改。');
-      if (Object.hasOwn(patch, 'status') || Object.hasOwn(patch, 'hours')) {
+      if (Object.hasOwn(patch, 'status') || Object.hasOwn(patch, 'hours') || Object.hasOwn(patch, 'estimated_hours')) {
         throw new RequestError(400, '任务状态和投入工时由完成操作记录。');
       }
 
