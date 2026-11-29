@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { RequestError } from './store.mjs';
-import { effectiveTaskDeadline, formatPlanningTime, normalizeTaskPriority } from '../public/task-planning.mjs';
+import { effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration, normalizeTaskPriority } from '../public/task-planning.mjs';
 
 const lifetimeMs = 24 * 60 * 60_000;
 const leaseMs = 60_000;
@@ -85,6 +85,9 @@ function buildTaskLines(db, task, at) {
   if (dispatcherName) peopleParts.push(`**派发人**：${escapeMd(dispatcherName, 30)}`);
   lines.push(`> ${peopleParts.join('　｜　')}`);
   if (task.status === '待规划') {
+    if (task.response_due_at) {
+      lines.push(`> **响应截止**：${escapeMd(formatPlanningTime(task.response_due_at, at), 40)}`);
+    }
     if (task.estimated_hours != null) {
       lines.push(`> **预计工时**：${task.estimated_hours}h（规划时锁定）`);
     }
@@ -94,8 +97,15 @@ function buildTaskLines(db, task, at) {
     const due = effectiveTaskDeadline({ ...task, exception_active: activeException }, at);
     if (due) timeParts.push(`**${activeException ? '预计交期' : '计划完成'}**：${escapeMd(formatPlanningTime(due, at), 40)}`);
     if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
-    if (task.status === '已完成' && task.hours != null) {
-      lines.push(`> **实际投入**：${task.hours}h${task.result ? `　｜　**完成结果**：${escapeMd(task.result, 80)}` : ''}`);
+    if (task.status === '已完成') {
+      const completionParts = [];
+      if (task.completion_timings?.delivery_ms != null) {
+        completionParts.push(`**交付总用时**：${formatWorkingDuration(task.completion_timings.delivery_ms)}`);
+      } else if (task.hours != null) {
+        completionParts.push(`**历史投入工时**：${task.hours}h`);
+      }
+      if (task.result) completionParts.push(`**完成结果**：${escapeMd(task.result, 80)}`);
+      if (completionParts.length) lines.push(`> ${completionParts.join('　｜　')}`);
     }
   }
   if (demand) {

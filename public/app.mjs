@@ -1,7 +1,8 @@
 import { attachmentLabels, exportWeek } from './export.mjs';
 import {
-  ACTIVE_TASK_STATUSES, addWorkingDuration, effectiveTaskDeadline, formatPlanningTime, normalizeTaskPriority,
-  plannedCompletion, PRIORITY_BUFFER_HOURS, TASK_PRIORITIES as PRIORITY, taskOverdueDuration, workingDuration
+  ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime,
+  formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
+  taskResponseDeadline, taskTimings, workingDuration
 } from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
 
@@ -191,21 +192,11 @@ function taskDeadlineMs(task, at = Date.now()) {
   }
   return null;
 }
-function overdueMs(task, at = Date.now()) {
-  const fallback = !task.planned_due_at && task.dueDate ? Date.parse(task.dueDate + 'T23:59:59+08:00') : NaN;
-  return taskOverdueDuration(task, at, Number.isFinite(fallback) ? fallback : null);
+function taskOverdueState(task, at) {
+  return task.status === '已完成' ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms } : calculateTaskOverdue(task, at);
 }
 function overdue(task, at = Date.now()) {
-  return overdueMs(task, at) > 0;
-}
-function formatOverdueDuration(ms) {
-  const totalMinutes = Math.max(1, Math.floor(ms / 60_000));
-  if (totalMinutes < 60) return `${totalMinutes}分钟`;
-  const totalHours = Math.floor(totalMinutes / 60);
-  if (totalHours < 24) return `${totalHours}小时`;
-  const days = Math.floor(totalHours / 24);
-  const remHours = totalHours % 24;
-  return remHours ? `${days}天${remHours}小时` : `${days}天`;
+  return task.status !== '已完成' && taskOverdueState(task, at).is_overdue === true;
 }
 function assignedToMe(task) { return same(task.assignee_id, state.user.id); }
 function canEditTask(task) { return admin() || same(task.creator_id ?? task.owner_id, state.user.id); }
@@ -614,11 +605,25 @@ function workspacePage() {
       ${descCell(task.desc)}
     </tr>`).join('');
   return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
-    stats([['我的未完成任务', active.length], ['我的逾期任务', active.filter(task => overdue(task, at)).length], ['我的本周完成工时', sumHours(weekly) + 'h'], ['我的任务完成率', (tasks.length ? Math.round((tasks.length - active.length) / tasks.length * 100) : 0) + '%']]) +
+    stats([['我的未完成任务', active.length], ['我的逾期任务', active.filter(task => overdue(task, at)).length], ['本周手填工时', sumHours(weekly) + 'h'], ['我的任务完成率', (tasks.length ? Math.round((tasks.length - active.length) / tasks.length * 100) : 0) + '%']]) +
     panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows'), action('任务中心', 'go', 'tasks', 'link')) +
     pagedListPanel('home');
 }
 
+const taskTimingFields = [
+  ['response_ms', '任务响应用时'],
+  ['execution_ms', '规划后用时'],
+  ['delivery_ms', '交付总用时'],
+  ['exception_ms', '累计异常时间']
+];
+const taskListTimingFields = [...taskTimingFields, ['is_overdue', '是否逾期'], ['overdue_ms', '累计逾期时间']];
+function formatTaskTimingValue(key, value) {
+  if (key === 'is_overdue') return value == null ? '—' : value ? '是' : '否';
+  return formatWorkingDuration(value);
+}
+function taskTimingValue(task, key, value) {
+  return `<span data-task-timing-id="${text(task.id)}" data-task-timing="${key}">${formatTaskTimingValue(key, value)}</span>`;
+}
 const taskColumns = [
   { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
   { key: 'proj', label: '项目', cell: task => `<td>${shown(task.proj)}</td>` },
@@ -629,7 +634,10 @@ const taskColumns = [
   { key: 'startTime', label: '开始时间', sortKey: 'startTime', cell: task => `<td class="task-date">${shown(task.startTime)}</td>` },
   { key: 'dueTime', label: '计划完成时间', sortKey: 'dueTime', cell: taskDeadlineCell },
   { key: 'endDate', label: '完成日期', sortKey: 'endDate', cell: task => `<td class="task-date">${shown(task.endDate)}</td>` },
-  { key: 'hours', label: '投入工时', sortKey: 'hours', cell: task => `<td>${text(withHours(task.hours))}</td>` },
+  ...taskListTimingFields.map(([key, label]) => ({
+    key, label, sortKey: key, cell: (task, _isOverdue, _at, timings) =>
+      `<td class="task-date">${taskTimingValue(task, key, timings[key])}</td>`
+  })),
   { key: 'desc', label: '任务描述', cell: task => descCell(task.desc) },
   { key: 'demand_proposer', label: '需求来源', cell: task => `<td>${shown(task.demand_proposer)}</td>` },
   { key: 'demand_creator_name', label: '需求创建人', cell: task => `<td>${shown(task.demand_creator_name)}</td>` },
@@ -642,7 +650,10 @@ const taskColumns = [
 ];
 const taskDisplayFields = taskColumns;
 const taskDisplayStorageKey = () => 'yxt-web-task-display-' + state.user.id;
-const taskSortDefaults = { project_stage: 'ascending', pri: 'descending', dueTime: 'ascending', startTime: 'ascending', endDate: 'ascending', hours: 'descending' };
+const taskSortDefaults = {
+  project_stage: 'ascending', pri: 'descending', dueTime: 'ascending', startTime: 'ascending', endDate: 'ascending',
+  ...Object.fromEntries(taskListTimingFields.map(([key]) => [key, 'descending']))
+};
 
 function loadHiddenTaskFields() {
   try {
@@ -651,7 +662,7 @@ function loadHiddenTaskFields() {
       return new Set(taskDisplayFields.filter(({ key }) => key !== 'code' && saved.includes(key)).map(({ key }) => key));
     }
   } catch { /* The list can still be configured for this session. */ }
-  return new Set(['endDate', 'hours']);
+  return new Set(['endDate']);
 }
 
 function canShowTaskField(field) {
@@ -726,11 +737,12 @@ function filteredTasks() {
 function taskSortValue(task, key, at) {
   if (key === 'pri') return PRIORITY.indexOf(taskPriority(task.pri));
   if (key === 'dueTime') return taskDeadlineMs(task, at);
-  const value = task[key];
-  if (key !== 'hours') return value || null;
-  if (optional(value) === null) return null;
-  const hours = Number(value);
-  return Number.isFinite(hours) ? hours : null;
+  if (key === 'overdue_ms' || key === 'is_overdue') {
+    const value = taskOverdueState(task, at)[key];
+    return value == null ? null : Number(value);
+  }
+  if (taskTimingFields.some(([field]) => field === key)) return taskTimings(task, at)[key];
+  return task[key] || null;
 }
 function defaultTaskSort(tasks) {
   const at = Date.now();
@@ -783,10 +795,12 @@ function taskFiles(task, kind, { allowAppend = true } = {}) {
   return links.join('') || '—';
 }
 function taskDeadlineMarkup(task, at = Date.now()) {
-  const ms = overdueMs(task, at);
+  const { is_overdue: isOverdue, overdue_ms: ms } = taskOverdueState(task, at);
   const due = taskDueText(task, at);
-  if (ms > 0) {
-    return `<div class="task-due-wrap"><span>${shown(due)}</span><span class="overdue-badge">已逾期：${text(formatOverdueDuration(ms))}</span></div>`;
+  if (task.status !== '已完成' && isOverdue) {
+    const label = task.status === '待规划' ? '规划逾期' : '累计逾期';
+    const duration = ms == null ? '' : ` ${formatWorkingDuration(ms)}`;
+    return `<div class="task-due-wrap"><span>${shown(due)}</span><span class="overdue-badge">${label}${duration}</span></div>`;
   }
   return shown(due);
 }
@@ -797,8 +811,10 @@ function taskRows(tasks) {
   const columns = visibleTaskColumns();
   const at = Date.now();
   return tasks.map(task => {
-    const isOverdue = overdue(task, at);
-    return `<tr>${columns.map(column => column.cell(task, isOverdue, at)).join('')}</tr>`;
+    const overdueState = taskOverdueState(task, at);
+    const isOverdue = task.status !== '已完成' && overdueState.is_overdue === true;
+    const timings = { ...taskTimings(task, at), ...overdueState };
+    return `<tr>${columns.map(column => column.cell(task, isOverdue, at, timings)).join('')}</tr>`;
   }).join('');
 }
 function taskQuickFilterBar(at = Date.now()) {
@@ -820,13 +836,23 @@ function refreshTaskQuickFilterBar(at = Date.now()) {
   const el = $('#task-quick-filters');
   if (el) el.outerHTML = taskQuickFilterBar(at);
 }
-function updateTaskOverdueIndicators() {
+function updateTaskClocks() {
   if (!state.user) return;
   const at = Date.now();
-  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start]');
+  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start], [data-task-timing]');
   if (clocks.length) {
     const tasks = new Map(state.tasks.map(task => [String(task.id), task]));
+    const timings = new Map();
     for (const clock of clocks) {
+      if (clock.dataset.taskTiming) {
+        const id = clock.dataset.taskTimingId;
+        const task = tasks.get(id);
+        if (!task) continue;
+        if (!timings.has(id)) timings.set(id, { ...taskTimings(task, at), ...taskOverdueState(task, at) });
+        const key = clock.dataset.taskTiming;
+        clock.textContent = formatTaskTimingValue(key, timings.get(id)[key]);
+        continue;
+      }
       if (clock.dataset.taskFreezeStart) {
         const elapsed = workingDuration(Date.parse(clock.dataset.taskFreezeStart), at);
         clock.textContent = formatWorkingDuration(elapsed + Number(clock.dataset.taskFreezeBase || 0));
@@ -838,7 +864,11 @@ function updateTaskOverdueIndicators() {
       clock.innerHTML = taskDeadlineMarkup(task, at);
     }
   }
-  if (state.page === 'tasks') refreshTaskQuickFilterBar(at);
+  if (taskStartDialog.open) updateStartDialogDuePreview();
+  if (state.page === 'tasks') {
+    refreshTaskQuickFilterBar(at);
+    if (state.filters.taskQuick === 'overdue' && $('#task-rows')) updatePagedList('tasks');
+  }
 }
 function tasksPage() {
   const scope = admin() ? `<select aria-label="任务范围" data-filter="taskScope">${option('all', state.filters.taskScope, '所有任务')}${option('mine', state.filters.taskScope, '我负责的任务')}</select>` : '';
@@ -2036,8 +2066,8 @@ function boardPage() {
   const completed = done.slice(0, 12).map(task => `<div class="detail-item">${action(task.code, 'task-detail', task.id, 'link')}<span class="number">${shown(task.endDate)}</span><p class="muted text-small">${shown(task.result)}</p></div>`).join('');
   return heading('数据看板', admin() ? '根据团队可见任务实时计算。' : '根据你可见的任务实时计算。', action('返回工作台', 'go', 'home')) +
     stats([['任务总数', tasks.length], ['完成率', (tasks.length ? Math.round(done.length / tasks.length * 100) : 0) + '%', done.length + ' 项已完成'],
-      ['投入工时', sumHours(tasks) + 'h', tasks.filter(task => task.attachments.length).length + ' 项含附件'], ['按时交付率', due.length ? Math.round(onTime.length / due.length * 100) + '%' : '—', due.length ? onTime.length + ' / ' + due.length + ' 项' : '暂无可统计交付日期']]) +
-    `<div class="grid-two">${panel('项目工时分布', chart(hours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中工时 ÷ 40h</span>')}
+      ['历史手填工时', sumHours(tasks) + 'h', tasks.filter(task => task.attachments.length).length + ' 项含附件'], ['按时交付率', due.length ? Math.round(onTime.length / due.length * 100) + '%' : '—', due.length ? onTime.length + ' / ' + due.length + ' 项' : '暂无可统计交付日期']]) +
+    `<div class="grid-two">${panel('项目手填工时分布', chart(hours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中手填工时 ÷ 40h</span>')}
     ${panel('任务状态分布', distribution(tasks))}${panel('近期完成结果', completed ? '<div class="details-list">' + completed + '</div>' : '<p class="empty">暂无已完成的任务。</p>')}</div>`;
 }
 
@@ -2384,10 +2414,11 @@ function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
     ...(!editable.status ? [['状态', taskStatusBadges(task), true]] : []),
     ...(!editable.pri ? [['优先级', priorityBadge(task.pri), true]] : []),
     ['开始时间', task.startTime],
+    ...(task.status === '待规划' ? [['响应截止', taskPriority(task.pri) === '低' ? '不限' : formatPlanningTime(task.response_due_at)]] : []),
     [task.exception_active ? '预计交期' : '计划完成时间',
       `<div data-task-deadline="${text(task.id)}">${taskDeadlineMarkup(task)}</div>`, true],
     ...(!editable.status ? [['计划投入工时', plannedHoursBadge(task), true]] : []),
-    ...(isCompleted ? [['投入工时', withHours(task.hours)]] : []),
+    ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
     ...(isCompleted ? [['完成日期', task.endDate]] : []),
     ...(task.attachments.some(file => file.kind === 'legacy') ? [['历史附件', taskFiles(task, 'legacy'), true]] : [])
   ]);
@@ -2540,13 +2571,13 @@ function taskDetail(id) {
       const latest = getRow('tasks', task.id);
       if (latest.exception_active) throw new Error('请先结束当前异常，再完成任务。');
       const hasDeliveryFiles = latest.attachments.some(file => file.kind === 'delivery');
-      const completion = await confirmTaskCompletion(completionDraft ?? latest, hasDeliveryFiles);
+      const completion = await confirmTaskCompletion(latest, completionDraft ?? latest, hasDeliveryFiles);
       if (!completion) return false;
       completionDraft = completion;
       if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
       const current = getRow('tasks', task.id);
       const result = await post('/api/tasks/complete', {
-        taskId: task.id, expectedVersion: current.version, hours: completion.hours, files: [],
+        taskId: task.id, expectedVersion: current.version, files: [],
         changes: { ...patch, result: completion.result }
       });
       await applySavedTask(result.task);
@@ -2648,12 +2679,15 @@ function taskDetail(id) {
           ['修改后', '留空（由负责人自由填写）']
         ], 'task-form-facts task-schedule-summary');
       } else {
-        const claimAt = new Date(Date.now() + 2 * 3600_000).toISOString();
-        const due = plannedCompletion(claimAt, nextVal, taskPriority(latest.pri));
+        const at = Date.now();
+        const hasResponseWindow = Date.parse(latest.response_due_at) > at;
+        const claimAt = hasResponseWindow ? latest.response_due_at : new Date(at).toISOString();
+        const due = plannedCompletion(claimAt, nextVal);
         confirmBody = details([
           ['原预计工时', prevVal != null ? prevVal + 'h' : '未设置'],
           ['新预计工时', nextVal + 'h'],
-          ['2 小时内认领预计完成', due ? formatPlanningTime(due) : '超出可计算范围']
+          [hasResponseWindow ? '在响应截止时开始的预计完成时间' : '现在开始的预计完成时间',
+            due ? formatPlanningTime(due) : '超出可计算范围']
         ], 'task-form-facts task-schedule-summary');
       }
       modalForm(confirmTitle, confirmDesc, confirmBody, async () => {
@@ -2896,13 +2930,6 @@ async function openTaskHistory(id) {
       body.innerHTML = `<p class="form-error" role="alert">${text(error.message)}</p>`;
     }
   }
-}
-
-function formatWorkingDuration(ms) {
-  const minutes = Math.floor(ms / 60_000);
-  if (minutes === 0) return ms > 0 ? '不足 1 分钟' : '0 分钟';
-  const hours = Math.floor(minutes / 60);
-  return [hours && `${hours} 小时`, minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ');
 }
 
 function taskFreezeClock(startedAt, total = 0) {
@@ -3313,11 +3340,18 @@ function confirmTaskTransfer(task, recipient) {
 let startDialogContext = null;
 const planDueHint = '填写计划投入工时后计算';
 
+function estimatedTaskStart() {
+  const { previewAt, openedAt } = startDialogContext;
+  return new Date(previewAt + performance.now() - openedAt).toISOString();
+}
+
 function updateStartDialogDuePreview() {
   const input = taskStartDialog.querySelector('[name=plan_hours]');
   const dueDisplay = $('#task-start-due');
   if (!startDialogContext) return;
-  const due = plannedCompletion(startDialogContext.startedAt, input.valueAsNumber, startDialogContext.priority);
+  const estimatedStart = estimatedTaskStart();
+  const due = plannedCompletion(estimatedStart, input.valueAsNumber);
+  $('#task-start-time').textContent = formatPlanningTime(estimatedStart);
   dueDisplay.textContent = formatPlanningTime(due) || planDueHint;
 }
 
@@ -3330,9 +3364,8 @@ function confirmTaskStart(plan, task, draftHours) {
   const priority = normalizeTaskPriority(plan.task?.pri ?? task.pri) || '中';
   const lockedHours = plan.task?.estimated_hours ?? task.estimated_hours ?? null;
   const dispatcherName = plan.task?.dispatched_by_name || task.dispatched_by_name || '派发人';
-  startDialogContext = { startedAt: plan.startedAt, priority };
+  startDialogContext = { previewAt: Date.parse(plan.startedAt), openedAt: performance.now() };
   $('#task-start-priority').innerHTML = priorityBadge(priority);
-  $('#task-start-time').textContent = formatPlanningTime(plan.startedAt);
   if (lockedHours != null) {
     input.value = String(lockedHours);
     input.readOnly = true;
@@ -3366,17 +3399,19 @@ function confirmTaskStart(plan, task, draftHours) {
   });
 }
 
-function confirmTaskCompletion(draft, hasDeliveryFiles = true) {
-  const { result, hours } = taskCompleteDialog.querySelector('form').elements;
+function confirmTaskCompletion(task, draft, hasDeliveryFiles) {
+  const { result } = taskCompleteDialog.querySelector('form').elements;
   result.value = draft.result ?? '';
   result.setCustomValidity('');
-  hours.value = draft.hours ?? '';
+  const timings = taskTimings(task);
+  $('#task-complete-timings').innerHTML = details(taskTimingFields.map(([key, label]) =>
+    [label, taskTimingValue(task, key, timings[key]), true]), 'form-grid task-form-facts task-schedule-summary');
   $('#task-complete-no-files').hidden = hasDeliveryFiles;
   taskCompleteDialog.returnValue = 'cancel';
   return new Promise(resolve => {
     taskCompleteDialog.addEventListener('close', () => {
       resolve(taskCompleteDialog.returnValue === 'complete'
-        ? { result: trimmed(result.value), hours: hours.valueAsNumber } : null);
+        ? { result: trimmed(result.value) } : null);
     }, { once: true });
     taskCompleteDialog.showModal();
   });
@@ -3418,7 +3453,10 @@ function taskForm(demand) {
     <option value=""${defaultKind ? '' : ' selected'} disabled>请选择任务类型</option>
     ${Object.entries(TASK_KINDS).map(([value, label]) => option(value, defaultKind, label)).join('')}</select></label>`;
   const priorityField = isDispatch
-    ? `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => option(item, priority, `${item}（${PRIORITY_BUFFER_HOURS[item]}小时余量）`)).join('')}</select></label>`
+    ? `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => {
+      const hours = PRIORITY_RESPONSE_HOURS[item];
+      return option(item, priority, hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
+    }).join('')}</select></label>`
     : selectField('优先级', 'pri', PRIORITY, priority);
   const defaultDeviceType = isDispatch ? (demand.project_device_type ?? null) : null;
   const deviceTypeField = lockedDeviceType
@@ -3486,10 +3524,11 @@ function taskForm(demand) {
         noteEl.textContent = '请输入有效的预计工时（最小 0.01 小时，最多两位小数）。';
         return;
       }
-      const claimAt = new Date(Date.now() + 2 * 3600_000).toISOString();
-      const due = plannedCompletion(claimAt, hours, priSelect?.value || priority);
+      const now = new Date().toISOString();
+      const responseDue = taskResponseDeadline(now, priSelect?.value || priority);
+      const due = plannedCompletion(responseDue ?? now, hours);
       noteEl.textContent = due
-        ? `如果负责人在 2 小时内认领任务，预计可在 ${formatPlanningTime(due)} 之前完成。填写后负责人开始规划时将锁定不可修改（规划前可在任务详情中修改或留空，规划后仅可通过审批延长交期）。`
+        ? `${responseDue ? '如果负责人在响应截止时开始规划' : '如果负责人在派发后立即开始规划'}，预计完成时间为 ${formatPlanningTime(due)}。预计工时在开始规划后锁定。`
         : '预计工时超出可计算范围。';
     };
     estInput?.addEventListener('input', updateDispatchEstimateNote);
@@ -4614,8 +4653,8 @@ content.addEventListener('submit', async event => {
   catch (error) { formError(errorMessage, error.message); }
   finally { submit.disabled = false; }
 });
-setInterval(updateTaskOverdueIndicators, 60_000);
-document.addEventListener('visibilitychange', updateTaskOverdueIndicators);
+setInterval(updateTaskClocks, 60_000);
+document.addEventListener('visibilitychange', updateTaskClocks);
 for (const eventName of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'input', 'change']) {
   window.addEventListener(eventName, () => { lastActivityAt = Date.now(); }, { passive: true, capture: true });
 }
@@ -4630,7 +4669,7 @@ bindPlanHours(taskStartDialog.querySelector('[name=plan_hours]'), updateStartDia
 taskStartDialog.querySelector('[data-start-cancel]').addEventListener('click', () => taskStartDialog.close('cancel'));
 taskStartDialog.addEventListener('submit', event => {
   const input = event.target.elements.plan_hours;
-  if (startDialogContext && plannedCompletion(startDialogContext.startedAt, input.valueAsNumber, startDialogContext.priority)) return;
+  if (startDialogContext && plannedCompletion(estimatedTaskStart(), input.valueAsNumber)) return;
   event.preventDefault();
   input.setCustomValidity('请填写有效的计划投入工时，至少为 1 分钟。');
   input.reportValidity();

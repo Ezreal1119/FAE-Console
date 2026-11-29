@@ -117,10 +117,10 @@
       <div class="dialog-priority"><span>优先级</span><span id="task-start-priority"></span></div>
     </div>
     <form method="dialog">
-      <p id="task-start-note">确认后，任务将进入开发中。开始时间、计划投入工时和计划完成时间会锁定。</p>
+      <p id="task-start-note">确认后，系统按计划投入工时计算完成时间。请在计划完成时间前完成任务，超时将计入逾期。</p>
       <dl class="form-grid task-form-facts task-schedule-summary">
-        <div><dt>开始时间</dt><dd id="task-start-time"></dd></div>
-        <div><dt>计划完成时间</dt><dd id="task-start-due" aria-live="polite"></dd></div>
+        <div><dt>预计开始时间</dt><dd id="task-start-time"></dd></div>
+        <div><dt>预计完成时间</dt><dd id="task-start-due" aria-live="polite"></dd></div>
       </dl>
       <div class="plan-hours-field" id="task-start-hours-field">
         <label for="plan-hours">计划投入工时（小时，必填）</label>
@@ -147,8 +147,8 @@
     <form method="dialog">
       <p id="task-complete-note">确认后，任务将标记为已完成，任务内容将锁定。</p>
       <p id="task-complete-no-files" class="text-red text-small" hidden>请注意：当前尚未上传任何交付文件，如有交付物请取消并返回任务详情页上传。</p>
+      <div id="task-complete-timings"></div>
       <label>完成结果（必填）<textarea name="result" rows="3" maxlength="10000" required autofocus></textarea></label>
-      <label>投入工时（小时，必填）<input name="hours" type="number" min="0" step="any" required></label>
       <div class="dialog-actions">
         <button type="button" class="button" data-completion-cancel>取消</button>
         <button type="submit" class="button primary" value="complete">确定完成</button>

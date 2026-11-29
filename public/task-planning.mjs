@@ -1,6 +1,5 @@
-const priorityHours = { 低: 8, 中: 6, 高: 4, 很高: 2, 立即: 0 };
-export const PRIORITY_BUFFER_HOURS = priorityHours;
-export const TASK_PRIORITIES = Object.keys(priorityHours);
+export const PRIORITY_RESPONSE_HOURS = { 低: null, 中: 8, 高: 4, 很高: 2, 立即: 1 };
+export const TASK_PRIORITIES = Object.keys(PRIORITY_RESPONSE_HOURS);
 export const ACTIVE_TASK_STATUSES = ['开发中', '测试验证'];
 export const normalizeTaskPriority = priority => priority === '极高' ? '很高' : priority;
 
@@ -36,14 +35,16 @@ export function formatPlanningTime(timestamp, nowMs = Date.now()) {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
 }
 
-export function plannedCompletion(startedAt, hours, priority) {
-  priority = normalizeTaskPriority(priority);
+export function plannedCompletion(startedAt, hours) {
   const workMinutes = Math.round(hours * 60);
-  if (typeof hours !== 'number' || !Number.isSafeInteger(workMinutes) || workMinutes < 1 ||
-      !Object.hasOwn(priorityHours, priority)) return null;
+  if (typeof hours !== 'number' || !Number.isSafeInteger(workMinutes) || workMinutes < 1) return null;
 
-  const start = Math.floor(Date.parse(startedAt) / minuteMs) * minuteMs;
-  return addWorkingDuration(start, (workMinutes + priorityHours[priority] * 60) * minuteMs);
+  return addWorkingDuration(Date.parse(startedAt), workMinutes * minuteMs);
+}
+
+export function taskResponseDeadline(assignedAt, priority) {
+  const hours = PRIORITY_RESPONSE_HOURS[normalizeTaskPriority(priority)];
+  return hours == null ? null : addWorkingDuration(Date.parse(assignedAt), hours * 60 * minuteMs);
 }
 
 function isWorkingDay(day) {
@@ -68,6 +69,39 @@ export function workingDuration(startMs, endMs) {
     }
   }
   return duration;
+}
+
+export function formatWorkingDuration(ms) {
+  if (ms == null) return '—';
+  const minutes = Math.floor(ms / minuteMs);
+  if (minutes === 0) return ms > 0 ? '不足 1 分钟' : '0 分钟';
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours} 小时`, minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ');
+}
+
+export function taskTimings(task, at = Date.now()) {
+  if (task.completion_timings) return task.completion_timings;
+  const completed = task.status === '已完成';
+  const pending = task.status === '待规划';
+  const end = completed ? Date.parse(task.completed_at) : at;
+  const assigned = Date.parse(task.first_assigned_at);
+  const recordedPlan = Date.parse(task.planning_confirmed_at ?? task.started_at);
+  // Older tasks store the planning preview rounded to the minute.
+  const planned = !task.planning_confirmed_at && recordedPlan < assigned && assigned - recordedPlan < minuteMs
+    ? assigned : recordedPlan;
+  const activeFreeze = completed ? 0 : workingDuration(Date.parse(task.exception_active?.started_at), end);
+  const deduction = (task.exception_applied_ms ?? 0) + activeFreeze;
+  const duration = (from, to, excluded = 0) =>
+    Number.isFinite(from) && Number.isFinite(to) && from <= to
+      ? Math.max(0, workingDuration(from, to) - excluded)
+      : null;
+
+  return {
+    response_ms: duration(assigned, pending ? end : planned),
+    execution_ms: pending ? null : duration(planned, end, deduction),
+    delivery_ms: duration(assigned, end, deduction),
+    exception_ms: (task.exception_frozen_ms ?? 0) + activeFreeze
+  };
 }
 
 export function addWorkingDuration(startMs, durationMs) {
@@ -101,10 +135,25 @@ export function effectiveTaskDeadline(task, at = Date.now()) {
   return addWorkingDuration(Date.parse(task.planned_due_at), frozen) ?? task.planned_due_at;
 }
 
-export function taskOverdueDuration(task, at = Date.now(), fallbackDeadline = null) {
-  if (task.status === '已完成') return 0;
-  if (task.exception_active) return task.exception_active.overdue_ms;
-  const anchor = Date.parse(task.overdue_clock_anchor_at ?? task.planned_due_at);
-  const deadline = Number.isFinite(anchor) ? anchor : fallbackDeadline;
-  return deadline === null ? 0 : Math.max(0, at - deadline);
+function overdueDuringWork(deadline, at) {
+  const due = Date.parse(deadline);
+  return Number.isFinite(due) && Number.isFinite(at) ? workingDuration(due, at) : null;
+}
+
+export function taskDeliveryOverdue(task, at = Date.now()) {
+  const end = task.status === '已完成' ? Date.parse(task.completed_at) : at;
+  const pausedAt = Date.parse(task.exception_active?.started_at);
+  return overdueDuringWork(task.planned_due_at, Number.isFinite(pausedAt) ? Math.min(end, pausedAt) : end);
+}
+
+export function calculateTaskOverdue(task, at = Date.now()) {
+  const pending = task.status === '待规划';
+  const planningEnd = pending ? at : Date.parse(task.planning_confirmed_at ?? task.started_at);
+  const planning = normalizeTaskPriority(task.pri) === '低' ? 0 : overdueDuringWork(task.response_due_at, planningEnd);
+  const delivery = pending ? 0 : taskDeliveryOverdue(task, at);
+  const overdueMs = planning == null || delivery == null ? null : planning + delivery;
+  return {
+    is_overdue: planning > 0 || delivery > 0 ? true : overdueMs == null ? null : false,
+    overdue_ms: overdueMs
+  };
 }

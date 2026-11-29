@@ -8,8 +8,8 @@ import {
 } from './project-requirements.mjs';
 import { RequestError } from './store.mjs';
 import {
-  ACTIVE_TASK_STATUSES, addWorkingDuration, formatPlanningTime, normalizeTaskPriority, plannedCompletion,
-  TASK_PRIORITIES, taskOverdueDuration, workingDuration
+  ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, formatPlanningTime, formatWorkingDuration,
+  normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDeliveryOverdue, taskResponseDeadline, taskTimings, workingDuration
 } from '../public/task-planning.mjs';
 
 const fields = {
@@ -37,6 +37,7 @@ const recordCodeDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
 });
 const taskCommentPageSize = 10;
+const legacyPriorityBufferHours = { 低: 8, 中: 6, 高: 4, 很高: 2, 立即: 0 };
 const taskHistoryFieldLabels = {
   proj: '项目',
   device_type: '设备类型',
@@ -346,7 +347,7 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
     category: 'task_notice',
     event: 'assigned',
     title: `收到新的项目任务：${taskRow.code}`,
-    body: `项目「${project.name}（${project.project_type || DEFAULT_PROJECT_TYPE}）」已自动派发任务「${taskRow.code}」给你${estimatedHours != null ? `（预设预计工时 ${estimatedHours}h，请及时开始规划）` : '，请及时开始规划'}。`,
+    body: `项目「${project.name}（${project.project_type || DEFAULT_PROJECT_TYPE}）」已自动派发任务「${taskRow.code}」给你${estimatedHours != null ? `（预计工时 ${estimatedHours}h）` : ''}。${taskResponseNotice(taskRow)}`,
     actor_name: '管理员',
     target_type: 'task',
     target_id: taskRow.id
@@ -457,9 +458,81 @@ function taskHandledAt(user, task) {
   return null;
 }
 
+function firstTaskAssignment(task) {
+  if (task.first_assigned_at) return task.first_assigned_at;
+  const firstTransfer = task.transfer_history?.[0];
+  if (task.historical_import || firstTransfer?.from_id === null) return firstTransfer?.at ?? null;
+  return validId(firstTransfer?.from_id ?? task.initial_receiver_id ?? task.assignee_id) ? task.created_at ?? null : null;
+}
+
+function setTaskResponseDeadline(task, assignedAt) {
+  const priority = normalizeTaskPriority(task.pri);
+  task.response_started_at = Number.isFinite(Date.parse(assignedAt)) ? assignedAt : null;
+  task.response_due_at = taskResponseDeadline(task.response_started_at,
+    TASK_PRIORITIES.includes(priority) ? priority : defaultPriority);
+}
+
+function taskResponseNotice(task) {
+  return task.response_due_at ? `请在 ${formatPlanningTime(task.response_due_at)} 前确认开始规划。`
+    : '请安排开始规划。';
+}
+
+function taskTimingFields(db, task) {
+  const log = db.taskExceptions?.[task.id];
+  return {
+    first_assigned_at: firstTaskAssignment(task),
+    exception_frozen_ms: log?.frozen_ms ?? 0,
+    exception_applied_ms: log?.applied_ms ?? 0
+  };
+}
+
 function activeTaskException(db, taskId) {
   const last = db.taskExceptions?.[taskId]?.rows.at(-1);
   return last && last.ended_at == null ? last : null;
+}
+
+function recordTaskOverdue(db, task, at = Date.now()) {
+  Object.assign(task, calculateTaskOverdue({ ...task, exception_active: activeTaskException(db, task.id) }, at));
+}
+
+function migrateTaskOverdue(store) {
+  const snapshot = store.read();
+  const retiredReminders = snapshot.taskPlanningReminders ||
+    snapshot.wecomDirectDeliveries?.some(job => job.planningReminder && job.status === 'pending');
+  if (snapshot.taskOverdueRulesStartedAt && !retiredReminders &&
+      snapshot.tasks.every(task => Object.hasOwn(task, 'overdue_ms'))) return;
+
+  store.update(db => {
+    const enabledAt = db.taskOverdueRulesStartedAt ??= now();
+    delete db.taskPlanningReminders;
+    if (retiredReminders && db.wecomDirectDeliveries) {
+      db.wecomDirectDeliveries = db.wecomDirectDeliveries.filter(job => !job.planningReminder || job.status !== 'pending');
+    }
+    for (const task of db.tasks) {
+      if (Object.hasOwn(task, 'overdue_ms')) continue;
+      // Earlier workbook imports have no priority and their creation time is the import time.
+      if (task.task_kind === 'W' && !task.pri) task.historical_import = true;
+      const pending = task.status === '待规划';
+      const assignedAt = firstTaskAssignment(task);
+      const responseStart = Number.isFinite(Date.parse(assignedAt)) ? assignedAt
+        : pending && validId(task.assignee_id) ? enabledAt : null;
+      setTaskResponseDeadline(task, responseStart);
+      const start = task.planning_confirmed_at ?? task.started_at;
+      const due = pending ? null : plannedCompletion(start, task.planned_hours);
+      if (due) {
+        const applied = db.taskExceptions?.[task.id]?.applied_ms ?? 0;
+        task.planned_due_at = addWorkingDuration(Date.parse(due), applied) ?? due;
+        const oldStart = Date.parse(task.started_at);
+        const oldOriginal = Date.parse(task.original_planned_due_at);
+        const buffer = legacyPriorityBufferHours[normalizeTaskPriority(task.pri)] ?? legacyPriorityBufferHours[defaultPriority];
+        const originalBudget = workingDuration(oldStart, oldOriginal) - buffer * 3_600_000;
+        task.original_planned_due_at = originalBudget > 0
+          ? addWorkingDuration(Date.parse(start), originalBudget) ?? due : due;
+      }
+      delete task.overdue_clock_anchor_at;
+      recordTaskOverdue(db, task);
+    }
+  });
 }
 
 function canReportTaskException(user, task) {
@@ -475,7 +548,8 @@ function requireUnfrozenTask(db, task) {
 
 function publicTask(db, user, task, demand = db.demands.find(row => row.id === task.demand_id),
   files = db.attachments.filter(file => file.task_id === task.id && file.state === 'bound')) {
-  const { title, dispatch_key, collaborators, transfer_history, revision, requirement_owner_id, category, deps, ...row } = task;
+  const { title, dispatch_key, collaborators, transfer_history, revision, requirement_owner_id, category, deps,
+    last_assigned_at, historical_import, ...row } = task;
   if (Object.hasOwn(row, 'pri')) row.pri = normalizeTaskPriority(row.pri);
   if (demand) row.proj = demand.proj ?? null;
   if (dispatch_key || row.demand_id != null || Object.hasOwn(row, 'initial_receiver_id')) {
@@ -498,7 +572,10 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
   const historyCount = (db.taskHistory?.[task.id]?.rows ?? []).length;
   const exceptions = db.taskExceptions?.[task.id];
   const activeException = activeTaskException(db, task.id);
-  return { ...row, owner_name: taskOwnerName(db, task), version: revision ?? 0,
+  const overdue = task.status === '已完成'
+    ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms }
+    : calculateTaskOverdue({ ...task, exception_active: activeException });
+  return { ...row, ...taskTimingFields(db, task), ...overdue, owner_name: taskOwnerName(db, task), version: revision ?? 0,
     attachments: files.map(({ id, kind, name, size, created_at }) => ({ id, kind, name, size, created_at: created_at ?? null })),
     canAppendRequirement: canAppendAttachment(user, task, 'requirement'),
     canAppendDelivery: canAppendAttachment(user, task, 'delivery'),
@@ -509,8 +586,6 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
     history_count: historyCount,
     original_planned_due_at: row.original_planned_due_at ?? row.planned_due_at ?? null,
     exception_count: exceptions?.rows.length ?? 0,
-    exception_frozen_ms: exceptions?.frozen_ms ?? 0,
-    exception_applied_ms: exceptions?.applied_ms ?? 0,
     exception_active: activeException ? {
       id: activeException.id, started_at: activeException.started_at, overdue_ms: activeException.overdue_ms
     } : null,
@@ -604,6 +679,7 @@ function canExtendTask(db, user, task) {
 
 function publicTaskExtension(db, app) {
   const task = db.tasks.find(item => item.id === app.task_id);
+  const pendingDue = app.status === 'pending' ? task?.planned_due_at : null;
   return {
     id: app.id,
     task_id: app.task_id,
@@ -615,8 +691,10 @@ function publicTaskExtension(db, app) {
     reason: app.reason ?? '',
     prev_planned_hours: app.prev_planned_hours ?? null,
     new_planned_hours: app.new_planned_hours ?? null,
-    prev_planned_due_at: app.prev_planned_due_at ?? null,
-    new_planned_due_at: app.new_planned_due_at ?? null,
+    prev_planned_due_at: pendingDue ?? app.prev_planned_due_at ?? null,
+    new_planned_due_at: pendingDue
+      ? addWorkingDuration(Date.parse(pendingDue), Math.round(app.extend_hours * 60) * 60_000)
+      : app.new_planned_due_at ?? null,
     applicant_id: app.applicant_id ?? null,
     applicant_name: app.applicant_name ?? null,
     status: app.status || 'pending',
@@ -893,7 +971,7 @@ export function insertHistoricalTask(db, admin, member, fields) {
   // Keep the full workbook log, including cells longer than the web form limit.
   const { desc, project_stage, ...attributes } = fields;
   const patch = { ...cleanFields('tasks', attributes), desc, project_stage: optionalText(project_stage) };
-  const { row } = insertRecord(db, admin, 'tasks', patch, undefined, { task_kind: 'W' });
+  const { row } = insertRecord(db, admin, 'tasks', patch, undefined, { task_kind: 'W', historical_import: true });
   // Match the existing account even when the member has since left the team.
   row.assignee_id = member.id;
   row.owner_name = member.name;
@@ -1013,6 +1091,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       });
     }
   }
+  migrateTaskOverdue(store);
 
   return {
     query(user, { table, op, eq, payload }) {
@@ -1082,7 +1161,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           checkTaskSchedule(payload);
           if (Object.hasOwn(patch, 'pri')) throw new RequestError(400, '任务派发后优先级不可修改。');
           if (Object.hasOwn(patch, 'device_type')) throw new RequestError(400, '任务派发后设备类型不可修改。');
-          if (Object.hasOwn(patch, 'hours')) throw new RequestError(400, '投入工时请在完成任务时填写。');
+          if (Object.hasOwn(patch, 'hours')) throw new RequestError(400, '任务用时由系统计算。');
           if (Object.hasOwn(patch, 'result')) throw new RequestError(400, '完成结果请在完成任务时填写。');
         } else {
           extra = { task_kind: taskKind(payload) };
@@ -1142,7 +1221,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                 throw new RequestError(403, '仅任务派发人或审批人可在待规划阶段修改预计工时。');
               }
               if (patch.estimated_hours != null &&
-                  !plannedCompletion(now(), patch.estimated_hours, normalizeTaskPriority(list[index].pri) || defaultPriority)) {
+                  !plannedCompletion(now(), patch.estimated_hours)) {
                 throw new RequestError(400, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
               }
             }
@@ -1242,6 +1321,19 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (table === 'tasks') {
           appendTaskHistory(db, user, inserted.row.id,
             inserted.row.owner_name ? `创建任务（负责人：${inserted.row.owner_name}）` : '创建任务');
+          if (validId(inserted.row.assignee_id) && inserted.row.assignee_id !== user.id) {
+            const task = inserted.row;
+            const actorName = displayName(db, user);
+            notifyUsers(db, [task.assignee_id], {
+              category: 'task_notice',
+              event: 'assigned',
+              title: `收到新任务：${task.code}`,
+              body: `${actorName} 将任务「${task.code}」派发给你。${taskResponseNotice(task)}`,
+              actor_name: actorName,
+              target_type: 'task',
+              target_id: task.id
+            });
+          }
         }
         return inserted;
       });
@@ -1301,9 +1393,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     previewTaskPlan(user, { taskId }) {
       const db = store.read();
       const task = planningTask(db, user, recordId(taskId));
-      const minute = Math.floor(Date.now() / 60_000);
+      const at = Date.now();
+      const minute = Math.floor(at / 60_000);
       const startToken = `${minute}.${planningSignature(user, task, minute).toString('hex')}`;
-      return { startToken, startedAt: new Date(minute * 60_000).toISOString(), task: publicTask(db, user, task) };
+      return { startToken, startedAt: new Date(at).toISOString(), task: publicTask(db, user, task) };
     },
 
     startTask(user, { taskId, startToken, plannedHours, changes = {} }) {
@@ -1329,14 +1422,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (task.estimated_hours != null && plannedHours !== task.estimated_hours) {
           throw new RequestError(400, '该任务的计划投入工时已由派发人设定并锁定，如需调整请联系派发人修改。');
         }
-        const startedAt = new Date(minute * 60_000).toISOString();
-        const priority = normalizeTaskPriority(task.pri);
-        const due = plannedCompletion(startedAt, plannedHours, TASK_PRIORITIES.includes(priority) ? priority : defaultPriority);
+        const startedAt = now();
+        const due = plannedCompletion(startedAt, plannedHours);
         if (!due) throw new RequestError(400, '请填写有效的计划投入工时，至少为 1 分钟。');
         const before = { proj: task.proj, device_type: task.device_type, desc: task.desc };
         Object.assign(patch, {
           status: '开发中', started_at: startedAt, planned_hours: plannedHours,
-          planned_due_at: due, original_planned_due_at: due
+          planned_due_at: due, original_planned_due_at: due, planning_confirmed_at: startedAt
         });
         const result = applyPatch(db, user, 'tasks', task, patch, recordTaskChange);
         const diffs = taskFieldDiffs(before, result.row, ['proj', 'device_type', 'desc']);
@@ -1360,13 +1452,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { task: publicTask(store.read(), user, row) };
     },
 
-    completeTask(user, { taskId, expectedVersion, hours, changes, files }) {
+    completeTask(user, { taskId, expectedVersion, changes, files }) {
       const id = recordId(taskId);
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
         throw new RequestError(400, '请刷新任务后重试。');
-      }
-      if (typeof hours !== 'number' || !Number.isFinite(hours) || hours < 0) {
-        throw new RequestError(400, '请填写有效的投入工时，可填 0。');
       }
       const patch = cleanFields('tasks', changes);
       checkTaskSchedule(changes);
@@ -1375,7 +1464,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (Object.hasOwn(patch, 'pri')) throw new RequestError(400, '任务派发后优先级不可修改。');
       if (Object.hasOwn(patch, 'device_type')) throw new RequestError(400, '任务派发后设备类型不可修改。');
       if (Object.hasOwn(patch, 'status') || Object.hasOwn(patch, 'hours') || Object.hasOwn(patch, 'estimated_hours')) {
-        throw new RequestError(400, '任务状态和投入工时由完成操作记录。');
+        throw new RequestError(400, '任务状态和用时由完成操作记录。');
       }
 
       const { row } = store.update(db => {
@@ -1395,12 +1484,17 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const prevStatus = task.status;
         const before = { proj: task.proj, device_type: task.device_type, pri: normalizeTaskPriority(task.pri), desc: task.desc };
         bindAttachments(db, user, task, 'delivery', files);
-        Object.assign(patch, { status: '已完成', hours, completed_at: now() });
+        const completedAt = now();
+        const timings = taskTimings({
+          ...task, ...taskTimingFields(db, task), status: '已完成', completed_at: completedAt
+        });
+        Object.assign(patch, { status: '已完成', completed_at: completedAt, completion_timings: timings });
         const result = applyPatch(db, user, 'tasks', task, patch, recordTaskChange);
+        const deliveryLabel = timings.delivery_ms == null ? '' : `，交付总用时 ${formatWorkingDuration(timings.delivery_ms)}`;
         const diffs = taskFieldDiffs(before, { ...result.row, pri: normalizeTaskPriority(result.row.pri) }, ['proj', 'device_type', 'pri', 'desc']);
         const filePart = files?.length ? [`上传交付文件：${files.map(file => file.name).join('、')}`] : [];
         appendTaskHistory(db, user, result.row.id,
-          [`完成任务（状态：${prevStatus} → 已完成，投入工时：${hours}h）`, ...diffs, ...filePart].join('；'));
+          [`完成任务（状态：${prevStatus} → 已完成${deliveryLabel}）`, ...diffs, ...filePart].join('；'));
         const dispatcherId = result.row.creator_id ?? result.row.owner_id;
         const approverId = taskDemandApproverId(db, result.row);
         const recipients = [...new Set([dispatcherId, approverId].filter(uid => validId(uid) && uid !== user.id))];
@@ -1410,7 +1504,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'task_notice',
             event: 'completed',
             title: `任务已完成：${result.row.code}`,
-            body: `${actorName} 已完成任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}，投入工时 ${hours}h，请及时查看验收。`,
+            body: `${actorName} 已完成任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}${deliveryLabel}，请及时查看验收。`,
             actor_name: actorName,
             target_type: 'task',
             target_id: result.row.id
@@ -1431,7 +1525,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!patch.device_type) throw new RequestError(400, '请填写设备类型。');
       const kind = taskKind(task);
       if (estimatedHours != null && (!Number.isFinite(estimatedHours) || estimatedHours !== Number(estimatedHours.toFixed(2)) ||
-          !plannedCompletion(now(), estimatedHours, patch.pri))) {
+          !plannedCompletion(now(), estimatedHours))) {
         throw new RequestError(400, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
       }
 
@@ -1469,7 +1563,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'task_notice',
             event: 'assigned',
             title: `收到新任务：${row.code}`,
-            body: `${actorName} 将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}派发给你，任务编号：${row.code}。`,
+            body: `${actorName} 将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}派发给你，任务编号：${row.code}。${taskResponseNotice(row)}`,
             actor_name: actorName,
             target_type: 'task',
             target_id: row.id
@@ -1519,7 +1613,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'task_notice',
             event: 'transferred_in',
             title: `收到转交任务：${result.row.code}`,
-            body: `${actorName} 将任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}从 ${prevOwner} 转交给你负责。`,
+            body: `${actorName} 将任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}从 ${prevOwner} 转交给你负责。${result.row.status === '待规划' ? taskResponseNotice(result.row) : ''}`,
             actor_name: actorName,
             target_type: 'task',
             target_id: result.row.id
@@ -2216,7 +2310,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           task.planned_hours = newPlannedHours;
           task.original_planned_due_at ??= prevDue;
           task.planned_due_at = newDue;
-          delete task.overdue_clock_anchor_at;
+          recordTaskOverdue(db, task, Date.parse(timestamp));
           task.revision = (task.revision ?? 0) + 1;
           task.updated_at = timestamp;
           appendTaskHistory(db, user, task.id,
@@ -2310,7 +2404,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           task.planned_hours = newPlannedHours;
           task.original_planned_due_at ??= prevDue;
           task.planned_due_at = newDue;
-          delete task.overdue_clock_anchor_at;
+          recordTaskOverdue(db, task, Date.parse(timestamp));
           task.revision = (task.revision ?? 0) + 1;
           task.updated_at = timestamp;
           app.prev_planned_hours = prevPlannedHours;
@@ -2550,7 +2644,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             reported_by_name: actorName,
             started_at: timestamp,
             previous_due_at: previousDue,
-            overdue_ms: taskOverdueDuration(task, at)
+            overdue_ms: taskDeliveryOverdue(task, at)
           });
         } else {
           const start = Date.parse(active.started_at);
@@ -2561,8 +2655,6 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
             if (!due) throw new RequestError(409, '顺延后的交期超出可计算范围，请由审批人处理该异常。');
             task.planned_due_at = due;
-            const anchor = active.overdue_ms > 0 ? end - active.overdue_ms : Math.max(end, Date.parse(due));
-            task.overdue_clock_anchor_at = new Date(anchor).toISOString();
           }
           Object.assign(active, {
             ended_at: new Date(end).toISOString(),
@@ -2579,6 +2671,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         }
         task.revision = (task.revision ?? 0) + 1;
         task.updated_at = timestamp;
+        recordTaskOverdue(db, task, at);
 
         const title = reporting ? '任务已上报异常' : rejecting ? '任务异常已驳回' : '任务异常已解除';
         const approverId = taskDemandApproverId(db, task);
@@ -2684,7 +2777,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 }
 
 function applyPatch(db, user, table, row, patch, recordTaskChange, creating = false) {
-  const before = table === 'tasks' && recordTaskChange ? {
+  const before = table === 'tasks' ? {
     creating, owner: row.assignee_id
   } : null;
   if (table === 'tasks') {
@@ -2697,7 +2790,16 @@ function applyPatch(db, user, table, row, patch, recordTaskChange, creating = fa
     if (!row.display_name) throw new RequestError(400, '请填写姓名。');
     row.owner_name = row.display_name;
   }
-  if (table === 'tasks' && !statuses.includes(row.status)) throw new RequestError(400, '任务状态无效。');
-  if (before) recordTaskChange(db, row, before);
+  if (before) {
+    if (!statuses.includes(row.status)) throw new RequestError(400, '任务状态无效。');
+    if (row.assignee_id !== before.owner && validId(row.assignee_id)) {
+      row.first_assigned_at ??= firstTaskAssignment(row) ?? row.updated_at;
+      if (row.status === '待规划' && !row.response_started_at) {
+        setTaskResponseDeadline(row, row.first_assigned_at);
+      }
+    }
+    if (!creating || !row.historical_import) recordTaskOverdue(db, row, Date.parse(row.updated_at));
+    recordTaskChange?.(db, row, before);
+  }
   return { row };
 }
