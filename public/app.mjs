@@ -76,6 +76,8 @@ function text(value) {
 const shown = value => text(value == null || value === '' ? '—' : value);
 const admin = () => state.user?.role === '管理员';
 const primaryAdmin = () => state.user?.is_primary_admin === true;
+const canSwitchUser = () => state.user?.can_switch_user === true;
+const isImpersonating = () => Boolean(state.user?.impersonating);
 const demandApprover = () => state.user?.can_approve_demands === true;
 const accountRole = account => account.is_primary_admin ? '超级管理员' : account.role;
 const same = (a, b) => a != null && b != null && String(a) === String(b);
@@ -339,11 +341,27 @@ function showWorkspace() {
   $('[data-page="demands"]').hidden = !admin();
   $('[data-page="demandCatalog"]').hidden = !admin();
   $('[data-page="demandApprovals"]').hidden = !demandApprover();
+  $('#sidebar-switch-user').hidden = !canSwitchUser();
   updateSidebarBadges();
-  const label = myName() || state.user.account;
+  const label = myName() || state.user.name || state.user.account;
   $('#user-name').textContent = label;
   $('#user-account').textContent = state.user.account || '';
-  $('#sidebar-password').hidden = primaryAdmin();
+  $('#sidebar-password').hidden = primaryAdmin() || isImpersonating();
+  const banner = $('#impersonation-banner');
+  if (banner) {
+    const info = state.user?.impersonating;
+    banner.hidden = !info;
+    banner.innerHTML = info
+      ? `<div class="impersonation-banner-info">
+          <span class="impersonation-pill">调试视角</span>
+          <span>当前正以 <strong>${text(label)}</strong>（${text(state.user.account)} · ${text(accountRole(state.user))}）身份查看与操作（对方无感知）</span>
+        </div>
+        <div class="impersonation-banner-actions">
+          <button type="button" class="button" data-action="switch-user">切换其他用户</button>
+          <button type="button" class="button primary" data-action="switch-user-restore">切回超级管理员</button>
+        </div>`
+      : '';
+  }
   $('#today').dateTime = isoDate();
   $('#today').textContent = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' }).format(new Date());
 }
@@ -4766,8 +4784,122 @@ const actions = {
     render();
     catalog(kind);
   },
-  password: () => passwordForm(), 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks
+  password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks
 };
+
+let switchingUser = false;
+async function applyUserSessionSwitch(result, targetUserId) {
+  state.user = result.user;
+  state.tasks = [];
+  state.demands = [];
+  state.profiles = [];
+  state.accounts = [];
+  state.messages = [];
+  state.unreadMessages = 0;
+  state.projectApplications = [];
+  state.taskExtensions = [];
+  state.demandCatalog = null;
+  state.demandCatalogError = '';
+  state.projectCatalog = null;
+  state.projectCatalogError = '';
+  state.projectDetail = null;
+  state.projectDetailError = '';
+  state.projectTemplate = null;
+  state.projectTemplateError = '';
+  state.workDataLoaded = false;
+  state.filters = { ...defaultFilters, taskScope: admin() ? 'all' : 'mine' };
+  state.listPages = { ...firstListPages };
+  state.catalog = loadCatalog();
+  state.hiddenTaskFields = loadHiddenTaskFields();
+  if (!Object.hasOwn(pages, state.page) ||
+      ((state.page === 'demands' || state.page === 'demandCatalog' || state.page === 'projectConfig') && !admin()) ||
+      (state.page === 'demandApprovals' && !demandApprover())) {
+    state.page = 'home';
+  }
+  if (dialog.open) dialog.close();
+  showWorkspace();
+  content.innerHTML = '<p class="empty">正在切换工作视角…</p>';
+  if (state.page === 'projects') await loadProjects();
+  else if (state.page === 'projectDetail') await loadProjectDetail();
+  else if (state.page === 'projectConfig') await loadProjectTemplate();
+  else if (state.page === 'demandCatalog') await loadDemandCatalog();
+  else {
+    await refresh();
+    if (state.page === 'guidelines') void loadGuidelines();
+  }
+  toast(targetUserId == null
+    ? '已切回超级管理员账号。'
+    : `已切换为「${state.user.name || state.user.account}」视角（对方无感知）。`);
+}
+async function restoreSwitchUser() {
+  if (!canSwitchUser() || !isImpersonating() || switchingUser) return;
+  const session = state.user;
+  switchingUser = true;
+  try {
+    const result = await post('/api/switch-user', { userId: null });
+    if (state.user !== session) return;
+    await applyUserSessionSwitch(result, null);
+  } finally {
+    switchingUser = false;
+  }
+}
+function switchUserForm() {
+  if (!canSwitchUser()) return;
+  const currentLabel = `${myName() || state.user.name || state.user.account}（${state.user.account} · ${accountRole(state.user)}）`;
+  const leading = isImpersonating()
+    ? '<button type="button" class="button" data-action="switch-user-restore">切回超级管理员</button>'
+    : '';
+  let picker;
+  const fields = details([['当前视角', currentLabel]], 'task-form-facts') +
+    '<p class="muted text-small" style="margin:0;">仅超级管理员可用，切换后对方不会掉线或收到提示；切换期间保留业务操作权限并禁止修改对方密码。</p>' +
+    choiceField('选择目标用户（不含已离职人员）', 'user_id', { inlineList: true }) + choiceStatus;
+  const form = modalForm('切换用户视角', '', fields, async () => {
+    if (switchingUser) return false;
+    const { value: userId } = picker.selection();
+    if (!Number.isSafeInteger(userId)) throw new Error('请选择目标用户。');
+    picker.close();
+    const session = state.user;
+    switchingUser = true;
+    try {
+      const result = await post('/api/switch-user', { userId });
+      if (state.user !== session) return false;
+      await applyUserSessionSwitch(result, userId);
+    } finally {
+      switchingUser = false;
+    }
+    return false;
+  }, { submit: '确认切换', leadingActions: leading });
+  picker = bindChoice(form.querySelector('[data-choice=user_id]'), { value: null, label: '' }, { clearable: false, closeOnBlur: false });
+  const submitButton = form.querySelector('[type=submit]');
+  const retry = form.querySelector('[data-choice-retry]');
+  const errorEl = form.querySelector('.form-error');
+  async function loadSwitchOptions() {
+    submitButton.disabled = true;
+    retry.hidden = true;
+    formError(errorEl, '');
+    try {
+      const { users = [] } = await request('/api/switch-users', { signal: AbortSignal.timeout(10000) });
+      if (!dialog.open || !dialog.contains(form)) return;
+      const options = users
+        .filter(item => !same(item.id, state.user?.id))
+        .map(item => ({
+          value: item.id,
+          label: `${item.name} · ${item.emp_no}${item.team ? ' · ' + item.team : ''} · ${item.role}`,
+          search: [item.account, item.emp_no, item.team, item.duty, item.role, pinyinSearchText(item.name)].filter(Boolean).join(' ')
+        }))
+        .sort((a, b) => sortZh(a.label, b.label));
+      picker.setOptions(options);
+      submitButton.disabled = false;
+      picker.input.focus();
+    } catch (error) {
+      if (!dialog.open || !dialog.contains(form)) return;
+      formError(errorEl, error.message);
+      retry.hidden = false;
+    }
+  }
+  retry.querySelector('button').addEventListener('click', loadSwitchOptions);
+  void loadSwitchOptions();
+}
 
 document.addEventListener('click', async event => {
   const button = event.target.closest('button');

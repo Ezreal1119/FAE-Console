@@ -60,6 +60,7 @@
         </button>
       </div>
       <div class="sidebar-resources">
+        <button type="button" id="sidebar-switch-user" class="sidebar-reference" data-action="switch-user" hidden><svg class="sidebar-util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 5.2h9.5m-2.5-2.5 2.5 2.5-2.5 2.5M13.5 10.8H4m2.5-2.5L4 10.8l2.5 2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>切换用户</button>
         <button type="button" class="sidebar-reference" data-page="demandCatalog" hidden><svg class="sidebar-util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="5.5" cy="4" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="12" r="1.4" fill="currentColor"/></svg>基础配置</button>
         <button type="button" class="sidebar-reference" data-page="people"><svg class="sidebar-util-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="5.2" r="2.6" stroke="currentColor" stroke-width="1.4"/><path d="M3 13.4c.5-2.3 2.4-3.7 5-3.7s4.5 1.4 5 3.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>人员中心</button>
         <button type="button" id="sidebar-password" class="sidebar-reference" data-action="password"><span class="sidebar-password-icon" aria-hidden="true"></span>修改密码</button>
@@ -84,6 +85,7 @@
           <time id="today"></time>
         </div>
       </header>
+      <div id="impersonation-banner" class="impersonation-banner" role="status" hidden></div>
       <section id="content" class="content" aria-live="polite"></section>
     </main>
   </div>

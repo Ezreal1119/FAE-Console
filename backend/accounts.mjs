@@ -123,7 +123,7 @@ function createSession(db, user, guidelinesPending) {
   db.sessions = db.sessions.filter(session => session.expires_at > time);
   db.sessions.push({ id: sessionKey(token), user_id: user.id, expires_at: time + sessionSeconds * 1000,
     guidelines_pending: guidelinesPending });
-  return { token, user: publicAccount(user), guidelinesPending };
+  return { token, user: { ...publicAccount(user, db), can_switch_user: isPrimaryAdmin(user) }, guidelinesPending };
 }
 
 function configureAdmin(store, settings) {
@@ -197,12 +197,102 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
       const id = sessionKey(token);
       const db = store.read();
       const session = db.sessions.find(item => item.id === id && item.expires_at > Date.now());
-      const user = session && db.users.find(item => item.id === session.user_id);
-      return user ? { id, user, guidelinesPending: guidelinesEnabled && session.guidelines_pending === true } : null;
+      const actorUser = session && db.users.find(item => item.id === session.user_id);
+      if (!actorUser) return null;
+      const targetId = isPrimaryAdmin(actorUser) ? session.impersonated_user_id : null;
+      const targetUser = Number.isSafeInteger(targetId)
+        ? db.users.find(item => item.id === targetId &&
+            !db.profiles.some(person => person.owner_id === item.id && person.status === '已离职'))
+        : null;
+      const impersonating = Boolean(targetUser && targetUser.id !== actorUser.id);
+      const user = impersonating ? targetUser : actorUser;
+      return {
+        id,
+        user,
+        actorUser,
+        impersonating,
+        guidelinesPending: !impersonating && guidelinesEnabled && session.guidelines_pending === true
+      };
     },
 
     me(session) {
-      return { user: publicAccount(session.user, store.read()), guidelinesPending: session.guidelinesPending };
+      const db = store.read();
+      const user = publicAccount(session.user, db);
+      if (session.impersonating) {
+        user.must_change_pwd = false;
+        user.impersonating = {
+          actor_id: session.actorUser.id,
+          actor_name: session.actorUser.name,
+          actor_account: session.actorUser.account
+        };
+      }
+      user.can_switch_user = isPrimaryAdmin(session.actorUser);
+      return { user, guidelinesPending: session.guidelinesPending };
+    },
+
+    listSwitchUsers(session) {
+      if (!isPrimaryAdmin(session.actorUser)) throw new RequestError(403, '仅超级管理员可以切换用户。');
+      const db = store.read();
+      const profiles = new Map(db.profiles.map(item => [item.owner_id, item]));
+      return {
+        users: db.users
+          .filter(account => profiles.get(account.id)?.status !== '已离职')
+          .map(account => {
+            const profile = profiles.get(account.id);
+            return {
+              id: account.id,
+              account: account.account,
+              name: profile?.display_name || account.name,
+              emp_no: profile?.emp_no || account.account,
+              team: profile?.team || '',
+              duty: profile?.role || '',
+              role: isPrimaryAdmin(account) ? '超级管理员' : account.role,
+              status: profile?.status || '在职'
+            };
+          })
+      };
+    },
+
+    switchUser(session, { userId } = {}) {
+      if (!isPrimaryAdmin(session.actorUser)) throw new RequestError(403, '仅超级管理员可以切换用户。');
+      const clearing = userId === null || userId === undefined || Number(userId) === session.actorUser.id;
+      const targetId = clearing ? null : Number(userId);
+      if (!clearing && (!Number.isSafeInteger(targetId) || targetId < 1)) {
+        throw new RequestError(400, '请选择有效的目标用户。');
+      }
+      const nextSession = store.update(db => {
+        const current = db.sessions.find(item => item.id === session.id);
+        if (!current) throw new RequestError(401, '登录状态已失效，请重新登录。');
+        const actor = db.users.find(item => item.id === session.actorUser.id);
+        if (!actor || !isPrimaryAdmin(actor)) throw new RequestError(403, '仅超级管理员可以切换用户。');
+        if (clearing) {
+          delete current.impersonated_user_id;
+          return {
+            user: { ...publicAccount(actor, db), can_switch_user: true },
+            guidelinesPending: guidelinesEnabled && current.guidelines_pending === true
+          };
+        }
+        const target = db.users.find(item => item.id === targetId);
+        if (!target) throw new RequestError(404, '未找到目标用户账号。');
+        if (db.profiles.some(person => person.owner_id === target.id && person.status === '已离职')) {
+          throw new RequestError(400, '已离职人员不支持切换查看。');
+        }
+        current.impersonated_user_id = target.id;
+        return {
+          user: {
+            ...publicAccount(target, db),
+            must_change_pwd: false,
+            can_switch_user: true,
+            impersonating: {
+              actor_id: actor.id,
+              actor_name: actor.name,
+              actor_account: actor.account
+            }
+          },
+          guidelinesPending: false
+        };
+      });
+      return nextSession;
     },
 
     acknowledgeGuidelines(session) {
@@ -219,6 +309,7 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
     },
 
     changePassword(session, { oldPassword, newPassword }, first) {
+      if (session.impersonating) throw new RequestError(403, '切换用户视角期间禁止修改对方密码。');
       const user = session.user;
       if (isPrimaryAdmin(user)) throw new RequestError(403, '超级管理员密码由服务器环境文件管理。');
       if (Boolean(user.must_change_pwd) !== first) {
@@ -345,6 +436,9 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
         db.users = db.users.filter(item => item.id !== user.id);
         db.profiles = db.profiles.filter(item => item.owner_id !== user.id);
         db.sessions = db.sessions.filter(item => item.user_id !== user.id);
+        for (const item of db.sessions) {
+          if (item.impersonated_user_id === user.id) delete item.impersonated_user_id;
+        }
       });
     }
   };

@@ -75,6 +75,7 @@ const apiRoutes = new Map([
   ['/api/version', 'GET'],
   ['/api/auth-options', 'GET'], ['/api/login', 'POST'], ['/api/register', 'POST'], ['/api/logout', 'POST'],
   ['/api/me', 'GET'], ['/api/password', 'POST'], ['/api/first-password', 'POST'],
+  ['/api/switch-users', 'GET'], ['/api/switch-user', 'POST'],
   ['/api/guidelines', 'GET'], ['/api/guidelines/acknowledge', 'POST'],
   ['/api/admin/accounts', 'GET'], ['/api/admin/add-member', 'POST'],
   ['/api/admin/member-import-template', 'GET'], ['/api/admin/import-members', 'POST'],
@@ -193,7 +194,7 @@ function sessionFor(req, path) {
   const session = accounts.getSession(sessionToken(req));
   if (path === '/api/logout') return session;
   if (!session) throw new RequestError(401, '请先登录。');
-  if (session.user.must_change_pwd && !['/api/me', '/api/first-password'].includes(path)) {
+  if (!session.impersonating && session.user.must_change_pwd && !['/api/me', '/api/first-password'].includes(path)) {
     throw new RequestError(403, '请先设置首次登录密码。');
   }
   if (path.startsWith('/api/admin/') && !isAdmin(session.user)) {
@@ -231,6 +232,8 @@ function privateApi(url, session, body) {
   const path = url.pathname;
   switch (path) {
     case '/api/me': return accounts.me(session);
+    case '/api/switch-users': return accounts.listSwitchUsers(session);
+    case '/api/switch-user': return accounts.switchUser(session, body);
     case '/api/guidelines': return { guidelines };
     case '/api/guidelines/acknowledge':
       accounts.acknowledgeGuidelines(session);

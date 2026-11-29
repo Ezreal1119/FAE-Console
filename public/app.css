@@ -717,6 +717,31 @@ dialog::backdrop { background: #0f183677; }
 .guidelines-highlights p { margin-top: 3px; font-size: .88rem; }
 .guidelines-highlights small { margin-top: 3px; color: var(--muted); font-size: .75rem; }
 .toast { position: fixed; z-index: 10; right: 18px; bottom: 18px; width: fit-content; max-width: min(440px, calc(100% - 36px)); background: #172440; color: #fff; border-radius: 10px; padding: 11px 15px; box-shadow: 0 5px 25px #17244040; font-size: .9rem; }
+.impersonation-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 9px 22px;
+  background: #fff9ec;
+  border-bottom: 1px solid #f0dfb4;
+  color: #6b4e16;
+  font-size: 13px;
+}
+.impersonation-banner-info { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.impersonation-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f6e4b8;
+  color: #5a3f0b;
+  font-size: 12px;
+  font-weight: 650;
+}
+.impersonation-banner-actions { display: flex; align-items: center; gap: 8px; }
+.impersonation-banner-actions .button { padding: 5px 11px; font-size: 12.5px; }
 @media (max-width: 930px) {
   .workspace { grid-template-columns: 176px minmax(0, 1fr); }
   .sidebar { padding-inline: 10px; }
