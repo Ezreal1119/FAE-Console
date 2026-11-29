@@ -2584,7 +2584,7 @@ function taskDetail(id) {
   const titleAction = codeCopyButton(task.code, '任务');
   const isPlanning = task.status === '待规划';
   const headingAside = isPlanning ? '' : `<div class="dialog-task-meta">${taskStatusBadges(task)}</div>`;
-  const hideOwner = state.page === 'tasks' && assignedToMe(task);
+  const hideOwner = (state.page === 'home' || state.page === 'tasks') && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
   const leadingActions = taskDialogLeadingActions(task);
   const trailingActions = taskExceptionButtons(task);
