@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { RequestError } from './store.mjs';
+import { formatPlanningTime, normalizeTaskPriority } from '../public/task-planning.mjs';
 
 const lifetimeMs = 24 * 60 * 60_000;
 const leaseMs = 60_000;
@@ -7,6 +8,9 @@ const retryDelays = [15_000, 60_000, 300_000];
 const userIdPattern = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(value).digest();
+const TASK_KIND_LABELS = { L: '临时任务', W: '日常任务', P: '项目任务' };
+const APPROVAL_STATUS_LABELS = { pending: '待审批', approved: '已通过', rejected: '已驳回' };
+const APP_ORIGIN = 'https://fae-work-console.patrick-shenzhen.cn/';
 
 export function readWecomDirectConfig(env) {
   const mode = env.WECOM_DM_MODE?.trim() || 'off';
@@ -27,12 +31,180 @@ function boundRecipient(db, userId) {
   return recipient;
 }
 
-function renderNotice(message) {
-  const url = new URL('https://fae-work-console.patrick-shenzhen.cn/');
-  if (message.target_type === 'task' && Number.isSafeInteger(message.target_id)) url.searchParams.set('task', message.target_id);
-  const summary = Array.from([message.title, message.body].filter(Boolean).join('\n')).slice(0, 750).join('')
-    .replace(/[\\<>`*_~[\]]/g, '\\$&');
-  return `【工程小管家】\n${summary}\n\n[查看通知](${url.href})`;
+function escapeMd(value, maxLen = 160) {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  const clipped = chars.length > maxLen ? chars.slice(0, maxLen).join('') + '…' : clean;
+  return clipped.replace(/[\\<>`*_~[\]]/g, '\\$&');
+}
+
+function userDisplayName(db, userId) {
+  if (!Number.isSafeInteger(userId) || userId < 1) return null;
+  const profile = (db.profiles ?? []).find(person => person.owner_id === userId);
+  if (profile?.display_name) return profile.display_name;
+  const account = (db.users ?? []).find(user => user.id === userId);
+  return account?.name || null;
+}
+
+function priorityTag(priority) {
+  const pri = normalizeTaskPriority(priority) || '中';
+  const color = ['立即', '很高', '高'].includes(pri) ? 'warning' : pri === '中' ? 'info' : 'comment';
+  return `<font color="${color}">${escapeMd(pri, 10)}</font>`;
+}
+
+function noticeIcon(message) {
+  if (message.category === 'task_extension') return '⏳';
+  if (message.category === 'project_approval') return '🏗️';
+  if (message.category === 'demand_approval') return '📝';
+  if (message.event === 'completed') return '✅';
+  if (message.event === 'deleted') return '🗑️';
+  if (message.event === 'extended') return '⏳';
+  if (message.event === 'transferred_in' || message.event === 'transferred_out' || message.event === 'transferred_notice') return '🔁';
+  return '📋';
+}
+
+function buildTaskLines(db, task) {
+  const demand = task.demand_id != null ? (db.demands ?? []).find(item => item.id === task.demand_id) : null;
+  const lines = [];
+  const projText = task.proj ? `${escapeMd(task.proj, 60)}${task.project_type ? `（${escapeMd(task.project_type, 20)}）` : ''}` : '—';
+  lines.push(`> **所属项目**：${projText}`);
+  const kindLabel = TASK_KIND_LABELS[task.task_kind] || '任务';
+  lines.push(`> **任务类型**：${kindLabel}　｜　**优先级**：${priorityTag(task.pri)}`);
+  const metaParts = [];
+  if (task.device_type) metaParts.push(`**设备类型**：${escapeMd(task.device_type, 40)}`);
+  metaParts.push(`**当前状态**：${escapeMd(task.status || '待规划', 20)}`);
+  lines.push(`> ${metaParts.join('　｜　')}`);
+  const ownerName = userDisplayName(db, task.assignee_id) || task.owner_name || '未分配';
+  const dispatcherName = userDisplayName(db, task.creator_id ?? task.owner_id);
+  const peopleParts = [`**负责人**：${escapeMd(ownerName, 30)}`];
+  if (dispatcherName) peopleParts.push(`**派发人**：${escapeMd(dispatcherName, 30)}`);
+  lines.push(`> ${peopleParts.join('　｜　')}`);
+  if (task.status === '待规划') {
+    if (task.estimated_hours != null) {
+      lines.push(`> **预计工时**：${task.estimated_hours}h（规划时锁定）`);
+    }
+  } else {
+    const timeParts = [];
+    if (task.planned_hours != null) timeParts.push(`**计划工时**：${task.planned_hours}h`);
+    if (task.planned_due_at) timeParts.push(`**计划完成**：${escapeMd(formatPlanningTime(task.planned_due_at), 40)}`);
+    if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
+    if (task.status === '已完成' && task.hours != null) {
+      lines.push(`> **实际投入**：${task.hours}h${task.result ? `　｜　**完成结果**：${escapeMd(task.result, 80)}` : ''}`);
+    }
+  }
+  if (demand) {
+    const srcParts = [];
+    if (demand.proposer) srcParts.push(escapeMd(demand.proposer, 30));
+    if (demand.code) srcParts.push(escapeMd(demand.code, 40));
+    if (srcParts.length) lines.push(`> **需求来源**：${srcParts.join(' · ')}`);
+  }
+  if (task.desc) {
+    lines.push(`> **任务描述**：${escapeMd(task.desc, 120)}`);
+  }
+  return lines;
+}
+
+function buildDemandLines(db, demand) {
+  const lines = [];
+  lines.push(`> **所属项目**：${escapeMd(demand.proj || '—', 60)}`);
+  const proposer = escapeMd(demand.proposer || '—', 30);
+  const creator = escapeMd(userDisplayName(db, demand.creator_id ?? demand.owner_id) || demand.owner_name || '—', 30);
+  lines.push(`> **需求提出方**：${proposer}　｜　**申请人**：${creator}`);
+  const dispatcher = userDisplayName(db, demand.dispatcher_id);
+  const statusLabel = APPROVAL_STATUS_LABELS[demand.approval_status || 'approved'] || '待审批';
+  const row3 = [];
+  if (dispatcher) row3.push(`**委托派发人**：${escapeMd(dispatcher, 30)}`);
+  row3.push(`**审批状态**：${statusLabel}`);
+  lines.push(`> ${row3.join('　｜　')}`);
+  if (demand.descr) lines.push(`> **需求说明**：${escapeMd(demand.descr, 120)}`);
+  if (demand.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(demand.reject_reason, 120)}</font>`);
+  return lines;
+}
+
+function buildProjectAppLines(db, app) {
+  const lines = [];
+  const kindLabel = app.kind === 'advance'
+    ? `推进阶段（${escapeMd(app.from_stage || '—', 20)} → ${escapeMd(app.to_stage || '—', 20)}）`
+    : app.kind === 'push_requirement'
+      ? `推送阶段需求（${escapeMd(app.stage || '—', 20)} · ${escapeMd(app.requirement_code || '—', 30)}）`
+      : '新建项目';
+  lines.push(`> **申请类型**：${kindLabel}`);
+  lines.push(`> **项目名称**：${escapeMd(app.name || '—', 60)}（${escapeMd(app.project_type || '标准项目', 20)}）`);
+  const row3 = [];
+  if (app.device_type) row3.push(`**设备类型**：${escapeMd(app.device_type, 30)}`);
+  if (app.project_manager) row3.push(`**项目经理**：${escapeMd(app.project_manager, 30)}`);
+  if (row3.length) lines.push(`> ${row3.join('　｜　')}`);
+  const npiName = userDisplayName(db, app.npi_manager_id);
+  const row4 = [];
+  if (npiName) row4.push(`**NPI**：${escapeMd(npiName, 30)}`);
+  if (app.applicant_name) row4.push(`**申请人**：${escapeMd(app.applicant_name, 30)}`);
+  if (row4.length) lines.push(`> ${row4.join('　｜　')}`);
+  if (app.requirement_summary) lines.push(`> **需求内容**：${escapeMd(app.requirement_summary, 120)}`);
+  if (app.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(app.reject_reason, 120)}</font>`);
+  return lines;
+}
+
+function buildExtensionLines(app) {
+  const lines = [];
+  const headParts = [`**任务编号**：${escapeMd(app.task_code || '—', 40)}`];
+  if (app.proj) headParts.push(`**项目**：${escapeMd(app.proj, 40)}`);
+  lines.push(`> ${headParts.join('　｜　')}`);
+  lines.push(`> **延长工时**：+${app.extend_hours}h（${app.prev_planned_hours ?? 0}h → ${app.new_planned_hours ?? 0}h）`);
+  if (app.new_planned_due_at) {
+    lines.push(`> **调整后交期**：${escapeMd(formatPlanningTime(app.new_planned_due_at), 40)}`);
+  }
+  const people = [];
+  if (app.owner_name) people.push(`**负责人**：${escapeMd(app.owner_name, 30)}`);
+  if (app.applicant_name) people.push(`**申请人**：${escapeMd(app.applicant_name, 30)}`);
+  if (people.length) lines.push(`> ${people.join('　｜　')}`);
+  if (app.reason) lines.push(`> **延期原因**：${escapeMd(app.reason, 120)}`);
+  if (app.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(app.reject_reason, 120)}</font>`);
+  return lines;
+}
+
+function renderNotice(db, message) {
+  const url = new URL(APP_ORIGIN);
+  let linkLabel = '打开工程小管家';
+  let detailLines = [];
+
+  if (message.target_type === 'task' && Number.isSafeInteger(message.target_id)) {
+    url.searchParams.set('task', message.target_id);
+    linkLabel = '查看任务详情';
+    const task = (db.tasks ?? []).find(item => item.id === message.target_id);
+    if (task) detailLines = buildTaskLines(db, task);
+  } else if (message.target_type === 'demand' && Number.isSafeInteger(message.target_id)) {
+    linkLabel = message.event === 'submitted' ? '前往审批中心' : '前往需求中心';
+    const demand = (db.demands ?? []).find(item => item.id === message.target_id);
+    if (demand) detailLines = buildDemandLines(db, demand);
+  } else if (message.target_type === 'project_application' && Number.isSafeInteger(message.target_id)) {
+    linkLabel = '前往审批中心';
+    const app = (db.projectApplications ?? []).find(item => item.id === message.target_id);
+    if (app) detailLines = buildProjectAppLines(db, app);
+  } else if (message.target_type === 'task_extension' && Number.isSafeInteger(message.target_id)) {
+    linkLabel = '前往审批中心';
+    const app = (db.taskExtensions ?? []).find(item => item.id === message.target_id);
+    if (app) detailLines = buildExtensionLines(app);
+  } else if (message.target_type === 'project' && Number.isSafeInteger(message.target_id)) {
+    url.searchParams.set('project', message.target_id);
+    linkLabel = '查看项目详情';
+    const project = (db.projects ?? []).find(item => item.id === message.target_id);
+    if (project) {
+      detailLines = [
+        `> **项目名称**：${escapeMd(project.name, 60)}（${escapeMd(project.project_type || '标准项目', 20)}）`,
+        `> **当前阶段**：${escapeMd(project.stage || '立项', 20)}${project.device_type ? `　｜　**设备类型**：${escapeMd(project.device_type, 30)}` : ''}`
+      ];
+    }
+  }
+
+  const icon = noticeIcon(message);
+  const title = escapeMd(message.title || '新通知', 100);
+  const body = escapeMd(message.body || '', 300);
+  const sections = [`${icon} **${title}**`];
+  if (detailLines.length) sections.push(detailLines.join('\n'));
+  if (body) sections.push(`<font color="comment">${body}</font>`);
+  sections.push(`[👉 ${linkLabel}](${url.href})`);
+  return sections.join('\n\n');
 }
 
 export function openWecomDirectNotifications(store, config, clock = Date.now) {
@@ -51,7 +223,7 @@ export function openWecomDirectNotifications(store, config, clock = Date.now) {
       const timestamp = clock();
       (db.wecomDirectDeliveries ??= []).push({
         id: randomUUID(), messageId: message.id, accountId: message.recipient_id, recipient,
-        text: renderNotice(message), status: 'pending', attempts: 0, availableAt: timestamp, expiresAt: timestamp + lifetimeMs
+        text: renderNotice(db, message), status: 'pending', attempts: 0, availableAt: timestamp, expiresAt: timestamp + lifetimeMs
       });
     },
 
