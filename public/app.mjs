@@ -882,9 +882,14 @@ function refreshTaskQuickFilterBar(at = Date.now()) {
   if (el) el.outerHTML = taskQuickFilterBar(at);
 }
 function taskDeadlineCountdown(due, at) {
-  const overdueMs = workingDuration(due, at);
-  const overdue = overdueMs > 0;
-  const duration = formatWorkingDuration(overdue ? overdueMs : workingDuration(at, due));
+  const remainingMs = due - at;
+  const overdue = remainingMs < 0;
+  const totalMinutes = Math.floor(Math.abs(remainingMs) / 60_000);
+  const totalHours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  const minutes = totalMinutes % 60;
+  const duration = [days && `${days}天`, hours && `${hours}小时`, `${minutes}分`].filter(Boolean).join('-');
   return { label: `${overdue ? '已超时' : '剩余'} ${duration}`, overdue };
 }
 function updateTaskClocks() {
