@@ -4890,7 +4890,7 @@ function switchUserForm() {
         .sort((a, b) => sortZh(a.label, b.label));
       picker.setOptions(options);
       submitButton.disabled = false;
-      picker.input.focus();
+      form.querySelector('[data-choice=user_id] input')?.focus();
     } catch (error) {
       if (!dialog.open || !dialog.contains(form)) return;
       formError(errorEl, error.message);
