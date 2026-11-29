@@ -49,8 +49,8 @@ function userDisplayName(db, userId) {
 
 function priorityTag(priority) {
   const pri = normalizeTaskPriority(priority) || '中';
-  const color = ['立即', '很高', '高'].includes(pri) ? 'warning' : pri === '中' ? 'info' : 'comment';
-  return `<font color="${color}">${escapeMd(pri, 10)}</font>`;
+  const dot = { 立即: '🔴 ', 很高: '🔴 ', 高: '🟠 ', 中: '🔵 ', 低: '🟢 ' }[pri] || '';
+  return `${dot}${escapeMd(pri, 10)}`;
 }
 
 function noticeIcon(message) {
@@ -118,7 +118,7 @@ function buildDemandLines(db, demand) {
   row3.push(`**审批状态**：${statusLabel}`);
   lines.push(`> ${row3.join('　｜　')}`);
   if (demand.descr) lines.push(`> **需求说明**：${escapeMd(demand.descr, 120)}`);
-  if (demand.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(demand.reject_reason, 120)}</font>`);
+  if (demand.reject_reason) lines.push(`> **驳回原因**：${escapeMd(demand.reject_reason, 120)}`);
   return lines;
 }
 
@@ -141,7 +141,7 @@ function buildProjectAppLines(db, app) {
   if (app.applicant_name) row4.push(`**申请人**：${escapeMd(app.applicant_name, 30)}`);
   if (row4.length) lines.push(`> ${row4.join('　｜　')}`);
   if (app.requirement_summary) lines.push(`> **需求内容**：${escapeMd(app.requirement_summary, 120)}`);
-  if (app.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(app.reject_reason, 120)}</font>`);
+  if (app.reject_reason) lines.push(`> **驳回原因**：${escapeMd(app.reject_reason, 120)}`);
   return lines;
 }
 
@@ -159,7 +159,7 @@ function buildExtensionLines(app) {
   if (app.applicant_name) people.push(`**申请人**：${escapeMd(app.applicant_name, 30)}`);
   if (people.length) lines.push(`> ${people.join('　｜　')}`);
   if (app.reason) lines.push(`> **延期原因**：${escapeMd(app.reason, 120)}`);
-  if (app.reject_reason) lines.push(`> **驳回原因**：<font color="warning">${escapeMd(app.reject_reason, 120)}</font>`);
+  if (app.reject_reason) lines.push(`> **驳回原因**：${escapeMd(app.reject_reason, 120)}`);
   return lines;
 }
 
@@ -202,7 +202,7 @@ function renderNotice(db, message) {
   const body = escapeMd(message.body || '', 300);
   const sections = [`${icon} **${title}**`];
   if (detailLines.length) sections.push(detailLines.join('\n'));
-  if (body) sections.push(`<font color="comment">${body}</font>`);
+  if (body) sections.push(body);
   sections.push(`[👉 ${linkLabel}](${url.href})`);
   return sections.join('\n\n');
 }
