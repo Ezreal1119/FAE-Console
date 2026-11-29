@@ -13,12 +13,23 @@ const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + cl
 const cycleWorkMinutes = (gregorianCycleDays / 7 * 5 + 400 * 12) * workdayMinutes;
 
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const weekPrefixes = ['本', '下', '下下'];
 
-export function formatPlanningTime(timestamp) {
+function shanghaiMondayDay(date) {
+  const dayIndex = Math.floor(date.getTime() / (dayMinutes * minuteMs));
+  return dayIndex - ((date.getUTCDay() + 6) % 7);
+}
+
+export function formatPlanningTime(timestamp, nowMs = Date.now()) {
   const date = new Date(Date.parse(timestamp) + shanghaiOffset * minuteMs);
   if (!Number.isFinite(date.getTime())) return '';
   const iso = date.toISOString();
-  return `${iso.slice(0, 10)}（${weekdays[date.getUTCDay()]}）${iso.slice(11, 16)}`;
+  const today = new Date(nowMs + shanghaiOffset * minuteMs);
+  const weekDiff = (shanghaiMondayDay(date) - shanghaiMondayDay(today)) / 7;
+  if (weekDiff >= 0 && weekDiff <= 2) {
+    return `${iso.slice(0, 10)}（${weekPrefixes[weekDiff]}${weekdays[date.getUTCDay()]}）${iso.slice(11, 16)}`;
+  }
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
 }
 
 export function plannedCompletion(startedAt, hours, priority) {
