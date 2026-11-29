@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { RequestError } from './store.mjs';
-import { effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration, normalizeTaskPriority } from '../public/task-planning.mjs';
+import { addWorkingDuration, effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration, normalizeTaskPriority } from '../public/task-planning.mjs';
 
 const lifetimeMs = 24 * 60 * 60_000;
 const leaseMs = 60_000;
@@ -61,17 +61,32 @@ function noticeIcon(message) {
   if (message.event === 'deleted') return '🗑️';
   if (message.event === 'extended') return '⏳';
   if (message.event === 'exception_report') return '⚠️';
+  if (message.event === 'exception_resolve') return '🟢';
+  if (message.event === 'exception_reject') return '❌';
   if (message.event === 'transferred_in' || message.event === 'transferred_out' || message.event === 'transferred_notice') return '🔁';
   return '📋';
 }
 
-function buildTaskLines(db, task, at) {
+function resolveProjectStage(db, record) {
+  if (!record) return null;
+  if (record.project_stage) return record.project_stage;
+  const list = db.projects ?? [];
+  let project = Number.isSafeInteger(record.project_id) ? list.find(item => item.id === record.project_id) : null;
+  if (!project && typeof record.proj === 'string' && record.proj) {
+    const matches = list.filter(item => item.name === record.proj);
+    if (matches.length === 1) project = matches[0];
+  }
+  return project ? (project.stage || '立项') : null;
+}
+
+function buildTaskLines(db, task, at, message) {
   const demand = task.demand_id != null ? (db.demands ?? []).find(item => item.id === task.demand_id) : null;
   const lastException = db.taskExceptions?.[task.id]?.rows.at(-1);
   const activeException = lastException && !lastException.ended_at ? lastException : null;
+  const projectStage = resolveProjectStage(db, task) || resolveProjectStage(db, demand);
   const lines = [];
   const projText = task.proj ? `${escapeMd(task.proj, 60)}${task.project_type ? `（${escapeMd(task.project_type, 20)}）` : ''}` : '—';
-  lines.push(`> **所属项目**：${projText}`);
+  lines.push(`> **所属项目**：${projText}${projectStage ? `　｜　**项目阶段**：${escapeMd(projectStage, 30)}` : ''}`);
   const kindLabel = TASK_KIND_LABELS[task.task_kind] || '任务';
   lines.push(`> **任务类型**：${kindLabel}　｜　**优先级**：${priorityTag(task.pri)}`);
   const metaParts = [];
@@ -97,12 +112,28 @@ function buildTaskLines(db, task, at) {
     const due = effectiveTaskDeadline({ ...task, exception_active: activeException }, at);
     if (due) timeParts.push(`**${activeException ? '预计交期' : '计划完成'}**：${escapeMd(formatPlanningTime(due, at), 40)}`);
     if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
+    if (activeException) {
+      const reasonText = activeException.reason ? `（原因：${escapeMd(activeException.reason, 80)}）` : '';
+      lines.push(`> **异常冻结**：${escapeMd(formatPlanningTime(activeException.started_at, at), 40)} 起${reasonText}`);
+    } else if (lastException && (message?.event === 'exception_resolve' || message?.event === 'exception_reject')) {
+      const outcomeLabel = lastException.outcome === 'rejected' ? '异常驳回' : '异常解除';
+      const shiftLabel = lastException.applied_ms > 0
+        ? `交期顺延 ${formatWorkingDuration(lastException.applied_ms)}`
+        : '交期未顺延';
+      lines.push(`> **${outcomeLabel}**：冻结 ${formatWorkingDuration(lastException.frozen_ms)}（${shiftLabel}）`);
+    }
     if (task.status === '已完成') {
       const completionParts = [];
       if (task.completion_timings?.delivery_ms != null) {
         completionParts.push(`**交付总用时**：${formatWorkingDuration(task.completion_timings.delivery_ms)}`);
       } else if (task.hours != null) {
         completionParts.push(`**历史投入工时**：${task.hours}h`);
+      }
+      if (task.completion_timings?.exception_ms > 0) {
+        completionParts.push(`**累计异常时间**：${formatWorkingDuration(task.completion_timings.exception_ms)}`);
+      }
+      if (task.overdue_ms > 0) {
+        completionParts.push(`**累计逾期时间**：${formatWorkingDuration(task.overdue_ms)}`);
       }
       if (task.result) completionParts.push(`**完成结果**：${escapeMd(task.result, 80)}`);
       if (completionParts.length) lines.push(`> ${completionParts.join('　｜　')}`);
@@ -120,9 +151,10 @@ function buildTaskLines(db, task, at) {
   return lines;
 }
 
-function buildDemandLines(db, demand) {
+function buildDemandLines(db, demand, at) {
   const lines = [];
-  lines.push(`> **所属项目**：${escapeMd(demand.proj || '—', 60)}`);
+  const projectStage = resolveProjectStage(db, demand);
+  lines.push(`> **所属项目**：${escapeMd(demand.proj || '—', 60)}${projectStage ? `　｜　**项目阶段**：${escapeMd(projectStage, 30)}` : ''}`);
   const proposer = escapeMd(demand.proposer || '—', 30);
   const creator = escapeMd(userDisplayName(db, demand.creator_id ?? demand.owner_id) || demand.owner_name || '—', 30);
   lines.push(`> **需求提出方**：${proposer}　｜　**申请人**：${creator}`);
@@ -132,6 +164,10 @@ function buildDemandLines(db, demand) {
   if (dispatcher) row3.push(`**委托派发人**：${escapeMd(dispatcher, 30)}`);
   row3.push(`**审批状态**：${statusLabel}`);
   lines.push(`> ${row3.join('　｜　')}`);
+  const timeParts = [];
+  if (demand.created_at) timeParts.push(`**创建时间**：${escapeMd(formatPlanningTime(demand.created_at, at), 40)}`);
+  if (demand.approved_at) timeParts.push(`**审批时间**：${escapeMd(formatPlanningTime(demand.approved_at, at), 40)}`);
+  if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
   if (demand.descr) lines.push(`> **需求说明**：${escapeMd(demand.descr, 120)}`);
   if (demand.reject_reason) lines.push(`> **驳回原因**：${escapeMd(demand.reject_reason, 120)}`);
   return lines;
@@ -160,14 +196,22 @@ function buildProjectAppLines(db, app) {
   return lines;
 }
 
-function buildExtensionLines(app) {
+function buildExtensionLines(db, app, at) {
+  const task = (db.tasks ?? []).find(item => item.id === app.task_id);
+  const lastException = task ? db.taskExceptions?.[task.id]?.rows.at(-1) : null;
+  const isFrozen = Boolean(lastException && !lastException.ended_at);
+  const pendingDue = app.status === 'pending' ? task?.planned_due_at : null;
+  const newDue = pendingDue
+    ? addWorkingDuration(Date.parse(pendingDue), Math.round(app.extend_hours * 60) * 60_000)
+    : app.new_planned_due_at;
   const lines = [];
   const headParts = [`**任务编号**：${escapeMd(app.task_code || '—', 40)}`];
   if (app.proj) headParts.push(`**项目**：${escapeMd(app.proj, 40)}`);
+  if (isFrozen && app.status === 'pending') headParts.push('**任务异常冻结中**');
   lines.push(`> ${headParts.join('　｜　')}`);
   lines.push(`> **延长工时**：+${app.extend_hours}h（${app.prev_planned_hours ?? 0}h → ${app.new_planned_hours ?? 0}h）`);
-  if (app.new_planned_due_at) {
-    lines.push(`> **调整后交期**：${escapeMd(formatPlanningTime(app.new_planned_due_at), 40)}`);
+  if (newDue) {
+    lines.push(`> **调整后交期**：${escapeMd(formatPlanningTime(newDue, at), 40)}`);
   }
   const people = [];
   if (app.owner_name) people.push(`**负责人**：${escapeMd(app.owner_name, 30)}`);
@@ -187,19 +231,33 @@ function renderNotice(db, message, at) {
     url.searchParams.set('task', message.target_id);
     linkLabel = '查看任务详情';
     const task = (db.tasks ?? []).find(item => item.id === message.target_id);
-    if (task) detailLines = buildTaskLines(db, task, at);
+    if (task) detailLines = buildTaskLines(db, task, at, message);
   } else if (message.target_type === 'demand' && Number.isSafeInteger(message.target_id)) {
-    linkLabel = message.event === 'submitted' ? '前往审批中心' : '前往需求中心';
+    if (message.event === 'submitted') {
+      url.searchParams.set('page', 'demandApprovals');
+      url.searchParams.set('tab', 'demands');
+      url.searchParams.set('demand', message.target_id);
+      linkLabel = '前往审批中心';
+    } else {
+      url.searchParams.set('demand', message.target_id);
+      linkLabel = '查看需求详情';
+    }
     const demand = (db.demands ?? []).find(item => item.id === message.target_id);
-    if (demand) detailLines = buildDemandLines(db, demand);
+    if (demand) detailLines = buildDemandLines(db, demand, at);
   } else if (message.target_type === 'project_application' && Number.isSafeInteger(message.target_id)) {
+    url.searchParams.set('page', 'demandApprovals');
+    url.searchParams.set('tab', 'projects');
+    url.searchParams.set('projectApp', message.target_id);
     linkLabel = '前往审批中心';
     const app = (db.projectApplications ?? []).find(item => item.id === message.target_id);
     if (app) detailLines = buildProjectAppLines(db, app);
   } else if (message.target_type === 'task_extension' && Number.isSafeInteger(message.target_id)) {
+    url.searchParams.set('page', 'demandApprovals');
+    url.searchParams.set('tab', 'extensions');
+    url.searchParams.set('extensionApp', message.target_id);
     linkLabel = '前往审批中心';
     const app = (db.taskExtensions ?? []).find(item => item.id === message.target_id);
-    if (app) detailLines = buildExtensionLines(app);
+    if (app) detailLines = buildExtensionLines(db, app, at);
   } else if (message.target_type === 'project' && Number.isSafeInteger(message.target_id)) {
     url.searchParams.set('project', message.target_id);
     linkLabel = '查看项目详情';

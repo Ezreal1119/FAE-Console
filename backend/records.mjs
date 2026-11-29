@@ -2763,11 +2763,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (rejecting) recipients.push(task.assignee_id);
         const update = reporting ? '交期已冻结。'
           : `${rejecting ? '本次顺延已撤销' : '交期已恢复'}，计划完成时间为 ${formatPlanningTime(task.planned_due_at)}。`;
+        const noteLabel = reporting ? '异常原因' : rejecting ? '驳回原因' : '处理说明';
+        const notePart = message ? `${noteLabel}：${message}` : '';
         notifyUsers(db, recipients.filter(recipientId => recipientId !== user.id), {
           category: 'task_notice',
           event: `exception_${action}`,
           title: `${title}：${task.code}`,
-          body: `${actorName} 已对任务「${task.code}」${reporting ? '上报' : rejecting ? '驳回' : '解除'}异常。${update}${message || ''}`,
+          body: `${actorName} 已对任务「${task.code}」${reporting ? '上报' : rejecting ? '驳回' : '解除'}异常。${update}${notePart}`,
           actor_name: actorName,
           target_type: 'task',
           target_id: task.id

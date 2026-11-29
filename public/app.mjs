@@ -359,6 +359,27 @@ function linkedProjectPage() {
   if (params.get('project-config') === '1') return 'projectConfig';
   return null;
 }
+function requestedDeepLink() {
+  const params = new URLSearchParams(location.search);
+  return {
+    page: params.get('page'),
+    tab: params.get('tab'),
+    demand: params.get('demand'),
+    projectApp: params.get('projectApp'),
+    extensionApp: params.get('extensionApp')
+  };
+}
+function clearDeepLinkParams() {
+  const url = new URL(location.href);
+  let changed = false;
+  for (const key of ['page', 'tab', 'demand', 'projectApp', 'extensionApp']) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) history.replaceState(null, '', url);
+}
 async function enter(user, guidelinesPending) {
   state.user = user;
   state.filters.taskScope = admin() ? 'all' : 'mine';
@@ -446,9 +467,15 @@ async function checkAppVersion() {
 
 async function enterWorkspace() {
   const linkedProj = linkedProjectPage();
+  const deepLink = requestedDeepLink();
   if (linkedTaskId() !== null) state.page = 'taskLink';
   else if (linkedProj === 'projectDetail' || (linkedProj === 'projectConfig' && admin())) state.page = linkedProj;
-  else {
+  else if (deepLink.page === 'demandApprovals' && demandApprover()) {
+    state.page = 'demandApprovals';
+    state.approvalTab = ['demands', 'projects', 'extensions'].includes(deepLink.tab) ? deepLink.tab : 'demands';
+  } else if (deepLink.demand !== null) {
+    state.page = admin() ? 'demands' : 'home';
+  } else {
     const restored = consumeRestorePage();
     if (restored) state.page = restored;
   }
@@ -462,6 +489,12 @@ async function enterWorkspace() {
   else {
     await refresh();
     if (state.page === 'guidelines') void loadGuidelines();
+    if (!guidelinesDialog.open && (deepLink.projectApp || deepLink.extensionApp || deepLink.demand)) {
+      clearDeepLinkParams();
+      if (deepLink.projectApp && demandApprover()) projectApplicationDetail(deepLink.projectApp);
+      else if (deepLink.extensionApp && demandApprover()) taskExtensionDetail(deepLink.extensionApp);
+      else if (deepLink.demand) await openLinkedDemand(deepLink.demand);
+    }
   }
 }
 async function refresh() {
@@ -1043,13 +1076,13 @@ function demandsPage() {
     pagedListPanel('demands', toolbar);
 }
 
-const demandApprovalHeaders = ['需求编码', '项目', '提出方', '申请人', '提交时间', '审批状态', '需求说明', '操作'];
+const demandApprovalHeaders = ['需求编码', '项目', '项目阶段', '提出方', '申请人', '提交时间', '审批状态', '需求说明', '操作'];
 function filteredDemandApprovals() {
   const targetStatus = approvalStatusFilterMap[state.filters.approvalStatus] || '';
   return state.demands
     .filter(row => {
       if (targetStatus && (row.approval_status || 'approved') !== targetStatus) return false;
-      return hasText(state.filters.approvalQuery, row.code, row.proj, row.proposer, row.owner_name, row.dispatcher_name, row.descr);
+      return hasText(state.filters.approvalQuery, row.code, row.proj, row.project_stage, row.proposer, row.owner_name, row.dispatcher_name, row.descr);
     })
     .toSorted((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
 }
@@ -1062,6 +1095,7 @@ function demandApprovalRows(demands) {
     return `<tr>
       <td>${action(demand.code, 'demand-detail', demand.id, 'link')}</td>
       <td>${shown(demand.proj)}</td>
+      <td>${shown(demand.project_stage)}</td>
       <td>${shown(demand.proposer)}</td>
       <td>${shown(demand.owner_name)}</td>
       <td class="task-date">${shown(attachmentUploadTime(demand.created_at))}</td>
@@ -1165,7 +1199,7 @@ function demandApprovalsPage() {
     <button type="button" class="button" data-action="approval-tab" data-id="projects" aria-pressed="${tab === 'projects'}">项目审批${projectBadge}</button>
     <button type="button" class="button" data-action="approval-tab" data-id="extensions" aria-pressed="${tab === 'extensions'}">延期审批${extensionBadge}</button>
   </div>`;
-  const header = heading('审批中心', '集中处理需求申请、新建项目申请与任务延期申请，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
+  const header = heading('审批中心', '集中处理需求、项目与任务延期审批，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
   if (tab === 'projects') {
     const statusFilter = filterSelect('projectApprovalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回'], '全部状态');
     const toolbar = `<div class="toolbar">${search('projectApprovalQuery', '搜索项目名称、类型、设备类型、经理或申请人')}${statusFilter}</div>`;
@@ -3955,7 +3989,8 @@ function projectApplicationDetail(id) {
     ['申请人', app.applicant_name],
     ['提交时间', attachmentUploadTime(app.created_at)],
     ['审批状态', approvalStatusBadge(app.status), true],
-    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : [])
+    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : []),
+    ...(app.reviewed_at ? [['审批时间', attachmentUploadTime(app.reviewed_at)]] : [])
   ]);
   const summaryBlock = isPush && app.requirement_summary
     ? `<div class="details-list"><div class="detail-item"><strong>阶段需求内容</strong><p class="muted">${shown(app.requirement_summary)}</p></div></div>` : '';
@@ -4029,6 +4064,10 @@ function taskExtensionDetail(id) {
   const app = state.taskExtensions.find(item => same(item.id, id));
   if (!app) { toast('未找到这条延期申请。'); return; }
   const isPending = app.status === 'pending';
+  const frozen = isPending && extensionTaskFrozen(app);
+  const statusDisplay = frozen
+    ? `<span class="task-status-badges">${approvalStatusBadge(app.status)}<span class="tag danger task-exception-badge">任务异常冻结中</span></span>`
+    : approvalStatusBadge(app.status);
   const info = details([
     ['任务编号', copyableCode(app.task_code, '任务'), true],
     ['项目', app.proj || '—'],
@@ -4038,13 +4077,13 @@ function taskExtensionDetail(id) {
     ['计划完成时间变更', `${app.prev_planned_due_at ? formatPlanningTime(app.prev_planned_due_at) : '—'} → ${app.new_planned_due_at ? formatPlanningTime(app.new_planned_due_at) : '—'}`],
     ['申请人', app.applicant_name || '—'],
     ['提交时间', attachmentUploadTime(app.created_at)],
-    ['审批状态', approvalStatusBadge(app.status), true],
-    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : [])
+    ['审批状态', statusDisplay, true],
+    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : []),
+    ...(app.reviewed_at ? [['审批时间', attachmentUploadTime(app.reviewed_at)]] : [])
   ]);
   const reasonBlock = `<div class="details-list"><div class="detail-item"><strong>延期原因</strong><p class="muted">${shown(app.reason)}</p></div></div>`;
   const rejectBlock = app.status === 'rejected' && app.reject_reason
     ? `<div class="details-list"><div class="detail-item"><strong>驳回原因</strong><p class="text-red">${shown(app.reject_reason)}</p></div></div>` : '';
-  const frozen = isPending && extensionTaskFrozen(app);
   const freezeNote = frozen ? '<p class="text-red text-small" id="task-ext-freeze-note">请先结束任务异常，再通过延期申请。</p>' : '';
   const footer = isPending
     ? `<div class="dialog-actions"><button type="button" class="button danger" data-task-ext-action="reject">驳回</button><button type="button" class="button success" data-task-ext-action="approve"${frozen ? ' disabled aria-describedby="task-ext-freeze-note"' : ''}>通过</button></div>`
@@ -4124,9 +4163,17 @@ async function openMessageTarget(id) {
   } else if (msg.target_type === 'project_application' && demandApprover()) {
     state.approvalTab = 'projects';
     navigate('demandApprovals');
+    if (msg.target_id != null) {
+      if (!state.projectApplications.some(item => same(item.id, msg.target_id))) await refresh();
+      if (state.user) projectApplicationDetail(msg.target_id);
+    }
   } else if (msg.target_type === 'task_extension' && demandApprover()) {
     state.approvalTab = 'extensions';
     navigate('demandApprovals');
+    if (msg.target_id != null) {
+      if (!state.taskExtensions.some(item => same(item.id, msg.target_id))) await refresh();
+      if (state.user) taskExtensionDetail(msg.target_id);
+    }
   }
 }
 
@@ -4174,6 +4221,7 @@ function demandDetail(id) {
     ['派发人', demandDispatcher(demand), true],
     ['派发时间', task?.dispatched_at ? attachmentUploadTime(task.dispatched_at) : null],
     ...(demand.approved_by_name ? [['审批人', demand.approved_by_name]] : []),
+    ...(demand.approved_at ? [['审批时间', attachmentUploadTime(demand.approved_at)]] : []),
     ['初始接收人', task?.initial_receiver_name],
     ['当前负责人', demandOwner(task), true]
   ]);
