@@ -104,6 +104,25 @@ WECOM_GROUP_WEBHOOK_URL="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=�
 
 管理员在「人员管理 → 登录账号」为需要接收提醒的成员绑定企业微信通讯录里的 UserID。需求首次派发或任务转交时，系统会提醒接手的负责人。群消息只包含事件、任务编号和任务链接，链接要求登录并按现有任务权限显示详情。没有已绑定接收人时跳过该消息。发送失败可用 `journalctl -u fae-console -n 50 --no-pager` 查看。
 
+### 消息中心私聊通知
+
+私聊和群 Webhook 可以同时开启。私聊跟随消息中心现有收件规则，只推送启用后产生的新通知。站内已读状态独立。接收人须绑定企微 UserID，并在机器人的可见范围内。
+
+在 `/opt/fae-console/.env` 配置：
+
+```dotenv
+WECOM_DM_MODE=shared_bot
+WECOM_DM_API_TOKEN=至少32字符的随机内部凭据
+# WECOM_DM_PORT=4174
+# WECOM_DM_TEST_USER_ID=测试接收人的企微UserID
+```
+
+- `shared_bot` 使用 ProductExpertCloud 的 Bridge。其 `.env` 中的 `FAE_WECOM_DM_API_TOKEN` 填同一个值。如果改了端口，将 `FAE_WECOM_DM_URL` 设置为对应的 `http://127.0.0.1:<端口>`。重启 `fae-console` 和 ProductExpertCloud 的 `wecom-bridge`。
+- `self_bot` 使用工程小管家自己的 Bridge。在 FAE 的 `.env` 设置 `WECOM_BOT_ID` 和 `WECOM_BOT_SECRET`，保留本机接口凭据，重启 `fae-console` 和 `fae-wecom-bridge`。
+- `off` 是默认值。切到此模式后重启 `fae-console`。旧的群通知仍由 `WECOM_GROUP_WEBHOOK_URL` 控制。
+
+本机通知接口仅监听 `127.0.0.1`，无需对外代理。试运行可填写 `WECOM_DM_TEST_USER_ID`，验证后留空以覆盖其他已绑定成员。
+
 ## 行为规范
 
 规范正文放在项目根目录的 `private/guidelines.json`，整个 `private/` 目录由 Git 忽略。阿里云部署时将文件单独复制到 `/opt/fae-console/private/guidelines.json`。目录和文件使用 `root:root`，权限分别设为 `0700` 和 `0600`。服务启动时由 systemd 将正文只读提供给服务进程，网页通过登录接口读取。部署内部规范前请在项目 `.env` 中设置 `ALLOW_REGISTRATION=0`。

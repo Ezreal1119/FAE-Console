@@ -1,9 +1,9 @@
 import { generateReqId } from '@wecom/aibot-node-sdk';
 
-export function readBridgeConfig(env) {
+export function readBridgeConfig(env, selfBot = false) {
   const enabled = env.WECOM_ENABLED?.trim().toLowerCase();
-  if (!enabled || enabled === 'false') return null;
-  if (enabled !== 'true') throw new Error('WECOM_ENABLED 只接受 true 或 false。');
+  if (enabled && !['true', 'false'].includes(enabled)) throw new Error('WECOM_ENABLED 只接受 true 或 false。');
+  if (enabled !== 'true' && !selfBot) return null;
 
   const botId = env.WECOM_BOT_ID?.trim();
   const secret = env.WECOM_BOT_SECRET?.trim();

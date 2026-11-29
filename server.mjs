@@ -11,6 +11,7 @@ import { seedProjectRequirements, upgradeProjectRequirements } from './backend/p
 import { openRecords } from './backend/records.mjs';
 import { openSftpStorage } from './backend/sftp-storage.mjs';
 import { openStore, RequestError } from './backend/store.mjs';
+import { openWecomDirectNotifications, readWecomDirectConfig } from './backend/wecom-direct-notifications.mjs';
 import { openWecomNotifications } from './backend/wecom-notifications.mjs';
 
 const port = Number(process.env.PORT || 4173);
@@ -45,8 +46,13 @@ const guidelines = await readFile(guidelinesFile, 'utf8').then(source => {
 const accounts = openAccounts(store, process.env, { guidelinesEnabled: guidelines !== null });
 const storage = openSftpStorage(process.env);
 const attachments = openAttachments(store, storage);
+let directConfig;
+try { directConfig = readWecomDirectConfig(process.env); }
+catch (error) { console.error('企微私聊未启用：', error.message); }
+const direct = directConfig ? openWecomDirectNotifications(store, directConfig) : null;
 const records = openRecords(store, {
-  ...openWecomNotifications(store, process.env.WECOM_GROUP_WEBHOOK_URL), cleanupAttachments: attachments.cleanup
+  ...openWecomNotifications(store, process.env.WECOM_GROUP_WEBHOOK_URL), cleanupAttachments: attachments.cleanup,
+  enqueueDirectMessage: direct?.enqueue
 });
 
 const assets = new Map([
@@ -387,3 +393,23 @@ const server = createServer(async (req, res) => {
 server.listen(port, host, () => {
   console.log('工程小管家 Web · http://' + host + ':' + server.address().port);
 });
+
+if (direct) {
+  const base = '/internal/wecom-dm/' + directConfig.mode;
+  const notificationServer = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
+    try {
+      if (req.url !== base + '/claim' && req.url !== base + '/ack') throw new RequestError(404, '接口不存在。');
+      if (req.method !== 'POST') throw new RequestError(405, '请求方法不受支持。');
+      if (!direct.authorize(req.headers.authorization)) throw new RequestError(401, '通知接口认证失败。');
+      const body = await readJson(req);
+      const result = req.url === base + '/claim' ? direct.claim() : direct.acknowledge(body);
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      if (res.destroyed) return;
+      if (!(error instanceof RequestError)) console.error('企微私聊请求失败：', error.code || error.name);
+      sendJson(res, error instanceof RequestError ? error.status : 500, { ok: false });
+    }
+  });
+  notificationServer.on('error', error => console.error('企微私聊接口无法监听：', error.code || error.name));
+  notificationServer.listen(directConfig.port, '127.0.0.1');
+}

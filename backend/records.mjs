@@ -281,7 +281,7 @@ function projectDemandAlreadyPushed(db, project, reqRow) {
   );
 }
 
-function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, timestamp, recordTaskChange, deliveryFiles = [], uploader = null) {
+function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, timestamp, { recordTaskChange, notifyUsers }, deliveryFiles = [], uploader = null) {
   const npiId = validId(project.npi_manager_id) ? project.npi_manager_id : null;
   if (npiId == null) return null;
   const activeProfile = db.profiles.find(person => person.owner_id === npiId && person.status !== '已离职' && person.display_name);
@@ -345,7 +345,7 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
   return taskRow;
 }
 
-function pushSingleProjectRequirement(db, project, reqRow, recordTaskChange, deliveryFiles = [], uploader = null) {
+function pushSingleProjectRequirement(db, project, reqRow, notifications, deliveryFiles = [], uploader = null) {
   if (projectDemandAlreadyPushed(db, project, reqRow)) return null;
   const adminUser = db.users.find(isPrimaryAdmin) ?? db.users.find(isAdmin);
   const adminId = adminUser?.id ?? null;
@@ -372,16 +372,16 @@ function pushSingleProjectRequirement(db, project, reqRow, recordTaskChange, del
   };
   db.demands.unshift(demand);
   reqRow.pushed = true;
-  const task = autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, timestamp, recordTaskChange, deliveryFiles, uploader);
+  const task = autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, timestamp, notifications, deliveryFiles, uploader);
   return { demand, task };
 }
 
-function syncProjectStageDemands(db, project, stage, recordTaskChange, deliveryFilesByCode = {}, uploader = null) {
+function syncProjectStageDemands(db, project, stage, notifications, deliveryFilesByCode = {}, uploader = null) {
   const rows = db.projectRequirements?.[String(project.id)]?.[stage]?.rows ?? [];
   const created = [];
   for (const row of rows) {
     const files = Array.isArray(deliveryFilesByCode?.[row.code]) ? deliveryFilesByCode[row.code] : [];
-    const entry = pushSingleProjectRequirement(db, project, row, recordTaskChange, files, uploader);
+    const entry = pushSingleProjectRequirement(db, project, row, notifications, files, uploader);
     if (entry) created.push(entry);
   }
   return created;
@@ -517,14 +517,14 @@ function taskDemandApproverId(db, task) {
   return demandApproverId(db, demand);
 }
 
-function notifyUsers(db, recipientIds, { category, event, title, body, actor_name = null, target_type = null, target_id = null }) {
+function appendMessages(db, recipientIds, { category, event, title, body, actor_name = null, target_type = null, target_id = null }, enqueueDirectMessage) {
   const uniqueIds = [...new Set(recipientIds.filter(validId))];
   if (!uniqueIds.length) return;
   db.messages ??= [];
   db.seq.message ??= 1;
   const timestamp = now();
   for (const recipientId of uniqueIds) {
-    db.messages.unshift({
+    const message = {
       id: db.seq.message++,
       recipient_id: recipientId,
       category,
@@ -536,7 +536,9 @@ function notifyUsers(db, recipientIds, { category, event, title, body, actor_nam
       target_id,
       read_at: null,
       created_at: timestamp
-    });
+    };
+    db.messages.unshift(message);
+    enqueueDirectMessage?.(db, message);
   }
 }
 
@@ -849,7 +851,9 @@ export function insertHistoricalTask(db, admin, member, fields) {
   return row;
 }
 
-export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}) {
+export function openRecords(store, { recordTaskChange, cleanupAttachments, enqueueDirectMessage } = {}) {
+  const notifyUsers = (db, recipients, message) => appendMessages(db, recipients, message, enqueueDirectMessage);
+  const projectNotifications = { recordTaskChange, notifyUsers };
   const planningKey = randomBytes(32);
 
   function planningTask(db, user, id) {
@@ -1600,7 +1604,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
           });
           return { alreadyPushed: false, pendingApproval: true, demand: null, task: null, application: publicProjectApplication(db, app), requirements: enrichedProjectRequirements(db, project) };
         }
-        const entry = pushSingleProjectRequirement(db, project, row, recordTaskChange);
+        const entry = pushSingleProjectRequirement(db, project, row, projectNotifications);
         return { alreadyPushed: false, pendingApproval: false, demand: entry?.demand ?? null, task: entry?.task ?? null, application: null, requirements: enrichedProjectRequirements(db, project) };
       });
       const db = store.read();
@@ -1624,7 +1628,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
         }
         const project = findProject(db, { projectId, id, name });
         if (!project) throw new RequestError(404, '未找到此项目。');
-        const created = syncProjectStageDemands(db, project, stage, recordTaskChange);
+        const created = syncProjectStageDemands(db, project, stage, projectNotifications);
         return { created, requirements: enrichedProjectRequirements(db, project) };
       });
       const db = store.read();
@@ -1776,7 +1780,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
               description, deliverable, planned_hours, step_name });
             filesByCode[lists[firstStage].rows.at(-1).code] = files;
           }
-          syncProjectStageDemands(db, project, firstStage, recordTaskChange, filesByCode, user);
+          syncProjectStageDemands(db, project, firstStage, projectNotifications, filesByCode, user);
         } else {
           const project = findProject(db, { projectId, id, name });
           if (!project) throw new RequestError(404, '未找到这个项目，请刷新后重试。');
@@ -1822,7 +1826,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
                     throw new RequestError(409, '该项目已有待审批的推进申请，请先前往审批中心处理。');
                   }
                   project.stage = nextStage;
-                  syncProjectStageDemands(db, project, nextStage, recordTaskChange);
+                  syncProjectStageDemands(db, project, nextStage, projectNotifications);
                 } else {
                   if (hasPendingAdvance) {
                     throw new RequestError(409, '该项目已有待审批的推进申请，请等待审批完成后再操作。');
@@ -1949,7 +1953,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
             if (projectDemandAlreadyPushed(db, project, row)) {
               throw new RequestError(409, '该阶段需求已被推送，无需重复操作，请驳回该申请。');
             }
-            pushSingleProjectRequirement(db, project, row, recordTaskChange);
+            pushSingleProjectRequirement(db, project, row, projectNotifications);
             createdProject = projectSummary(db, project);
           }
           app.status = decision === 'approve' ? 'approved' : 'rejected';
@@ -1990,7 +1994,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
               throw new RequestError(409, '该项目已处于目标阶段，无需重复推进，请驳回该申请。');
             }
             project.stage = app.to_stage;
-            syncProjectStageDemands(db, project, app.to_stage, recordTaskChange);
+            syncProjectStageDemands(db, project, app.to_stage, projectNotifications);
             createdProject = projectSummary(db, project);
           }
           app.status = decision === 'approve' ? 'approved' : 'rejected';
@@ -2048,7 +2052,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments } = {}
               description: reqDesc, deliverable, planned_hours, step_name });
             filesByCode[lists[firstStage].rows.at(-1).code] = files;
           }
-          syncProjectStageDemands(db, project, firstStage, recordTaskChange, filesByCode, user);
+          syncProjectStageDemands(db, project, firstStage, projectNotifications, filesByCode, user);
           app.created_project_id = project.id;
           createdProject = projectSummary(db, project);
         } else {
