@@ -2404,6 +2404,13 @@ function taskDemandSection(task, source) {
 function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
   const source = state.demands.find(row => same(row.id, task.demand_id));
   const isCompleted = task.status === '已完成';
+  const schedule = task.status === '待规划'
+    ? [['响应截止', taskPriority(task.pri) === '低' ? '不限' : formatPlanningTime(task.response_due_at)]]
+    : [
+        ['开始时间', task.startTime],
+        [task.exception_active ? '预计交期' : '计划完成时间',
+          `<div data-task-deadline="${text(task.id)}">${taskDeadlineMarkup(task)}</div>`, true]
+      ];
   const info = details([
     ['任务类型', TASK_KINDS[task.task_kind]],
     ['设备类型', editable.deviceType ? inlineChoiceControl('设备类型', 'device_type') : task.device_type, Boolean(editable.deviceType)],
@@ -2413,10 +2420,7 @@ function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
     ...(!hideOwner ? [['负责人', task.owner_name]] : []),
     ...(!editable.status ? [['状态', taskStatusBadges(task), true]] : []),
     ...(!editable.pri ? [['优先级', priorityBadge(task.pri), true]] : []),
-    ['开始时间', task.startTime],
-    ...(task.status === '待规划' ? [['响应截止', taskPriority(task.pri) === '低' ? '不限' : formatPlanningTime(task.response_due_at)]] : []),
-    [task.exception_active ? '预计交期' : '计划完成时间',
-      `<div data-task-deadline="${text(task.id)}">${taskDeadlineMarkup(task)}</div>`, true],
+    ...schedule,
     ...(!editable.status ? [['计划投入工时', plannedHoursBadge(task), true]] : []),
     ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
     ...(isCompleted ? [['完成日期', task.endDate]] : []),
@@ -2894,16 +2898,18 @@ function attachmentUploadTime(value) {
 }
 
 function taskUploadHistorySection(task) {
+  const pending = task.status === '待规划';
   const count = task.attachments.filter(file => file.kind === 'delivery').length;
+  const uploads = !pending || count > 0
+    ? action(count ? `上传记录（${count}）` : '上传记录', 'task-upload-history', task.id, 'button') : '';
+  const changes = pending ? '' : action('修改记录', 'task-history', task.id, 'button');
+  const exceptions = task.exception_count > 0 && !task.exception_active
+    ? action('异常记录', 'task-exception-history', task.id, 'button') : '';
   const appendDelivery = task.status === '已完成' && task.canAppendDelivery
     ? `<button type="button" class="button" data-action="task-attachment-append" data-id="${text(JSON.stringify([task.id, 'delivery']))}">补传交付文件</button>`
     : '';
-  return `<div class="task-upload-history-bar">
-    <button type="button" class="button" data-action="task-upload-history" data-id="${text(task.id)}">上传记录${count ? '（' + count + '）' : ''}</button>
-    <button type="button" class="button" data-action="task-history" data-id="${text(task.id)}">修改记录</button>
-    ${task.exception_count > 0 && !task.exception_active ? action('异常记录', 'task-exception-history', task.id, 'button') : ''}
-    ${appendDelivery}
-  </div>`;
+  const actions = uploads + changes + exceptions + appendDelivery;
+  return actions ? `<div class="task-upload-history-bar">${actions}</div>` : '';
 }
 
 async function openTaskHistory(id) {
