@@ -2426,11 +2426,11 @@ function taskDialogLeadingActions(task) {
 }
 function taskExceptionButtons(task) {
   return [
-    ['reject', '驳回异常', task.canRejectException],
-    ['report', '上报异常', task.canReportException],
-    ['resolve', '解除异常', task.canResolveException]
-  ].filter(([, , allowed]) => allowed).map(([kind, label]) =>
-    `<button type="button" class="button${kind === 'reject' ? ' task-exception-reject' : ''}" data-task-exception="${kind}">${label}</button>`).join('');
+    ['reject', '驳回异常', 'button task-exception-reject', task.canRejectException],
+    ['report', '上报异常', 'button danger', task.canReportException],
+    ['resolve', '解除异常', 'button', task.canResolveException]
+  ].filter(([, , , allowed]) => allowed).map(([kind, label, buttonClass]) =>
+    `<button type="button" class="${buttonClass}" data-task-exception="${kind}">${label}</button>`).join('');
 }
 function bindTaskExceptionButtons(taskId, beforeOpen = async () => {}) {
   for (const button of dialog.querySelectorAll('[data-task-exception]')) {
@@ -2989,7 +2989,7 @@ function openTaskException(id, kind) {
   $('#task-exception-code').textContent = task.code;
   $('#task-exception-description').textContent = config.description;
   $('#task-exception-note-label').textContent = config.note;
-  submit.className = `button ${kind === 'reject' ? 'danger' : 'primary'}`;
+  submit.className = `button ${kind === 'resolve' ? 'primary' : 'danger'}`;
   submit.textContent = config.submit;
   note.value = '';
   note.required = kind === 'report';
