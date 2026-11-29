@@ -246,6 +246,57 @@ tr:last-child td { border-bottom: 0; }
 .tag.immediate { background: #991b1b; color: #fff; }
 .self-tag { margin-inline-start: 4px; padding: 1px 6px; font-size: .74rem; vertical-align: 1px; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.task-quick-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.quick-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.quick-filter-btn:hover { border-color: #b7c4da; background: #f8faff; }
+.quick-filter-btn[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: #eaf0ff;
+  color: var(--brand-dark);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
+}
+.quick-filter-btn.is-danger[aria-pressed="true"] {
+  border-color: var(--red);
+  background: #fdebf0;
+  color: var(--red);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 14%, transparent);
+}
+.quick-filter-btn.is-warn[aria-pressed="true"] {
+  border-color: #d97706;
+  background: #fff4e0;
+  color: #92400e;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, .14);
+}
+.quick-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: #eaf0ff;
+  color: var(--brand-dark);
+}
+.quick-filter-count.is-danger { background: #fdebf0; color: var(--red); }
+.quick-filter-count.is-warn { background: #fff2d8; color: #92400e; }
+.quick-filter-count.is-zero { background: #eef2f7; color: var(--muted); font-weight: 600; }
 .toolbar input { flex: 1 1 182px; }
 .toolbar select, .toolbar .custom-select { width: auto; max-width: 210px; }
 .custom-select { position: relative; display: block; width: 100%; }

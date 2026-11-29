@@ -29,7 +29,7 @@ const projectPages = ['projects', 'projectDetail', 'projectConfig'];
 const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfig: 'project-config' };
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980'];
 const defaultFilters = {
-  taskQuery: '', taskStatus: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine',
+  taskQuery: '', taskStatus: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
   demandQuery: '', demandType: '', approvalQuery: '', approvalStatus: '',
   projectApprovalQuery: '', projectApprovalStatus: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
@@ -678,10 +678,23 @@ function taskOwnerProfile(task) {
   return task.assignee_id == null ? null : state.profiles.find(person => same(person.owner_id, task.assignee_id));
 }
 
+const HIGH_PRIORITIES = new Set(['高', '很高', '立即']);
+function matchesTaskQuick(task, quick, at = Date.now()) {
+  if (quick === 'planning') return task.status === '待规划';
+  if (quick === 'overdue') return overdue(task, at);
+  if (quick === 'high_priority') return task.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(task.pri));
+  if (quick === 'dispatched') return task.status !== '已完成' && same(task.creator_id ?? task.owner_id, state.user.id);
+  return true;
+}
 function filteredTasks() {
-  const { taskQuery, taskStatus, taskPriority: priority, taskStage, taskTeam, taskScope } = state.filters;
+  const { taskQuery, taskStatus, taskPriority: priority, taskStage, taskTeam, taskScope, taskQuick } = state.filters;
   const isAdmin = admin();
+  const at = Date.now();
   return state.tasks.filter(task => {
+    if (taskQuick) {
+      if (taskQuick !== 'dispatched' && !matchesTaskScope(task, taskScope)) return false;
+      return matchesTaskQuick(task, taskQuick, at);
+    }
     if (!matchesTaskScope(task, taskScope)) return false;
     if (taskStatus === '未完成' ? task.status === '已完成' : taskStatus && task.status !== taskStatus) return false;
     if (priority && taskPriority(task.pri) !== priority) return false;
@@ -766,6 +779,24 @@ function taskRows(tasks) {
     return `<tr>${columns.map(column => column.cell(task, isOverdue, at)).join('')}</tr>`;
   }).join('');
 }
+function taskQuickFilterBar(at = Date.now()) {
+  const scoped = state.tasks.filter(task => matchesTaskScope(task, state.filters.taskScope));
+  const items = [
+    { id: 'planning', label: '待规划', count: scoped.filter(t => t.status === '待规划').length, tone: '' },
+    { id: 'overdue', label: '已逾期', count: scoped.filter(t => overdue(t, at)).length, tone: 'is-danger' },
+    { id: 'high_priority', label: '高优先级', count: scoped.filter(t => t.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(t.pri))).length, tone: 'is-warn' },
+    ...(admin() ? [{ id: 'dispatched', label: '我派发的', count: state.tasks.filter(t => t.status !== '已完成' && same(t.creator_id ?? t.owner_id, state.user.id)).length, tone: '' }] : [])
+  ];
+  return `<div class="task-quick-filters" id="task-quick-filters" role="group" aria-label="快捷筛选">${items.map(({ id, label, count, tone }) => {
+    const active = state.filters.taskQuick === id;
+    const countClass = count === 0 ? 'is-zero' : tone;
+    return `<button type="button" class="quick-filter-btn${tone ? ' ' + tone : ''}" data-action="task-quick-filter" data-id="${id}" aria-pressed="${active}"><span>${label}</span><span class="quick-filter-count${countClass ? ' ' + countClass : ''}">${count}</span></button>`;
+  }).join('')}</div>`;
+}
+function refreshTaskQuickFilterBar(at = Date.now()) {
+  const el = $('#task-quick-filters');
+  if (el) el.outerHTML = taskQuickFilterBar(at);
+}
 function updateTaskOverdueIndicators() {
   if (state.page !== 'tasks' || !state.user) return;
   const at = Date.now();
@@ -776,6 +807,7 @@ function updateTaskOverdueIndicators() {
     cell.classList.toggle('text-red', isOver);
     cell.innerHTML = taskDeadlineMarkup(task, at);
   }
+  refreshTaskQuickFilterBar(at);
 }
 function tasksPage() {
   const scope = admin() ? `<select aria-label="任务范围" data-filter="taskScope">${option('all', state.filters.taskScope, '所有任务')}${option('mine', state.filters.taskScope, '我负责的任务')}</select>` : '';
@@ -783,7 +815,7 @@ function tasksPage() {
   const stage = filterSelect('taskStage', '按项目阶段筛选', unique(state.tasks.map(task => task.project_stage)), '全部阶段');
   const team = admin() ? filterSelect('taskTeam', '按负责人团队筛选', unique(state.profiles.map(person => person.team)), '全部团队') : '';
   const placeholder = admin() ? '搜索任务编号、描述、项目、设备类型、负责人或工号' : '搜索任务编号、描述、项目或设备类型';
-  const toolbar = `<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${priority}${stage}${team}${scope}</div>`;
+  const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${priority}${stage}${team}${scope}</div>`;
   return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options')
     /* + action('导出本周任务', 'export-week') + action('＋ 新建任务', 'task-new', '', 'button primary') */) +
     pagedListPanel('tasks', toolbar);
@@ -4125,6 +4157,20 @@ const actions = {
   logout: async () => { await post('/api/logout'); showAuth(); },
   'task-new': () => taskForm(), 'task-detail': taskDetail, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
   'task-display-options': taskDisplayOptions,
+  'task-quick-filter': id => {
+    const next = state.filters.taskQuick === id ? '' : id;
+    state.filters.taskQuick = next;
+    if (next) {
+      state.filters.taskQuery = '';
+      state.filters.taskStatus = '';
+      state.filters.taskPriority = '';
+      state.filters.taskStage = '';
+      state.filters.taskTeam = '';
+      if (next === 'dispatched' && admin()) state.filters.taskScope = 'all';
+    }
+    state.listPages.tasks = 1;
+    render();
+  },
   'task-transfer': id => taskTransferForm(id),
   'demand-new': () => demandForm(), 'demand-detail': demandDetail,
   'demand-approve': id => approveDemand(id),
@@ -4242,6 +4288,13 @@ function updateFilter(event) {
   const key = event.target.dataset.filter;
   if (!Object.hasOwn(state.filters, key)) return;
   state.filters[key] = event.target.value;
+  if (['taskQuery', 'taskStatus', 'taskPriority', 'taskStage', 'taskTeam'].includes(key) && state.filters.taskQuick) {
+    state.filters.taskQuick = '';
+    refreshTaskQuickFilterBar();
+  } else if (key === 'taskScope') {
+    if (state.filters.taskQuick === 'dispatched' && state.filters.taskScope !== 'all') state.filters.taskQuick = '';
+    refreshTaskQuickFilterBar();
+  }
   const activeKey = activePagedListKey();
   if (activeKey) {
     state.listPages[activeKey] = 1;
