@@ -60,6 +60,7 @@ const assets = new Map([
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/task-planning.mjs', ['task-planning.mjs', 'text/javascript; charset=utf-8']],
+  ['/pinyin.mjs', ['pinyin.mjs', 'text/javascript; charset=utf-8']],
   ['/export.mjs', ['export.mjs', 'text/javascript; charset=utf-8']]
 ]);
 const appVersion = await (async () => {

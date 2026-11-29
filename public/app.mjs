@@ -1,5 +1,6 @@
 import { attachmentLabels, exportWeek } from './export.mjs';
 import { ACTIVE_TASK_STATUSES, formatPlanningTime, normalizeTaskPriority, plannedCompletion, PRIORITY_BUFFER_HOURS, TASK_PRIORITIES as PRIORITY } from './task-planning.mjs';
+import { pinyinSearchText } from './pinyin.mjs';
 
 const $ = selector => document.querySelector(selector);
 const content = $('#content');
@@ -1511,7 +1512,7 @@ function projectForm(initial = {}) {
   npiPicker = bindChoice(form.querySelector('[data-choice=npi_manager_id]'), {
     value: values0.npi_manager_id ?? null, label: values0.npi_label ?? ''
   }, { clearable: false });
-  npiPicker.setOptions(peopleChoices(people).map(({ id, label }) => ({ value: id, label })));
+  npiPicker.setOptions(peopleChoices(people).map(({ id, label, search }) => ({ value: id, label, search })));
 
   const message = form.querySelector(':scope > .form-error');
   const container = form.querySelector('#project-init-files-container');
@@ -2930,7 +2931,7 @@ function taskTransferForm(id, { returnToDetail = false } = {}) {
   }, { submit: '确认转交', onCancel: returnToDetail ? () => taskDetail(task.id) : null });
   recipient = bindChoice(form.querySelector('[data-choice=assignee_id]'), { value: null, label: '' }, { clearable: false, closeOnBlur: false });
   loadChoices = prepareFormChoices(form, ({ people }) => recipient.setOptions(peopleChoices(people)
-    .filter(person => !same(person.id, task.assignee_id)).map(({ id, label }) => ({ value: id, label }))));
+    .filter(person => !same(person.id, task.assignee_id)).map(({ id, label, search }) => ({ value: id, label, search }))));
 }
 
 function confirmTaskTransfer(task, recipient) {
@@ -3087,7 +3088,7 @@ function taskForm(demand) {
     project?.setOptions(catalogChoiceEntries(options.proj));
     taskOptions?.setOptions(options);
     const choices = peopleChoices(people);
-    owner.setOptions(choices.map(({ id, label }) => ({ value: id, label })));
+    owner.setOptions(choices.map(({ id, label, search }) => ({ value: id, label, search })));
     if (isProjectDemand && !defaultOwnerApplied && owner.value() === null && demand.project_npi_manager_id != null) {
       defaultOwnerApplied = true;
       const match = people.find(person => same(person.id, demand.project_npi_manager_id));
@@ -3151,7 +3152,7 @@ function bindChoice(field, initial, { clearable = true, allowCustom = false, clo
   }
   function show() {
     const typed = optional(query);
-    results = options.filter(option => hasText(typed ?? '', option.label));
+    results = options.filter(option => hasText(typed ?? '', option.label, option.search));
     if (allowCustom && typed && !results.some(option => option.value === typed)) results.push({ value: typed, label: typed, custom: true });
     if (clearable && !typed && selected.value !== null) results.push({ value: null, label: '清空选择' });
     list.innerHTML = results.map(({ value, label, custom }, index) =>
@@ -3292,7 +3293,7 @@ function bindTaskOptions(form, task, kinds, { onChange } = {}) {
 }
 
 function peopleChoices(people) {
-  return people.map(({ id, name, emp_no }) => ({ id, label: `${name} · ${emp_no}` }))
+  return people.map(({ id, name, emp_no }) => ({ id, label: `${name} · ${emp_no}`, search: pinyinSearchText(name) }))
     .sort((a, b) => sortZh(a.label, b.label));
 }
 
@@ -3710,7 +3711,7 @@ function demandForm() {
       choice.setOptions(catalogChoiceEntries(options[key]));
     }
     if (dispatcherPicker) {
-      dispatcherPicker.setOptions(peopleChoices(admins ?? []).map(({ id, label }) => ({ value: id, label })));
+      dispatcherPicker.setOptions(peopleChoices(admins ?? []).map(({ id, label, search }) => ({ value: id, label, search })));
     }
   });
 }
