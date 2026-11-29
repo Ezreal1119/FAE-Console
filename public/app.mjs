@@ -630,16 +630,16 @@ function workspacePage() {
   const at = Date.now();
   const deadlines = new Map(active.map(task => [task.id, taskDeadlineMs(task, at) ?? Infinity]));
   const queue = [...active].sort((a, b) => deadlines.get(a.id) - deadlines.get(b.id)).slice(0, 8);
-  const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '计划工时', '任务描述'];
+  const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '剩余时间（规划/完成）', '任务描述'];
   const rows = queue.map(task => `<tr>
       <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
       <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task, true)}</td><td>${priorityBadge(task.pri)}</td>
-      ${taskDeadlineCell(task, overdue(task, at), at)}<td>${plannedHoursBadge(task)}</td>
+      ${taskRemainingCell(task, at)}
       ${descCell(task.desc)}
     </tr>`).join('');
   return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
     stats([['我的未完成任务', active.length], ['我的逾期任务', active.filter(task => overdue(task, at)).length], ['本周手填工时', sumHours(weekly) + 'h'], ['我的任务完成率', (tasks.length ? Math.round((tasks.length - active.length) / tasks.length * 100) : 0) + '%']]) +
-    panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows'), action('任务中心', 'go', 'tasks', 'link')) +
+    panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows')) +
     pagedListPanel('home');
 }
 
@@ -832,16 +832,36 @@ function taskFiles(task, kind, { allowAppend = true } = {}) {
   if (canAppend) links.push(action('补传' + attachmentLabels[kind], 'task-attachment-append', JSON.stringify([task.id, kind]), 'link'));
   return links.join('') || '—';
 }
+function taskDeliveryCountdownState(task, at = Date.now()) {
+  const frozenAt = Date.parse(task.exception_active?.started_at);
+  const paused = Number.isFinite(frozenAt) && frozenAt <= at;
+  const clockAt = paused ? frozenAt : at;
+  const deadline = taskDeadlineMs(task, clockAt);
+  if (deadline == null) return null;
+  const { label, overdue } = taskDeadlineCountdown(deadline, clockAt);
+  return { label: `${paused ? '已暂停 · ' : ''}${label}`, overdue };
+}
+function taskRemainingState(task, at = Date.now()) {
+  if (task.status === '待规划') {
+    if (taskPriority(task.pri) === '低') return { text: '不限', overdue: false };
+    const due = Date.parse(task.response_due_at);
+    if (!Number.isFinite(due)) return { text: '—', overdue: false };
+    const { label, overdue } = taskDeadlineCountdown(due, at);
+    return { text: label, overdue };
+  }
+  const countdown = taskDeliveryCountdownState(task, at);
+  return countdown ? { text: countdown.label, overdue: countdown.overdue } : { text: '—', overdue: false };
+}
+function taskRemainingCell(task, at = Date.now()) {
+  const { text: label, overdue: isOverdue } = taskRemainingState(task, at);
+  return `<td data-task-remaining="${text(task.id)}" class="task-date${isOverdue ? ' task-due-date text-red' : ''}">${text(label)}</td>`;
+}
 function taskDeadlineMarkup(task, at = Date.now(), showCountdown = false) {
   const due = taskDueText(task, at);
   if (showCountdown && ACTIVE_TASK_STATUSES.includes(task.status)) {
-    const frozenAt = Date.parse(task.exception_active?.started_at);
-    const paused = Number.isFinite(frozenAt) && frozenAt <= at;
-    const clockAt = paused ? frozenAt : at;
-    const deadline = taskDeadlineMs(task, clockAt);
-    if (deadline == null) return shown(due);
-    const { label, overdue } = taskDeadlineCountdown(deadline, clockAt);
-    return `${shown(due)}<small class="muted${overdue ? ' text-red' : ''}">（${paused ? '已暂停 · ' : ''}${text(label)}）</small>`;
+    const countdown = taskDeliveryCountdownState(task, at);
+    if (!countdown) return shown(due);
+    return `${shown(due)}<small class="muted${countdown.overdue ? ' text-red' : ''}">（${text(countdown.label)}）</small>`;
   }
   const { is_overdue: isOverdue, overdue_ms: ms } = taskOverdueState(task, at);
   if (task.status !== '已完成' && isOverdue) {
@@ -897,11 +917,20 @@ function taskDeadlineCountdown(due, at) {
 function updateTaskClocks() {
   if (!state.user) return;
   const at = Date.now();
-  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start], [data-task-timing], [data-task-response-due]');
+  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-remaining], [data-task-freeze-start], [data-task-timing], [data-task-response-due]');
   if (clocks.length) {
     const tasks = new Map(state.tasks.map(task => [String(task.id), task]));
     const timings = new Map();
     for (const clock of clocks) {
+      if (clock.dataset.taskRemaining) {
+        const task = tasks.get(clock.dataset.taskRemaining);
+        if (!task) continue;
+        const { text: label, overdue: isOverdue } = taskRemainingState(task, at);
+        clock.textContent = label;
+        clock.classList.toggle('task-due-date', isOverdue);
+        clock.classList.toggle('text-red', isOverdue);
+        continue;
+      }
       if (clock.dataset.taskResponseDue) {
         const { label, overdue } = taskDeadlineCountdown(Number(clock.dataset.taskResponseDue), at);
         clock.textContent = `（${label}）`;
