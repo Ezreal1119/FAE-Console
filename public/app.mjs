@@ -633,7 +633,7 @@ function workspacePage() {
   const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '计划工时', '任务描述'];
   const rows = queue.map(task => `<tr>
       <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
-      <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task)}</td><td>${priorityBadge(task.pri)}</td>
+      <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task, true)}</td><td>${priorityBadge(task.pri)}</td>
       ${taskDeadlineCell(task, overdue(task, at), at)}<td>${plannedHoursBadge(task)}</td>
       ${descCell(task.desc)}
     </tr>`).join('');
@@ -1183,7 +1183,7 @@ function handledTaskRows(tasks) {
   const at = Date.now();
   return tasks.map(task => `<tr>
     <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
-    <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task)}</td><td>${priorityBadge(task.pri)}</td>
+    <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task, true)}</td><td>${priorityBadge(task.pri)}</td>
     ${taskDeadlineCell(task, overdue(task, at), at)}<td>${shown(task.owner_name)}</td>
     ${descCell(task.desc)}</tr>`).join('');
 }
