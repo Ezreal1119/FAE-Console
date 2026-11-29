@@ -2962,8 +2962,8 @@ async function openTaskExceptionHistory(id) {
       [active ? '已确认交期' : '最新交期', formatPlanningTime(ledger.planned_due_at)]
     ], 'exception-history-summary');
     const timeline = ledger.history.map(entry => {
-      const outcome = entry.outcome === 'rejected' ? '已驳回' : entry.outcome === 'resolved' ? '已解除' : '异常中';
-      const tone = entry.outcome === 'resolved' ? 'done' : 'danger';
+      const outcome = { rejected: '已驳回', resolved: '已解除', replanned: '已结束（重新规划）' }[entry.outcome] ?? '异常中';
+      const tone = entry.ended_at && entry.outcome !== 'rejected' ? 'done' : 'danger';
       const period = details([
         ['上报时间', attachmentUploadTime(entry.started_at)],
         ['冻结工时', entry.ended_at ? formatWorkingDuration(entry.frozen_ms) : taskFreezeClock(entry.started_at), !entry.ended_at],
@@ -4576,7 +4576,9 @@ function updateFilter(event) {
     $('#people-rows').innerHTML = peopleRows() || emptyRow(visiblePeopleHeaders().length, '没有匹配的人员档案。');
   }
 }
-content.addEventListener('input', updateFilter);
+content.addEventListener('input', event => {
+  if (!event.target.matches('select')) updateFilter(event);
+});
 content.addEventListener('click', event => {
   const tab = event.target.closest('[data-project-stage-tab]');
   if (tab) selectProjectStageTab(tab);
@@ -4598,6 +4600,10 @@ content.addEventListener('click', event => {
   navigate(link.dataset.projectLink);
 });
 content.addEventListener('change', event => {
+  if (event.target.matches('select[data-filter]')) {
+    updateFilter(event);
+    return;
+  }
   if (!event.target.matches('[data-project-file-input]')) return;
   const files = event.target.files;
   void uploadProjectFiles(files);

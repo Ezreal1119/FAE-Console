@@ -535,6 +535,65 @@ function migrateTaskOverdue(store) {
   });
 }
 
+function migrateDevelopmentTasksToPlanning(store) {
+  if (store.read().developmentPlanningReset) return;
+  store.update(db => {
+    const at = now();
+    const atMs = Date.parse(at);
+    const previousPlans = {};
+    const clearedFields = [
+      ...taskScheduleFields, 'planning_confirmed_at', 'original_planned_due_at',
+      'overdue_clock_anchor_at', 'completion_timings'
+    ];
+    const systemActor = { name: '系统' };
+
+    for (const task of db.tasks) {
+      if (task.status === '已完成' && task.due && !task.planned_due_at) {
+        recordTaskOverdue(db, task, atMs);
+      }
+      if (task.status !== '开发中') continue;
+
+      previousPlans[task.id] = Object.fromEntries(
+        ['status', 'pri', 'response_due_at', 'is_overdue', 'overdue_ms', ...clearedFields]
+          .filter(field => Object.hasOwn(task, field)).map(field => [field, task[field]])
+      );
+      const oldDue = formatPlanningTime(task.planned_due_at) || task.due || '—';
+      const active = activeTaskException(db, task.id);
+      const exceptions = db.taskExceptions?.[task.id];
+      if (active) {
+        const startMs = Date.parse(active.started_at);
+        const endMs = Number.isFinite(startMs) ? Math.max(startMs, atMs) : atMs;
+        const frozenMs = workingDuration(startMs, endMs);
+        Object.assign(active, {
+          ended_at: new Date(endMs).toISOString(), outcome: 'replanned', closed_by_id: null,
+          closed_by_name: '系统', note: '任务批量退回待规划，结束本次异常。', frozen_ms: frozenMs,
+          applied_ms: 0, final_due_at: null
+        });
+        exceptions.frozen_ms += frozenMs;
+      }
+      task.exception_applied_before_replan_ms = exceptions?.applied_ms ?? 0;
+
+      for (const field of clearedFields) delete task[field];
+      task.status = '待规划';
+      task.pri = '低';
+      setTaskResponseDeadline(task, task.response_started_at ?? firstTaskAssignment(task));
+      task.updated_at = at;
+      task.revision = (task.revision ?? 0) + 1;
+      recordTaskOverdue(db, task, atMs);
+      appendTaskHistory(db, systemActor, task.id, `批量退回待规划，优先级设为低，原计划完成时间 ${oldDue}。`);
+    }
+
+    for (const application of db.taskExtensions ?? []) {
+      if (application.status !== 'pending' || !Object.hasOwn(previousPlans, application.task_id)) continue;
+      Object.assign(application, {
+        status: 'rejected', reviewed_by_id: null, reviewed_by_name: '系统',
+        reviewed_at: at, updated_at: at, reject_reason: '任务已退回待规划，原延期申请已结束。'
+      });
+    }
+    db.developmentPlanningReset = { applied_at: at, previous_plans: previousPlans };
+  });
+}
+
 function canReportTaskException(user, task) {
   return task.assignee_id === user.id && ACTIVE_TASK_STATUSES.includes(task.status) &&
     Number.isFinite(Date.parse(task.started_at)) && Number.isFinite(Date.parse(task.planned_due_at));
@@ -1092,6 +1151,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     }
   }
   migrateTaskOverdue(store);
+  migrateDevelopmentTasksToPlanning(store);
 
   return {
     query(user, { table, op, eq, payload }) {

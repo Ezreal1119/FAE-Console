@@ -91,6 +91,7 @@ export function taskTimings(task, at = Date.now()) {
     ? assigned : recordedPlan;
   const activeFreeze = completed ? 0 : workingDuration(Date.parse(task.exception_active?.started_at), end);
   const deduction = (task.exception_applied_ms ?? 0) + activeFreeze;
+  const executionDeduction = Math.max(0, deduction - (task.exception_applied_before_replan_ms ?? 0));
   const duration = (from, to, excluded = 0) =>
     Number.isFinite(from) && Number.isFinite(to) && from <= to
       ? Math.max(0, workingDuration(from, to) - excluded)
@@ -98,7 +99,7 @@ export function taskTimings(task, at = Date.now()) {
 
   return {
     response_ms: duration(assigned, pending ? end : planned),
-    execution_ms: pending ? null : duration(planned, end, deduction),
+    execution_ms: pending ? null : duration(planned, end, executionDeduction),
     delivery_ms: duration(assigned, end, deduction),
     exception_ms: (task.exception_frozen_ms ?? 0) + activeFreeze
   };
@@ -140,10 +141,33 @@ function overdueDuringWork(deadline, at) {
   return Number.isFinite(due) && Number.isFinite(at) ? workingDuration(due, at) : null;
 }
 
-export function taskDeliveryOverdue(task, at = Date.now()) {
+function legacyDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+}
+
+function deliveryDeadline(task) {
+  return Number.isFinite(Date.parse(task.planned_due_at))
+    ? task.planned_due_at : legacyDate(task.due) && `${task.due}T23:59:59.999+08:00`;
+}
+
+function deliveryEnd(task, at) {
   const end = task.status === '已完成' ? Date.parse(task.completed_at) : at;
   const pausedAt = Date.parse(task.exception_active?.started_at);
-  return overdueDuringWork(task.planned_due_at, Number.isFinite(pausedAt) ? Math.min(end, pausedAt) : end);
+  return Number.isFinite(pausedAt) ? Math.min(end, pausedAt) : end;
+}
+
+export function taskDeliveryOverdue(task, at = Date.now()) {
+  return overdueDuringWork(deliveryDeadline(task), deliveryEnd(task, at));
+}
+
+function legacyDeliveryWasLate(task, at) {
+  const date = legacyDate(task.due);
+  if (!date || Number.isFinite(Date.parse(task.planned_due_at))) return false;
+  if (task.status === '已完成' && !Number.isFinite(Date.parse(task.completed_at))) {
+    const completedDate = legacyDate(task.end_time) ?? legacyDate(task.end);
+    return completedDate !== null && completedDate > date;
+  }
+  return deliveryEnd(task, at) > Date.parse(deliveryDeadline(task));
 }
 
 export function calculateTaskOverdue(task, at = Date.now()) {
@@ -153,7 +177,8 @@ export function calculateTaskOverdue(task, at = Date.now()) {
   const delivery = pending ? 0 : taskDeliveryOverdue(task, at);
   const overdueMs = planning == null || delivery == null ? null : planning + delivery;
   return {
-    is_overdue: planning > 0 || delivery > 0 ? true : overdueMs == null ? null : false,
+    is_overdue: planning > 0 || delivery > 0 || (!pending && legacyDeliveryWasLate(task, at)) ? true
+      : overdueMs == null ? null : false,
     overdue_ms: overdueMs
   };
 }

@@ -178,7 +178,7 @@ test('migration uses trusted dates, keeps established windows on transfer and re
       assignee_id: assignee.id, due: '2026-11-10', end: '2026-11-11', created_at: timestamp('2026-11-12T09:00:00')
     };
     const scheduled = {
-      id: db.seq.task++, task_kind: 'L', code: 'L-SCHEDULED', status: '开发中', pri: '中',
+      id: db.seq.task++, task_kind: 'L', code: 'L-SCHEDULED', status: '测试验证', pri: '中',
       assignee_id: assignee.id, created_at: timestamp('2026-11-27T09:00:00'),
       started_at: timestamp('2026-11-27T09:30:00'), planned_hours: 2,
       planned_due_at: timestamp('2026-11-28T11:00:00'), original_planned_due_at: timestamp('2026-11-27T18:00:00')
@@ -194,7 +194,7 @@ test('migration uses trusted dates, keeps established windows on transfer and re
   assert.equal(get(1).response_started_at, timestamp('2026-11-28T17:00:00'));
   assert.equal(get(1).response_due_at, timestamp('2026-11-30T17:30:00'));
   assert.equal(get(1).first_assigned_at, null);
-  assert.equal(get(2).is_overdue, null);
+  assert.equal(get(2).is_overdue, true);
   assert.equal(get(2).overdue_ms, null);
   assert.equal(get(3).planned_due_at, timestamp('2026-11-27T14:00:00'));
   assert.equal(get(3).original_planned_due_at, timestamp('2026-11-27T10:30:00'));
@@ -219,4 +219,66 @@ test('migration uses trusted dates, keeps established windows on transfer and re
   openRecords(restarted);
   assert.equal(restarted.read().tasks.find(row => row.id === 1).response_due_at, timestamp('2026-11-30T17:30:00'));
   assert.deepEqual(restarted.read().messages.filter(item => item.event === 'planning_reminder'), []);
+});
+
+test('old due dates mark overdue tasks even without exact completion timestamps', () => {
+  const task = { status: '开发中', pri: '中', due: '2026-07-29' };
+  assert.deepEqual(calculateTaskOverdue(task, time('2026-11-29T20:00:00')), {
+    is_overdue: true, overdue_ms: null
+  });
+  assert.equal(calculateTaskOverdue(task, time('2026-07-29T17:45:00')).is_overdue, null);
+  assert.deepEqual(calculateTaskOverdue({ ...task, status: '已完成', end_time: '2026-07-30' }), {
+    is_overdue: true, overdue_ms: null
+  });
+  assert.equal(calculateTaskOverdue({ ...task, status: '待规划', pri: '低' }, time('2026-11-29T20:00:00')).is_overdue, false);
+});
+
+test('one-time reset reopens only development tasks and retains the original schedule and exception history', t => {
+  const { directory, store, setTime } = fixture(t, '2026-11-27T11:00:00');
+  store.update(db => {
+    const oldPlan = {
+      task_kind: 'L', creator_id: dispatcher.id, assignee_id: assignee.id, pri: '高',
+      created_at: timestamp('2026-11-27T09:00:00'), started_at: timestamp('2026-11-27T09:00:00'),
+      planned_hours: 1, planned_due_at: timestamp('2026-11-27T10:30:00'),
+      original_planned_due_at: timestamp('2026-11-27T10:00:00'), is_overdue: false, overdue_ms: 0
+    };
+    db.tasks.push({ ...oldPlan, id: db.seq.task++, code: 'L-RESET', status: '开发中' });
+    db.tasks.push({ ...oldPlan, id: db.seq.task++, code: 'L-VERIFY', status: '测试验证' });
+    db.tasks.push({ id: db.seq.task++, code: 'W-COMPLETE', task_kind: 'W', status: '已完成',
+      creator_id: dispatcher.id, assignee_id: assignee.id, due: '2026-07-29', end_time: '2026-07-30',
+      is_overdue: null, overdue_ms: null });
+    db.taskExceptions = { 1: {
+      rows: [
+        { id: 1, outcome: 'resolved', started_at: timestamp('2026-11-27T09:30:00'), ended_at: timestamp('2026-11-27T10:00:00') },
+        { id: 2, started_at: timestamp('2026-11-27T10:45:00'), reason: '等待文件' }
+      ],
+      applied_ms: 30 * minute, frozen_ms: 30 * minute
+    } };
+    db.taskExtensions = [{ id: 1, task_id: 1, status: 'pending' }, { id: 2, task_id: 2, status: 'pending' }];
+  });
+  const records = openRecords(store);
+  const [reset, verification, completed] = store.read().tasks;
+  assert.equal(reset.status, '待规划');
+  assert.equal(reset.pri, '低');
+  assert.equal(reset.planned_due_at, undefined);
+  assert.equal(reset.response_due_at, null);
+  assert.equal(reset.assignee_id, assignee.id);
+  assert.equal(reset.overdue_ms, 0);
+  assert.equal(verification.status, '测试验证');
+  assert.equal(verification.pri, '高');
+  assert.equal(completed.is_overdue, true);
+  assert.equal(store.read().developmentPlanningReset.previous_plans[1].planned_due_at, timestamp('2026-11-27T10:30:00'));
+  assert.equal(store.read().taskExceptions[1].rows[1].outcome, 'replanned');
+  assert.equal(store.read().taskExceptions[1].frozen_ms, 45 * minute);
+  assert.deepEqual(store.read().taskExtensions.map(item => item.status), ['rejected', 'pending']);
+
+  const { startToken } = records.previewTaskPlan(assignee, { taskId: reset.id });
+  const { task: started } = records.startTask(assignee, { taskId: reset.id, startToken, plannedHours: 1 });
+  setTime('2026-11-27T11:15:00');
+  assert.equal(taskTimings(started).execution_ms, 15 * minute);
+  assert.equal(taskTimings(started).exception_ms, 45 * minute);
+  const restarted = openStore(directory);
+  openRecords(restarted);
+  assert.equal(restarted.read().tasks[0].status, '开发中');
+  assert.equal(restarted.read().developmentPlanningReset.applied_at, timestamp('2026-11-27T11:00:00'));
 });
