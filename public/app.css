@@ -483,9 +483,9 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .details-list + .task-upload-history-bar, .task-demand-section + .task-upload-history-bar { margin-top: 14px; }
 .stack > .task-upload-history-bar { margin-top: 0; }
 .task-demand-section h3 { font-size: .9rem; color: var(--ink); }
-.task-demand-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .85fr) minmax(0, .65fr) minmax(0, 1.15fr); gap: 10px 12px; margin: 0; }
+.task-demand-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: .84rem; }
+.task-demand-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.1fr) minmax(0, .75fr) minmax(0, 1.35fr); gap: 10px 12px; margin: 0; }
 .task-demand-grid dd { font-size: .84rem; }
-.task-demand-grid .link { text-align: left; font-size: .82rem; white-space: nowrap; }
 .task-demand-files { padding-top: 8px; border-top: 1px solid var(--line); }
 .task-schedule-summary { padding: 12px 14px; border-radius: 8px; background: var(--page); }
 .task-schedule-summary dd { font-variant-numeric: tabular-nums; }
@@ -657,6 +657,11 @@ dialog { width: min(calc(100% - 30px), 620px); max-height: min(90dvh, 820px); bo
 dialog::backdrop { background: #0f183677; }
 .dialog-heading { display: flex; gap: 10px; justify-content: space-between; align-items: start; margin-bottom: 13px; }
 .dialog-heading-text { min-width: 0; overflow-wrap: anywhere; }
+.dialog-title-row { display: flex; align-items: center; gap: 6px; }
+.task-code-copy { display: grid; place-items: center; flex: 0 0 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+.task-code-copy:hover { background: var(--page); color: var(--brand-dark); }
+.task-code-copy svg { width: 16px; height: 16px; }
+.clipboard-copy-source { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .dialog-heading-text h2[autofocus]:focus { outline: none; }
 .dialog-heading p { margin-top: 5px; }
 .dialog-heading-actions, .dialog-priority { display: flex; align-items: center; gap: 6px; }

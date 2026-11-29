@@ -2290,10 +2290,12 @@ function formError(element, message) {
   element.textContent = message;
   element.hidden = !message;
 }
-function modal(title, description, body, locked = false, headingAside = '', focusTitle = false) {
+function modal(title, description, body, locked = false, headingAside = '', focusTitle = false, titleAction = '') {
   const close = locked ? '' : '<button type="button" class="dialog-close" data-action="close" aria-label="关闭">×</button>';
+  const heading = `<h2 id="dialog-title"${focusTitle ? ' tabindex="-1" autofocus' : ''}>${text(title)}</h2>`;
+  const titleRow = titleAction ? `<div class="dialog-title-row">${heading}${titleAction}</div>` : heading;
   dialog.dataset.locked = String(locked);
-  dialog.innerHTML = `<div class="dialog-heading"><div class="dialog-heading-text"><h2 id="dialog-title"${focusTitle ? ' tabindex="-1" autofocus' : ''}>${text(title)}</h2>${description ? '<p class="muted text-small">' + text(description) + '</p>' : ''}</div>
+  dialog.innerHTML = `<div class="dialog-heading"><div class="dialog-heading-text">${titleRow}${description ? '<p class="muted text-small">' + text(description) + '</p>' : ''}</div>
     ${headingAside ? `<div class="dialog-heading-actions">${headingAside}${close}</div>` : close}</div>${body}`;
   if (!dialog.open) dialog.showModal();
   else if (focusTitle) dialog.querySelector('#dialog-title').focus({ preventScroll: true });
@@ -2315,7 +2317,7 @@ function modalForm(title, description, fields, onSave, options = {}) {
   const actionsHtml = leading || buttons || submitButton || secondary || trailing
     ? `<div class="dialog-actions">${leading}${buttons}${trailing}${submitButton}${secondary}</div>` : '';
   modal(title, description, `<form id="dialog-form"><div class="stack">${fields}</div><p class="form-error" role="alert" hidden></p>
-    ${actionsHtml}</form>`, options.locked, options.headingAside, options.focusTitle);
+    ${actionsHtml}</form>`, options.locked, options.headingAside, options.focusTitle, options.titleAction);
   const form = dialog.querySelector('form');
   if (options.onCancel && !options.hideCancel) {
     form.querySelector('[data-dialog-cancel]').addEventListener('click', () => {
@@ -2384,11 +2386,11 @@ function taskDemandSection(task, source) {
   if (!source && !task.demand_code && !Object.hasOwn(task, 'dispatched_at')) return '';
   const demandId = source?.id ?? task.demand_id;
   const demandCode = source?.code ?? task.demand_code;
-  const code = demandId != null && demandCode ? action(demandCode, 'project-req-demand', demandId, 'link') : '—';
+  const code = demandId != null && demandCode ? action(demandCode, 'project-req-demand', demandId, 'link') : text(demandCode);
   const meta = details([
-    ['需求编号', code, true],
-    ['项目', source?.proj ?? task.proj],
     ['派发人', task.dispatched_by_name],
+    ['需求提出方', source?.proposer ?? task.demand_proposer],
+    ['项目', source?.proj ?? task.proj],
     ['派发时间', taskDispatchTime(task)]
   ], 'task-demand-grid');
   const hasRequirementFiles = task.attachments.some(file => file.kind === 'requirement');
@@ -2396,7 +2398,7 @@ function taskDemandSection(task, source) {
     ? `<div class="task-demand-files"><dt>需求文件</dt><dd>${taskFiles(task, 'requirement', { allowAppend: false })}</dd></div>`
     : '';
   return `<section class="task-demand-section" aria-label="需求信息">
-    <h3>需求信息</h3>
+    <div class="task-demand-heading"><h3>需求信息</h3>${code}</div>
     ${meta}
     ${filesBlock}
   </section>`;
@@ -2486,6 +2488,11 @@ function updateTaskUploadHistoryCount(task) {
 }
 function taskDetail(id) {
   const task = getRow('tasks', id);
+  const titleAction = `<button type="button" class="task-code-copy" data-action="copy-task-code" data-id="${text(task.code)}" aria-label="复制任务编号" title="复制任务编号">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
+    </svg>
+  </button>`;
   const priority = taskPriority(task.pri);
   const hideOwner = state.page === 'tasks' && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
@@ -2496,7 +2503,7 @@ function taskDetail(id) {
       ? `<div class="dialog-actions"><div class="dialog-actions-start">${leadingActions}</div>${trailingActions}</div>` : '';
     const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${taskStatusBadges(task)}</div>`;
     modal(task.code, '', taskDetails(task, { editable: { pri: true, status: true }, hideOwner }) + taskUploadHistorySection(task) + footer,
-      false, headingAside, true);
+      false, headingAside, true, titleAction);
     dialog.querySelector('[data-task-dialog-action="delete"]')?.addEventListener('click', () => {
       confirmDeleteTask(task, () => taskDetail(task.id));
     });
@@ -2527,7 +2534,7 @@ function taskDetail(id) {
     (canChangeStatus ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
-  const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, focusTitle: true, ...(!isAssignee
+  const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...(!isAssignee
     ? { hideSubmit: true }
     : isPlanning
       ? { submit: '开始规划', submitClass: 'primary' }
@@ -4423,6 +4430,28 @@ async function exportTasks() {
   toast('已导出 ' + rows.length + ' 项任务' + (skipped ? '，' + skipped + ' 份附件未能下载，详情见压缩包。' : '。'));
 }
 
+async function copyTaskCode(code) {
+  const copied = await navigator.clipboard?.writeText(code).then(() => true, () => false);
+  if (!copied) {
+    const focused = document.activeElement;
+    const input = document.createElement('textarea');
+    input.className = 'clipboard-copy-source';
+    input.value = code;
+    input.readOnly = true;
+    input.tabIndex = -1;
+    dialog.appendChild(input);
+    try {
+      input.focus({ preventScroll: true });
+      input.select();
+      if (!document.execCommand?.('copy')) throw new Error('复制失败，请选中任务编号后手动复制。');
+    } finally {
+      input.remove();
+      focused?.focus({ preventScroll: true });
+    }
+  }
+  toast('任务编号已复制。');
+}
+
 const actions = {
   go: navigate, close: () => dialog.close(), refresh,
   'guidelines-load': loadGuidelines,
@@ -4434,6 +4463,7 @@ const actions = {
   },
   logout: async () => { await post('/api/logout'); showAuth(); },
   'task-new': () => taskForm(), 'task-detail': taskDetail, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
+  'copy-task-code': copyTaskCode,
   'task-exception-history': openTaskExceptionHistory,
   'task-display-options': taskDisplayOptions,
   'task-quick-filter': id => {
