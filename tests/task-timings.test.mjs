@@ -191,6 +191,38 @@ test('an extension recalculates delivery lateness and retains planning lateness'
   assert.equal(calculateTaskOverdue(task).overdue_ms, 90 * minute);
 });
 
+test('completing a task closes its pending extension request', t => {
+  const { store, setTime } = fixture(t, '2026-11-23T09:00:00');
+  const records = openRecords(store);
+  const task = records.query(nextAssignee, {
+    table: 'tasks', op: 'insert',
+    payload: { task_kind: 'L', assignee_id: assignee.id, pri: '立即', desc: '验证延期收敛' }
+  }).data[0];
+  setTime('2026-11-23T11:00:00');
+  const { startToken } = records.previewTaskPlan(assignee, { taskId: task.id });
+  const { task: started } = records.startTask(assignee, { taskId: task.id, startToken, plannedHours: 2 });
+  const extended = records.extendTask(nextAssignee, {
+    taskId: task.id, extendHours: 2, expectedVersion: started.version, reason: '等待物料'
+  });
+  assert.equal(extended.applied, false);
+  assert.equal(extended.application.status, 'pending');
+
+  const { task: completed } = records.completeTask(assignee, {
+    taskId: task.id, expectedVersion: started.version, changes: { result: '已交付' }
+  });
+  assert.equal(completed.status, '已完成');
+
+  const stored = store.read().taskExtensions.find(item => item.id === extended.application.id);
+  assert.equal(stored.status, 'rejected');
+  assert.match(stored.reject_reason, /任务已完成/);
+  assert.equal(records.listTaskExtensions(dispatcher).applications.filter(app => app.status === 'pending').length, 0);
+  assert.ok(store.read().taskHistory[task.id].rows
+    .some(row => row.summary.includes('关闭 1 条待审批的延期申请')));
+  assert.throws(() => records.reviewTaskExtension(dispatcher, {
+    applicationId: extended.application.id, decision: 'approve'
+  }), /已审批/);
+});
+
 test('migration uses trusted dates, keeps established windows on transfer and removes delayed reminders', t => {
   const { directory, store, setTime } = fixture(t, '2026-11-28T17:00:00');
   store.update(db => {

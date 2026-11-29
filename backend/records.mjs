@@ -508,6 +508,24 @@ function activeTaskException(db, taskId) {
   return last && last.ended_at == null ? last : null;
 }
 
+function closePendingExtensions(db, taskId, { reason, closedById = null, closedByName = '系统' }) {
+  const at = now();
+  const closed = [];
+  for (const app of db.taskExtensions ?? []) {
+    if (app.task_id !== taskId || app.status !== 'pending') continue;
+    Object.assign(app, {
+      status: 'rejected',
+      reviewed_by_id: closedById,
+      reviewed_by_name: closedByName,
+      reviewed_at: at,
+      updated_at: at,
+      reject_reason: reason
+    });
+    closed.push(app);
+  }
+  return closed;
+}
+
 function recordTaskOverdue(db, task, at = Date.now()) {
   Object.assign(task, calculateTaskOverdue({ ...task, exception_active: activeTaskException(db, task.id) }, at));
 }
@@ -1292,20 +1310,12 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                 if (file.demand_id != null && file.kind === 'requirement') file.task_id = null;
                 else file.state = 'deleting';
               }
-              const timestamp = now();
               const actorName = displayName(db, user);
-              for (const app of db.taskExtensions ?? []) {
-                if (app.task_id === row.id && app.status === 'pending') {
-                  Object.assign(app, {
-                    status: 'rejected',
-                    reviewed_by_id: user.id,
-                    reviewed_by_name: actorName,
-                    reviewed_at: timestamp,
-                    updated_at: timestamp,
-                    reject_reason: '关联任务已删除，该延期申请已自动关闭。'
-                  });
-                }
-              }
+              closePendingExtensions(db, row.id, {
+                reason: '关联任务已删除，该延期申请已自动关闭。',
+                closedById: user.id,
+                closedByName: actorName
+              });
               if (row.status !== '已完成' && validId(row.assignee_id) && row.assignee_id !== user.id) {
                 notifyUsers(db, [row.assignee_id], {
                   category: 'task_notice',
@@ -1602,6 +1612,29 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const filePart = files?.length ? [`上传交付文件：${files.map(file => file.name).join('、')}`] : [];
         appendTaskHistory(db, user, result.row.id,
           [`完成任务（状态：${prevStatus} → 已完成${deliveryLabel}）`, ...diffs, ...filePart].join('；'));
+        const operatorName = displayName(db, user);
+        const closedExtensions = closePendingExtensions(db, result.row.id, {
+          reason: '任务已完成，延期申请已自动关闭。',
+          closedById: user.id,
+          closedByName: operatorName
+        });
+        if (closedExtensions.length) {
+          appendTaskHistory(db, user, result.row.id, `关闭 ${closedExtensions.length} 条待审批的延期申请。`);
+          const applicants = [...new Set(closedExtensions
+            .map(app => app.applicant_id)
+            .filter(uid => validId(uid) && uid !== user.id))];
+          if (applicants.length) {
+            notifyUsers(db, applicants, {
+              category: 'task_notice',
+              event: 'extension_closed',
+              title: `延期申请已自动关闭：${result.row.code}`,
+              body: `${operatorName} 已完成任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}，你提交的延期申请已自动关闭。`,
+              actor_name: operatorName,
+              target_type: 'task',
+              target_id: result.row.id
+            });
+          }
+        }
         const dispatcherId = result.row.creator_id ?? result.row.owner_id;
         const approverId = taskDemandApproverId(db, result.row);
         const recipients = [...new Set([dispatcherId, approverId].filter(uid => validId(uid) && uid !== user.id))];
