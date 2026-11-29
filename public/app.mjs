@@ -2321,7 +2321,7 @@ function taskDetail(id) {
     : statusBadge(task.status);
   const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}<span data-task-planned-hours-badge>${plannedHoursBadge(task, '计划投入工时 ')}</span>${statusField}</div>`;
   const estimateField = canEditEstimate
-    ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>保存</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击保存生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
+    ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>修改工时</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击“修改工时”生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
     : '';
   const fields = taskDetails(task, {
     editable: { proj: canEditProject, deviceType: false, pri: true, status: true, desc: canEditDetails },
