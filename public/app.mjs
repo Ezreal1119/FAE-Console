@@ -531,7 +531,7 @@ function priorityBadge(value, label) {
   return `<span class="tag ${variant}">${text(label ?? priority)}</span>`;
 }
 function plannedHoursBadge(task, label = '') {
-  const hours = withHours(task.planned_hours);
+  const hours = withHours(task.planned_hours ?? task.estimated_hours);
   if (hours === '—') return label ? `<span class="tag">${text(label + hours)}</span>` : hours;
   return priorityBadge(task.pri, label + hours);
 }
@@ -2988,7 +2988,9 @@ function updateStartDialogDuePreview() {
 
 function confirmTaskStart(plan, task, draftHours) {
   const input = taskStartDialog.querySelector('[name=plan_hours]');
-  const arrows = taskStartDialog.querySelector('.plan-hours-arrows');
+  const hoursField = $('#task-start-hours-field');
+  const lockedBox = $('#task-start-locked-hours');
+  const lockedValue = $('#task-start-locked-value');
   const lockNote = $('#task-start-lock-note');
   const priority = normalizeTaskPriority(plan.task?.pri ?? task.pri) || '中';
   const lockedHours = plan.task?.estimated_hours ?? task.estimated_hours ?? null;
@@ -2999,7 +3001,9 @@ function confirmTaskStart(plan, task, draftHours) {
   if (lockedHours != null) {
     input.value = String(lockedHours);
     input.readOnly = true;
-    if (arrows) arrows.hidden = true;
+    if (hoursField) hoursField.hidden = true;
+    if (lockedBox) lockedBox.hidden = false;
+    if (lockedValue) lockedValue.textContent = withHours(lockedHours);
     if (lockNote) {
       lockNote.textContent = `该计划投入工时已由「${dispatcherName}」设定并锁定，如需调整请联系派发人修改。`;
       lockNote.hidden = false;
@@ -3007,7 +3011,8 @@ function confirmTaskStart(plan, task, draftHours) {
   } else {
     input.value = draftHours ?? task.planned_hours ?? '';
     input.readOnly = false;
-    if (arrows) arrows.hidden = false;
+    if (hoursField) hoursField.hidden = false;
+    if (lockedBox) lockedBox.hidden = true;
     if (lockNote) {
       lockNote.textContent = '';
       lockNote.hidden = true;

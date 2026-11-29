@@ -112,7 +112,7 @@
         <div><dt>开始时间</dt><dd id="task-start-time"></dd></div>
         <div><dt>计划完成时间</dt><dd id="task-start-due" aria-live="polite"></dd></div>
       </dl>
-      <div class="plan-hours-field">
+      <div class="plan-hours-field" id="task-start-hours-field">
         <label for="plan-hours">计划投入工时（小时，必填）</label>
         <div class="plan-hours-control">
           <input id="plan-hours" name="plan_hours" type="number" min="0.01" step="0.01" required autofocus>
@@ -121,8 +121,11 @@
             <button type="button" data-plan-step="-1" aria-label="减少 1 小时">▾</button>
           </div>
         </div>
-        <p id="task-start-lock-note" class="muted text-small" hidden></p>
       </div>
+      <dl id="task-start-locked-hours" class="form-grid task-form-facts task-schedule-summary" hidden>
+        <div><dt>计划投入工时（已锁定）</dt><dd id="task-start-locked-value"></dd></div>
+      </dl>
+      <p id="task-start-lock-note" class="muted text-small" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="button" data-start-cancel>取消</button>
         <button type="submit" class="button primary" value="start">确定开始</button>
