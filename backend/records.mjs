@@ -160,8 +160,8 @@ export function backfillTaskCodes(db) {
   }
 }
 
-function projectTupleKey(name, deviceType, projectType) {
-  return JSON.stringify([name ?? '', deviceType ?? '', projectType || DEFAULT_PROJECT_TYPE]);
+function projectTupleKey(name, projectType) {
+  return JSON.stringify([name ?? '', projectType || DEFAULT_PROJECT_TYPE]);
 }
 
 function syncDemandOptionProjects(db) {
@@ -1692,10 +1692,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         db.projects ??= [];
         db.seq.project ??= 1;
         if (action === 'create') {
-          const tuple = projectTupleKey(name, deviceType, projectType);
-          if (db.projects.some(item => projectTupleKey(item.name, item.device_type, item.project_type) === tuple) ||
-              (db.projectApplications ?? []).some(item => item.status === 'pending' && projectTupleKey(item.name, item.device_type, item.project_type) === tuple)) {
-            throw new RequestError(409, '相同项目名称、设备类型和项目类型的项目或待审批申请已存在。');
+          const tuple = projectTupleKey(name, projectType);
+          if (db.projects.some(item => projectTupleKey(item.name, item.project_type) === tuple) ||
+              (db.projectApplications ?? []).some(item => item.status === 'pending' && (item.kind ?? 'create') === 'create' && projectTupleKey(item.name, item.project_type) === tuple)) {
+            throw new RequestError(409, '相同项目名称和项目类型的项目或待审批申请已存在。');
           }
           if (!(db.demandOptions.project_manager ?? []).includes(manager)) {
             throw new RequestError(409, '项目经理已不可选，请刷新后重试。');
@@ -1790,9 +1790,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               throw new RequestError(400, '项目创建后项目类型不可修改。');
             }
             const nextType = project.project_type || DEFAULT_PROJECT_TYPE;
-            const tuple = projectTupleKey(project.name, nextDevice, nextType);
-            if (db.projects.some(item => item.id !== project.id && projectTupleKey(item.name, item.device_type, item.project_type) === tuple)) {
-              throw new RequestError(409, '相同项目名称、设备类型和项目类型的项目已存在。');
+            const tuple = projectTupleKey(project.name, nextType);
+            if (db.projects.some(item => item.id !== project.id && projectTupleKey(item.name, item.project_type) === tuple)) {
+              throw new RequestError(409, '相同项目名称和项目类型的项目已存在。');
             }
             if (description !== undefined) project.description = description;
             if (deviceType !== undefined) project.device_type = deviceType;
@@ -1875,9 +1875,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           } else if (action === 'rename') {
             if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以重命名项目。');
             if (nextName !== project.name) {
-              const tuple = projectTupleKey(nextName, project.device_type, project.project_type);
-              if (db.projects.some(item => item.id !== project.id && projectTupleKey(item.name, item.device_type, item.project_type) === tuple)) {
-                throw new RequestError(409, '相同项目名称、设备类型和项目类型的项目已存在。');
+              const tuple = projectTupleKey(nextName, project.project_type);
+              if (db.projects.some(item => item.id !== project.id && projectTupleKey(item.name, item.project_type) === tuple)) {
+                throw new RequestError(409, '相同项目名称和项目类型的项目已存在。');
               }
               const oldName = project.name;
               project.name = nextName;
@@ -2026,9 +2026,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (decision === 'approve') {
           db.projects ??= [];
           db.seq.project ??= 1;
-          const tuple = projectTupleKey(app.name, app.device_type, app.project_type);
-          if (db.projects.some(item => projectTupleKey(item.name, item.device_type, item.project_type) === tuple)) {
-            throw new RequestError(409, '相同项目名称、设备类型和项目类型的项目已存在。');
+          const tuple = projectTupleKey(app.name, app.project_type);
+          if (db.projects.some(item => projectTupleKey(item.name, item.project_type) === tuple)) {
+            throw new RequestError(409, '相同项目名称和项目类型的项目已存在。');
           }
           taskMember(db, app.npi_manager_id, 'NPI');
           const firstStage = projectTemplateStages(app.project_type)[0];
