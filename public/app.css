@@ -154,6 +154,7 @@ select { appearance: none; padding-right: 30px; background-image: linear-gradien
 }
 .sidebar-reference:hover, .sidebar-reference.active { background: color-mix(in srgb, currentColor 9%, transparent); }
 .sidebar-reference.active { font-weight: 650; }
+.sidebar-util-icon { flex: 0 0 14px; width: 14px; height: 14px; opacity: .82; }
 .sidebar-reference-icon { position: relative; flex: 0 0 13px; height: 16px; border: 1px solid currentColor; border-radius: 2px; opacity: .8; }
 .sidebar-reference-icon::after { content: ''; position: absolute; inset: 4px 2px auto; height: 5px; border-block: 1px solid currentColor; }
 .sidebar-password-icon { position: relative; flex: 0 0 13px; height: 15px; opacity: .8; }
@@ -166,6 +167,44 @@ select { appearance: none; padding-right: 30px; background-image: linear-gradien
 .signout { border: 0; padding: 4px 0 4px 4px; background: transparent; color: #d5dff9; font-size: .8rem; white-space: nowrap; }
 .signout:hover { text-decoration: underline; }
 .topbar { min-height: 59px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 clamp(18px, 3.7vw, 54px); background: #fff; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .87rem; }
+.topbar-right { display: flex; align-items: center; gap: 14px; }
+.topbar-bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.topbar-bell svg { width: 19px; height: 19px; }
+.topbar-bell:hover { background: #f2f5fb; color: var(--ink); }
+.topbar-bell.active { background: #eaf0ff; border-color: #d6e2ff; color: var(--brand-dark); }
+.topbar-bell-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px #fff;
+}
 .content { max-width: 1500px; margin: auto; padding: 28px clamp(18px, 3.7vw, 54px) 55px; }
 .page-header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 22px; }
 .page-header p { margin-top: 5px; color: var(--muted); font-size: .94rem; }

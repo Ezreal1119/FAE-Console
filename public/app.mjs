@@ -598,7 +598,7 @@ function workspacePage() {
       ${taskDeadlineCell(task, overdue(task, at))}<td>${plannedHoursBadge(task)}</td>
       ${descCell(task.desc)}
     </tr>`).join('');
-  return heading('工作台', myName() ? '你好，' + myName() : '', '' /* action('导出本周任务', 'export-week') */) +
+  return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
     stats([['我的未完成任务', active.length], ['我的逾期任务', active.filter(task => overdue(task, at)).length], ['我的本周完成工时', sumHours(weekly) + 'h'], ['我的任务完成率', (tasks.length ? Math.round((tasks.length - active.length) / tasks.length * 100) : 0) + '%']]) +
     panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows'), action('任务中心', 'go', 'tasks', 'link')) +
     pagedListPanel('home');
@@ -1997,7 +1997,7 @@ function boardPage() {
   const load = grouped(active, task => task.owner_name || '未指定', task => Number(task.hours) || 0)
     .map(([name, value]) => [name, Math.round(value / 40 * 100), value > 40 ? '#b02c42' : '#26a980', Math.round(value / 40 * 100) + '% · ' + value + 'h']);
   const completed = done.slice(0, 12).map(task => `<div class="detail-item">${action(task.code, 'task-detail', task.id, 'link')}<span class="number">${shown(task.endDate)}</span><p class="muted text-small">${shown(task.result)}</p></div>`).join('');
-  return heading('数据看板', admin() ? '根据团队可见任务实时计算。' : '根据你可见的任务实时计算。') +
+  return heading('数据看板', admin() ? '根据团队可见任务实时计算。' : '根据你可见的任务实时计算。', action('返回工作台', 'go', 'home')) +
     stats([['任务总数', tasks.length], ['完成率', (tasks.length ? Math.round(done.length / tasks.length * 100) : 0) + '%', done.length + ' 项已完成'],
       ['投入工时', sumHours(tasks) + 'h', tasks.filter(task => task.attachments.length).length + ' 项含附件'], ['按时交付率', due.length ? Math.round(onTime.length / due.length * 100) + '%' : '—', due.length ? onTime.length + ' / ' + due.length + ' 项' : '暂无可统计交付日期']]) +
     `<div class="grid-two">${panel('项目工时分布', chart(hours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中工时 ÷ 40h</span>')}
@@ -2165,7 +2165,7 @@ const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, d
   people: peoplePage, board: boardPage, guidelines: guidelinesPage };
 function render() {
   if (!state.user) return;
-  const navPage = state.page === 'taskLink' ? 'tasks' : projectPages.includes(state.page) ? 'projects' : state.page;
+  const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page;
   document.querySelectorAll('[data-page]').forEach(button => {
     const active = button.dataset.page === navPage;
     button.classList.toggle('active', active);
