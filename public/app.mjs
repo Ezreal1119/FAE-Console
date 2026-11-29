@@ -518,6 +518,25 @@ async function refresh() {
 function action(label, name, id = '', className = 'button') {
   return `<button type="button" class="${className}" data-action="${name}" data-id="${text(id)}">${text(label)}</button>`;
 }
+function codeCopyButton(code, type) {
+  if (!code) return '';
+  const label = text(`复制${type}编号`);
+  return `<button type="button" class="record-code-copy" data-copy-code="${text(code)}" aria-label="${label}" title="${label}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
+    </svg>
+  </button>`;
+}
+function copyableCode(code, type, markup = shown(code)) {
+  return code ? `<span class="copyable-record-code">${markup}${codeCopyButton(code, type)}</span>` : markup;
+}
+function recordCodeText(code, type, before = '', after = '') {
+  return { before, code, type, after };
+}
+function dialogDescription(description) {
+  if (!description || typeof description !== 'object' || !Object.hasOwn(description, 'code')) return text(description);
+  return text(description.before) + copyableCode(description.code, description.type) + text(description.after);
+}
 function heading(title, description = '', actions = '', badge = '') {
   return `<header class="page-header"><div><h1>${text(title)}${badge ? ' ' + badge : ''}</h1>${description ? '<p>' + text(description) + '</p>' : ''}</div><div class="actions">${actions}</div></header>`;
 }
@@ -542,15 +561,27 @@ function descCell(value) {
   const tooltip = value ? ` title="${text(value)}"` : '';
   return `<td class="list-desc-cell"><span class="list-desc"${tooltip}>${shown(value)}</span></td>`;
 }
+const statusVariants = { 待派发: 'pending-dispatch', 开发中: 'start', 测试验证: 'test', 已完成: 'done', 在职: 'done', 请假: 'test', 已离职: 'danger' };
 function statusBadge(status) {
-  const variant = { 待派发: 'pending-dispatch', 开发中: 'start', 测试验证: 'test', 已完成: 'done', 在职: 'done', 请假: 'test', 已离职: 'danger' }[status] || '';
-  return `<span class="tag ${variant}">${shown(status)}</span>`;
+  return `<span class="tag ${statusVariants[status] || ''}">${shown(status)}</span>`;
 }
 function taskExceptionBadge(task) {
   return task.exception_active ? '<span class="tag danger task-exception-badge">异常中</span>' : '';
 }
-function taskStatusBadges(task) {
-  return `<span class="task-status-badges">${statusBadge(task.status)}${taskExceptionBadge(task)}</span>`;
+function canToggleTaskStatus(task) {
+  return ACTIVE_TASK_STATUSES.includes(task.status) && assignedToMe(task);
+}
+function nextTaskStatus(task) {
+  return task.status === '开发中' ? '测试验证' : '开发中';
+}
+function taskStatusBadges(task, interactive = false) {
+  const next = interactive && canToggleTaskStatus(task) ? nextTaskStatus(task) : null;
+  const status = next
+    ? `<button type="button" class="tag ${statusVariants[task.status]} task-status-toggle" data-action="task-status-toggle" data-id="${text(task.id)}" title="切换为${next}" aria-label="${text(`${task.code} 当前状态为${task.status}，切换为${next}`)}">${text(task.status)}
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h10m-3-3 3 3-3 3M13 11H3m3-3-3 3 3 3"/></svg>
+      </button>`
+    : statusBadge(task.status);
+  return `<span class="task-status-badges">${status}${taskExceptionBadge(task)}</span>`;
 }
 function priorityBadge(value, label) {
   const priority = taskPriority(value);
@@ -628,7 +659,7 @@ const taskColumns = [
   { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
   { key: 'proj', label: '项目', cell: task => `<td>${shown(task.proj)}</td>` },
   { key: 'project_stage', label: '项目阶段', sortKey: 'project_stage', cell: task => `<td>${shown(task.project_stage)}</td>` },
-  { key: 'status', label: '状态', cell: task => `<td>${taskStatusBadges(task)}</td>` },
+  { key: 'status', label: '状态', cell: task => `<td>${taskStatusBadges(task, true)}</td>` },
   { key: 'pri', label: '优先级', sortKey: 'pri', cell: task => `<td>${priorityBadge(task.pri)}</td>` },
   { key: 'owner_name', label: '负责人', adminOnly: true, cell: task => `<td>${shown(task.owner_name)}</td>` },
   { key: 'startTime', label: '开始时间', sortKey: 'startTime', cell: task => `<td class="task-date">${shown(task.startTime)}</td>` },
@@ -649,6 +680,7 @@ const taskColumns = [
   { key: 'exceptions', label: '异常记录', cell: task => `<td>${task.exception_count > 0 ? action(`点击查看（${task.exception_count} 次）`, 'task-exception-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
 ];
 const taskDisplayFields = taskColumns;
+const requiredTaskFields = new Set(['code', 'proj', 'status']);
 const taskDisplayStorageKey = () => 'yxt-web-task-display-' + state.user.id;
 const taskSortDefaults = {
   project_stage: 'ascending', pri: 'descending', dueTime: 'ascending', startTime: 'ascending', endDate: 'ascending',
@@ -659,7 +691,7 @@ function loadHiddenTaskFields() {
   try {
     const saved = JSON.parse(localStorage.getItem(taskDisplayStorageKey()));
     if (Array.isArray(saved)) {
-      return new Set(taskDisplayFields.filter(({ key }) => key !== 'code' && saved.includes(key)).map(({ key }) => key));
+      return new Set(taskDisplayFields.filter(({ key }) => !requiredTaskFields.has(key) && saved.includes(key)).map(({ key }) => key));
     }
   } catch { /* The list can still be configured for this session. */ }
   return new Set(['endDate']);
@@ -670,18 +702,22 @@ function canShowTaskField(field) {
 }
 
 function visibleTaskColumns() {
-  return taskColumns.filter(column => canShowTaskField(column) && !state.hiddenTaskFields.has(column.key));
+  return taskColumns.filter(column => canShowTaskField(column) &&
+    (requiredTaskFields.has(column.key) || !state.hiddenTaskFields.has(column.key)));
 }
 
 function taskDisplayOptions() {
   const displayFields = taskDisplayFields.filter(canShowTaskField);
-  const fields = displayFields.map(({ key, label }) => `<label>
-    <input type="checkbox" name="${key}"${state.hiddenTaskFields.has(key) ? '' : ' checked'}${key === 'code' ? ' disabled' : ''}>
-    <span>${text(label)}${key === 'code' ? ' <small class="muted">始终显示</small>' : ''}</span>
-  </label>`).join('');
+  const fields = displayFields.map(({ key, label }) => {
+    const required = requiredTaskFields.has(key);
+    return `<label>
+      <input type="checkbox" name="${key}"${required || !state.hiddenTaskFields.has(key) ? ' checked' : ''}${required ? ' disabled' : ''}>
+      <span>${text(label)}${required ? ' <small class="muted">始终显示</small>' : ''}</span>
+    </label>`;
+  }).join('');
   modalForm('显示选项', '', `<div class="form-grid task-display-options">${fields}</div>`, values => {
     for (const { key } of displayFields) {
-      if (key === 'code') continue;
+      if (requiredTaskFields.has(key)) continue;
       if (Object.hasOwn(values, key)) state.hiddenTaskFields.delete(key);
       else state.hiddenTaskFields.add(key);
     }
@@ -1917,7 +1953,7 @@ function projectDeleteForm(projectId) {
 
 function confirmProjectTemplateChange(label, subtitle) {
   $('#project-template-confirm-title').textContent = `确认${label}模板需求？`;
-  $('#project-template-confirm-summary').textContent = subtitle;
+  $('#project-template-confirm-summary').innerHTML = dialogDescription(subtitle);
   const confirm = projectTemplateConfirmDialog.querySelector('[value="confirm"]');
   confirm.textContent = '确认' + label;
   confirm.classList.toggle('danger', label === '删除');
@@ -1952,7 +1988,8 @@ function projectRequirementForm(code) {
   const stage = selectedRequirementStage(requirements, project);
   const row = requirements[stage].find(item => item.code === code);
   if (code && !row) return;
-  const subtitle = (project?.name ?? (PROJECT_TYPE_CONFIG_LABELS[templateType] || '项目模板')) + ' · ' + (row?.code ?? stage);
+  const subtitlePrefix = (project?.name ?? (PROJECT_TYPE_CONFIG_LABELS[templateType] || '项目模板')) + ' · ';
+  const subtitle = row ? recordCodeText(row.code, '需求', subtitlePrefix) : subtitlePrefix + stage;
   const hasStepName = Object.hasOwn(requirements, 'P1');
   const fields = projectRequirementFields(row, hasStepName);
   async function save(action, values = {}) {
@@ -1989,7 +2026,7 @@ function projectRequirementForm(code) {
       return save(operation, remove ? undefined : values);
     }
     if (remove) {
-      confirmDelete('删除阶段需求', `确定删除「${subtitle}」？`, () => save('remove'));
+      confirmDelete('删除阶段需求', recordCodeText(row.code, '需求', `确定删除「${subtitlePrefix}`, '」？'), () => save('remove'));
       return false;
     }
     return save(operation, values);
@@ -2008,8 +2045,8 @@ function projectRequirementForm(code) {
       }
       const isApprover = demandApprover();
       const promptText = isApprover
-        ? `确定将「${subtitle}」推送到需求中心并派发给 NPI 吗？`
-        : `提交后将进入审批中心，审批通过后将自动将「${subtitle}」推送到需求中心并派发给 NPI。`;
+        ? recordCodeText(row.code, '需求', `确定将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI 吗？')
+        : recordCodeText(row.code, '需求', `提交后将进入审批中心，审批通过后将自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
       modalForm(isApprover ? '确认推送需求' : '申请推送需求', promptText, '', async () => {
         const result = await post('/api/admin/projects/requirements/push', { projectId: project.id, stage, code: row.code });
         if (state.page === page && state.projectDetail === detail && result.requirements) {
@@ -2295,7 +2332,7 @@ function modal(title, description, body, locked = false, headingAside = '', focu
   const heading = `<h2 id="dialog-title"${focusTitle ? ' tabindex="-1" autofocus' : ''}>${text(title)}</h2>`;
   const titleRow = titleAction ? `<div class="dialog-title-row">${heading}${titleAction}</div>` : heading;
   dialog.dataset.locked = String(locked);
-  dialog.innerHTML = `<div class="dialog-heading"><div class="dialog-heading-text">${titleRow}${description ? '<p class="muted text-small">' + text(description) + '</p>' : ''}</div>
+  dialog.innerHTML = `<div class="dialog-heading"><div class="dialog-heading-text">${titleRow}${description ? '<p class="muted text-small">' + dialogDescription(description) + '</p>' : ''}</div>
     ${headingAside ? `<div class="dialog-heading-actions">${headingAside}${close}</div>` : close}</div>${body}`;
   if (!dialog.open) dialog.showModal();
   else if (focusTitle) dialog.querySelector('#dialog-title').focus({ preventScroll: true });
@@ -2349,7 +2386,7 @@ function confirmDelete(title, message, perform, options = {}) {
   modalForm(title, message, '', perform, { danger: true, submit: '确认删除', ...options });
 }
 function confirmDeleteTask(row, onCancel) {
-  confirmDelete('删除任务', '确定删除「' + row.code + '」？', async () => {
+  confirmDelete('删除任务', recordCodeText(row.code, '任务', '确定删除「', '」？'), async () => {
     await removeRow('tasks', row, '任务已删除。');
     if (row.demand_id != null && state.user) {
       state.demands = state.demands.map(demand => same(demand.id, row.demand_id)
@@ -2382,7 +2419,7 @@ function taskDispatchTime(task) {
   const dispatchedAt = Date.parse(task.dispatched_at ?? '');
   return Number.isFinite(dispatchedAt) ? dispatchTimeFormat.format(dispatchedAt) : null;
 }
-function taskDemandSection(task, source) {
+function taskDemandSection(task, source, inDialog) {
   if (!source && !task.demand_code && !Object.hasOwn(task, 'dispatched_at')) return '';
   const demandId = source?.id ?? task.demand_id;
   const demandCode = source?.code ?? task.demand_code;
@@ -2398,17 +2435,19 @@ function taskDemandSection(task, source) {
     ? `<div class="task-demand-files"><dt>需求文件</dt><dd>${taskFiles(task, 'requirement', { allowAppend: false })}</dd></div>`
     : '';
   return `<section class="task-demand-section" aria-label="需求信息">
-    <div class="task-demand-heading"><h3>需求信息</h3>${code}</div>
+    <div class="task-demand-heading"><h3>需求信息</h3>${inDialog ? copyableCode(demandCode, '需求', code) : code}</div>
     ${meta}
     ${filesBlock}
   </section>`;
 }
-function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
+function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false } = {}) {
   const source = state.demands.find(row => same(row.id, task.demand_id));
   const isCompleted = task.status === '已完成';
-  const schedule = task.status === '待规划'
+  const isPlanning = task.status === '待规划';
+  const schedule = isPlanning
     ? [['响应截止', taskPriority(task.pri) === '低' ? '不限' : formatPlanningTime(task.response_due_at)]]
     : [
+        ['计划投入工时', withHours(task.planned_hours)],
         ['开始时间', task.startTime],
         [task.exception_active ? '预计交期' : '计划完成时间',
           `<div data-task-deadline="${text(task.id)}">${taskDeadlineMarkup(task)}</div>`, true]
@@ -2419,23 +2458,25 @@ function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
     ['项目', editable.proj ? inlineChoiceControl('项目', 'proj') : task.proj, Boolean(editable.proj)],
     ['项目类型', task.project_type],
     ['项目阶段', `<span data-task-project-stage>${shown(task.project_stage)}</span>`, true],
-    ...(!hideOwner ? [['负责人', task.owner_name]] : []),
-    ...(!editable.status ? [['状态', taskStatusBadges(task), true]] : []),
-    ...(!editable.pri ? [['优先级', priorityBadge(task.pri), true]] : []),
     ...schedule,
-    ...(!editable.status ? [['计划投入工时', plannedHoursBadge(task), true]] : []),
+    ...(!hideOwner ? [['负责人', task.owner_name]] : []),
+    ...(!inDialog ? [
+      ['状态', taskStatusBadges(task), true],
+      ['优先级', priorityBadge(task.pri), true],
+      ...(isPlanning ? [['计划投入工时', plannedHoursBadge(task), true]] : [])
+    ] : []),
     ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
     ...(isCompleted ? [['完成日期', task.endDate]] : []),
     ...(task.attachments.some(file => file.kind === 'legacy') ? [['历史附件', taskFiles(task, 'legacy'), true]] : [])
   ]);
-  const demandSection = taskDemandSection(task, source);
+  const demandSection = taskDemandSection(task, source, inDialog);
   const remarkItems = [
     ...(editable.desc ? [] : [`<div class="detail-item"><strong>任务描述</strong><p class="muted">${shown(task.desc)}</p></div>`]),
     ...(isCompleted ? [`<div class="detail-item"><strong>完成结果</strong><p class="muted">${shown(task.result)}</p></div>`] : [])
   ].join('');
   const remarks = remarkItems ? `<div class="details-list">${remarkItems}</div>` : '';
   const exception = task.exception_active;
-  const freezeContext = editable.status ? 'dialog' : 'page';
+  const freezeContext = inDialog ? 'dialog' : 'page';
   const freezePanel = exception ? `<section class="task-freeze-panel" aria-labelledby="task-freeze-heading-${freezeContext}">
     <div class="task-freeze-header">
       <strong id="task-freeze-heading-${freezeContext}">交期已冻结</strong>
@@ -2488,12 +2529,9 @@ function updateTaskUploadHistoryCount(task) {
 }
 function taskDetail(id) {
   const task = getRow('tasks', id);
-  const titleAction = `<button type="button" class="task-code-copy" data-action="copy-task-code" data-id="${text(task.code)}" aria-label="复制任务编号" title="复制任务编号">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
-    </svg>
-  </button>`;
-  const priority = taskPriority(task.pri);
+  const titleAction = codeCopyButton(task.code, '任务');
+  const isPlanning = task.status === '待规划';
+  const headingAside = `<div class="dialog-task-meta">${priorityBadge(task.pri)}${isPlanning ? '' : taskStatusBadges(task)}</div>`;
   const hideOwner = state.page === 'tasks' && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
   const leadingActions = taskDialogLeadingActions(task);
@@ -2501,8 +2539,7 @@ function taskDetail(id) {
   if (!canOperate) {
     const footer = leadingActions || trailingActions
       ? `<div class="dialog-actions"><div class="dialog-actions-start">${leadingActions}</div>${trailingActions}</div>` : '';
-    const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${taskStatusBadges(task)}</div>`;
-    modal(task.code, '', taskDetails(task, { editable: { pri: true, status: true }, hideOwner }) + taskUploadHistorySection(task) + footer,
+    modal(task.code, '', taskDetails(task, { hideOwner, inDialog: true }) + taskUploadHistorySection(task) + footer,
       false, headingAside, true, titleAction);
     dialog.querySelector('[data-task-dialog-action="delete"]')?.addEventListener('click', () => {
       confirmDeleteTask(task, () => taskDetail(task.id));
@@ -2511,27 +2548,22 @@ function taskDetail(id) {
     return;
   }
   const isAssignee = assignedToMe(task);
-  const isPlanning = task.status === '待规划';
   const canEditDetails = canEditTask(task);
   const canEditEstimate = isPlanning && task.canEditEstimatedHours;
   const canEditProject = canEditDetails && task.demand_id == null;
-  const canChangeStatus = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
+  const canUploadDelivery = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
   const optionKinds = [];
   const needsChoices = canEditProject;
-  const statusField = canChangeStatus
-    ? selectField('', 'status', ACTIVE_TASK_STATUSES, task.status, 'form="dialog-form" aria-label="状态"')
-    : statusBadge(task.status);
-  const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}<span data-task-planned-hours-badge>${plannedHoursBadge(task, '计划投入工时 ')}</span>${statusField}${taskExceptionBadge(task)}</div>`;
   const estimateField = canEditEstimate
     ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>修改工时</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击“修改工时”生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
     : '';
   const fields = taskDetails(task, {
-    editable: { proj: canEditProject, deviceType: false, pri: true, status: true, desc: canEditDetails },
-    hideOwner
+    editable: { proj: canEditProject, desc: canEditDetails },
+    hideOwner, inDialog: true
   }) +
     estimateField +
     (canEditDetails ? area('任务描述', 'desc', task.desc, false) : '') +
-    (canChangeStatus ? taskFileField('delivery') + uploadProgress : '') +
+    (canUploadDelivery ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
   const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...(!isAssignee
@@ -2623,8 +2655,8 @@ function taskDetail(id) {
     saveQueue = saveQueue.then(run, run);
     return saveQueue;
   }
-  const upload = canChangeStatus ? bindFileUploads(form, () => []) : null;
-  if (canChangeStatus) {
+  if (canUploadDelivery) {
+    const upload = bindFileUploads(form, () => []);
     const drop = form.querySelector('.file-drop');
     bindTaskFilePicker(form, {
       onFiles: async chosen => {
@@ -2645,17 +2677,6 @@ function taskDetail(id) {
           drop.disabled = false;
         }
       }
-    });
-    const statusSelect = dialog.querySelector('select[name="status"]');
-    statusSelect?.addEventListener('change', () => {
-      const latest = getRow('tasks', task.id);
-      const nextStatus = statusSelect.value;
-      if (nextStatus === latest.status) return;
-      statusSelect.disabled = true;
-      void autoSave({ status: nextStatus }, {
-        rollback: () => { try { statusSelect.value = getRow('tasks', task.id).status; } catch { /* ignore */ } },
-        message: '任务状态已更新。'
-      }).finally(() => { statusSelect.disabled = false; });
     });
   }
   if (canEditEstimate) {
@@ -2681,8 +2702,8 @@ function taskDetail(id) {
       }
       const confirmTitle = nextVal === null ? '确认清空预计工时' : '确认修改预计工时';
       const confirmDesc = nextVal === null
-        ? `确定清空任务「${latest.code}」的预计工时？清空后将通知负责人，由负责人在开始规划时自行填写。`
-        : `确认后将更新任务「${latest.code}」的预计工时并通知负责人，负责人在开始规划时将锁定此工时。`;
+        ? recordCodeText(latest.code, '任务', '确定清空任务「', '」的预计工时？清空后将通知负责人，由负责人在开始规划时自行填写。')
+        : recordCodeText(latest.code, '任务', '确认后将更新任务「', '」的预计工时并通知负责人，负责人在开始规划时将锁定此工时。');
       let confirmBody = '';
       if (nextVal === null) {
         confirmBody = details([
@@ -2818,6 +2839,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
     },
     {
       submit: isApprover ? '确定延期' : '提交申请',
+      titleAction: codeCopyButton(task.code, '任务'),
       onCancel: returnToDetail ? () => taskDetail(task.id) : undefined
     }
   );
@@ -2922,7 +2944,7 @@ function taskUploadHistorySection(task) {
 async function openTaskHistory(id) {
   const task = getRow('tasks', id);
   const body = $('#task-history-body');
-  $('#task-history-code').textContent = task.code;
+  $('#task-history-code').innerHTML = copyableCode(task.code, '任务');
   body.innerHTML = '<p class="empty">正在加载修改记录…</p>';
   taskHistoryDialog.showModal();
   const session = state.user;
@@ -2957,7 +2979,7 @@ async function openTaskExceptionHistory(id) {
   const session = state.user;
   const body = $('#task-exception-history-body');
   const stillOpen = () => requestId === exceptionHistoryRequest && state.user === session && taskExceptionHistoryDialog.open;
-  $('#task-exception-history-code').textContent = task.code;
+  $('#task-exception-history-code').innerHTML = copyableCode(task.code, '任务');
   body.innerHTML = '<p class="empty" role="status">正在加载异常记录…</p>';
   if (!taskExceptionHistoryDialog.open) taskExceptionHistoryDialog.showModal();
   try {
@@ -3026,7 +3048,7 @@ function openTaskException(id, kind) {
   const dismiss = taskExceptionDialog.querySelectorAll('[data-task-exception-close]');
   const errorMessage = form.querySelector('.form-error');
   $('#task-exception-title').textContent = config.label;
-  $('#task-exception-code').textContent = task.code;
+  $('#task-exception-code').innerHTML = copyableCode(task.code, '任务');
   $('#task-exception-description').textContent = config.description;
   $('#task-exception-note-label').textContent = config.note;
   submit.className = `button ${kind === 'resolve' ? 'primary' : 'danger'}`;
@@ -3091,7 +3113,7 @@ function renderTaskUploadHistory(id) {
   const deliveries = task.attachments
     .filter(file => file.kind === 'delivery')
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
-  $('#task-upload-history-code').textContent = task.code;
+  $('#task-upload-history-code').innerHTML = copyableCode(task.code, '任务');
   $('#task-upload-history-body').innerHTML = deliveries.length
     ? deliveries.map(file => {
       const name = file.id
@@ -3136,7 +3158,7 @@ function openTaskRequirementFiles(id) {
       </div>`;
     }).join('')}</div>`
     : '<p class="empty">暂无需求文件。</p>';
-  modal('需求文件', task.code, body + '<div class="dialog-actions">' + action('关闭', 'close', '', 'button') + '</div>', false, '', true);
+  modal('需求文件', recordCodeText(task.code, '任务'), body + '<div class="dialog-actions">' + action('关闭', 'close', '', 'button') + '</div>', false, '', true);
 }
 
 const uploadProgress = '<p class="muted text-small" data-upload-progress role="status" hidden></p>';
@@ -3288,7 +3310,7 @@ function bindFileUploads(form, getFiles) {
 
 function appendTaskFiles([taskId, kind]) {
   const task = getRow('tasks', taskId);
-  const form = modalForm('补传' + attachmentLabels[kind], task.code, taskFileField(kind, true) + uploadProgress, async () => {
+  const form = modalForm('补传' + attachmentLabels[kind], recordCodeText(task.code, '任务'), taskFileField(kind, true) + uploadProgress, async () => {
     const session = state.user;
     if (!filePicker.files().length) throw new Error('请至少选择一个文件。');
     const files = await upload(kind);
@@ -3309,13 +3331,32 @@ async function applySavedTask(row) {
   if (saved.demand_id != null) void refresh();
 }
 
+const taskStatusChanges = new Set();
+async function toggleTaskStatus(id) {
+  const task = getRow('tasks', id);
+  if (!canToggleTaskStatus(task) || taskStatusChanges.has(task.id)) return;
+  const session = state.user;
+  taskStatusChanges.add(task.id);
+  try {
+    const saved = await saveRow('tasks', { status: nextTaskStatus(task) }, task.id);
+    if (state.user !== session) return;
+    await applySavedTask(saved);
+    toast(`状态已切换为${saved.status}。`);
+  } catch (error) {
+    if (state.user === session && [403, 404, 409].includes(error.status)) void refresh();
+    throw error;
+  } finally {
+    taskStatusChanges.delete(task.id);
+  }
+}
+
 function taskTransferForm(id, { returnToDetail = false } = {}) {
   const task = getRow('tasks', id);
   if (!canTransferTask(task)) return;
   let recipient, loadChoices;
   const fields = details([['当前负责人', task.owner_name]], 'task-form-facts') +
     choiceField('接手人（必填）', 'assignee_id', { inlineList: true }) + choiceStatus;
-  const form = modalForm('转交负责人', task.code, fields, async () => {
+  const form = modalForm('转交负责人', recordCodeText(task.code, '任务'), fields, async () => {
     const session = state.user;
     const { value: assigneeId, label } = recipient.selection();
     if (!Number.isSafeInteger(assigneeId)) throw new Error('请选择接手人。');
@@ -3341,7 +3382,7 @@ function taskTransferForm(id, { returnToDetail = false } = {}) {
 }
 
 function confirmTaskTransfer(task, recipient) {
-  $('#task-transfer-summary').textContent = task.code;
+  $('#task-transfer-summary').innerHTML = copyableCode(task.code, '任务');
   $('#task-transfer-recipient').textContent = recipient;
   taskTransferDialog.returnValue = 'cancel';
   return new Promise(resolve => {
@@ -3485,7 +3526,7 @@ function taskForm(demand) {
     choiceStatus;
   let project, owner, loadChoices;
   let defaultOwnerApplied = false;
-  const form = modalForm(demand ? '派发任务' : '新建任务', demand?.code || '', fields, async values => {
+  const form = modalForm(demand ? '派发任务' : '新建任务', demand ? recordCodeText(demand.code, '需求') : '', fields, async values => {
     const formUser = state.user;
     const selectedDeviceType = lockedDeviceType ?? taskOptions.value('device_type');
     const patch = selectedDeviceType ? { device_type: selectedDeviceType } : {};
@@ -3796,7 +3837,7 @@ function prepareFormChoices(form, applyChoices) {
 
 function confirmDeleteDemand(row, onCancel) {
   if (!row.can_delete) return;
-  confirmDelete('删除需求', '确定删除「' + row.code + '」？', async () => {
+  confirmDelete('删除需求', recordCodeText(row.code, '需求', '确定删除「', '」？'), async () => {
     await removeRow('demands', row, '需求已删除。');
     if (state.user) void refresh();
   }, onCancel ? { onCancel } : {});
@@ -3812,7 +3853,7 @@ function projectApplicationDetail(id) {
     ['申请类型', isAdvance ? '推进阶段' : isPush ? '推送需求' : '新建项目'],
     ['项目名称', app.name],
     ...(isAdvance ? [['推进阶段', `${app.from_stage || '—'} → ${app.to_stage || '—'}`]] : []),
-    ...(isPush ? [['所属阶段', app.stage || '—'], ['需求编号', app.requirement_code || '—']] : []),
+    ...(isPush ? [['所属阶段', app.stage || '—'], ['需求编号', copyableCode(app.requirement_code, '需求'), true]] : []),
     ['项目类型', app.project_type],
     ['设备类型', app.device_type],
     ['项目经理', app.project_manager],
@@ -3854,7 +3895,9 @@ function approveProjectApplication(id, onCancel) {
   const promptText = isAdvance
     ? `确定审批通过「${app.applicant_name}」将项目「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请？通过后将自动推进项目并派发新阶段任务。`
     : isPush
-      ? `确定审批通过「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「${app.requirement_code}」的申请？通过后将自动生成需求并派发给 NPI。`
+      ? recordCodeText(app.requirement_code, '需求',
+        `确定审批通过「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「`,
+        '」的申请？通过后将自动生成需求并派发给 NPI。')
       : `确定审批通过「${app.applicant_name}」申请新建的${app.project_type}「${app.name}（${app.device_type}）」？通过后将自动创建项目并派发立项任务。`;
   modalForm(isAdvance ? '审批通过推进申请' : isPush ? '审批通过推送申请' : '审批通过项目申请', promptText, '', async () => {
     const result = await post('/api/admin/project-applications/review', { applicationId: app.id, decision: 'approve' });
@@ -3875,7 +3918,8 @@ function rejectProjectApplication(id, onCancel) {
   const promptText = isAdvance
     ? `确定驳回「${app.applicant_name}」将项目「${app.name}」推进至「${app.to_stage}」的申请？`
     : isPush
-      ? `确定驳回「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「${app.requirement_code}」的申请？`
+      ? recordCodeText(app.requirement_code, '需求',
+        `确定驳回「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「`, '」的申请？')
       : `确定驳回「${app.applicant_name}」申请新建的「${app.name}」？`;
   modalForm(isAdvance ? '驳回推进申请' : isPush ? '驳回推送申请' : '驳回项目申请', promptText,
     area('驳回原因（选填）', 'reason', '', false), async values => {
@@ -3892,7 +3936,7 @@ function taskExtensionDetail(id) {
   if (!app) { toast('未找到这条延期申请。'); return; }
   const isPending = app.status === 'pending';
   const info = details([
-    ['任务编号', app.task_code],
+    ['任务编号', copyableCode(app.task_code, '任务'), true],
     ['项目', app.proj || '—'],
     ['当前负责人', app.owner_name || '—'],
     ['延长工时', `+${app.extend_hours}h`],
@@ -3911,7 +3955,7 @@ function taskExtensionDetail(id) {
   const footer = isPending
     ? `<div class="dialog-actions"><button type="button" class="button danger" data-task-ext-action="reject">驳回</button><button type="button" class="button success" data-task-ext-action="approve"${frozen ? ' disabled aria-describedby="task-ext-freeze-note"' : ''}>通过</button></div>`
     : '';
-  modal('任务延期申请', app.task_code, `<div class="stack">${info}${reasonBlock}${rejectBlock}${freezeNote}</div>${footer}`, false, '', true);
+  modal('任务延期申请', recordCodeText(app.task_code, '任务'), `<div class="stack">${info}${reasonBlock}${rejectBlock}${freezeNote}</div>${footer}`, false, '', true);
   dialog.querySelector('[data-task-ext-action="approve"]')?.addEventListener('click', () => approveTaskExtension(app.id, () => taskExtensionDetail(app.id)));
   dialog.querySelector('[data-task-ext-action="reject"]')?.addEventListener('click', () => rejectTaskExtension(app.id, () => taskExtensionDetail(app.id)));
 }
@@ -3923,7 +3967,9 @@ function approveTaskExtension(id, onCancel) {
     toast('请先结束任务异常，再通过延期申请。');
     return;
   }
-  modalForm('审批通过延期申请', `确定审批通过「${app.applicant_name}」对任务「${app.task_code}」的延期申请（+${app.extend_hours}h）？通过后将立即更新该任务的计划投入工时与计划完成时间。`, '', async () => {
+  const description = recordCodeText(app.task_code, '任务', `确定审批通过「${app.applicant_name}」对任务「`,
+    `」的延期申请（+${app.extend_hours}h）？通过后将立即更新该任务的计划投入工时与计划完成时间。`);
+  modalForm('审批通过延期申请', description, '', async () => {
     const result = await post('/api/admin/task-extensions/review', { applicationId: app.id, decision: 'approve' });
     state.taskExtensions = state.taskExtensions.map(item => same(item.id, app.id) ? result.application : item);
     if (result.task) updateRow('tasks', normalizeTask(result.task));
@@ -3936,7 +3982,9 @@ function approveTaskExtension(id, onCancel) {
 function rejectTaskExtension(id, onCancel) {
   const app = state.taskExtensions.find(item => same(item.id, id));
   if (!demandApprover() || !app || app.status !== 'pending') return;
-  modalForm('驳回延期申请', `确定驳回「${app.applicant_name}」对任务「${app.task_code}」的延期申请（+${app.extend_hours}h）？`,
+  const description = recordCodeText(app.task_code, '任务',
+    `确定驳回「${app.applicant_name}」对任务「`, `」的延期申请（+${app.extend_hours}h）？`);
+  modalForm('驳回延期申请', description,
     area('驳回原因（选填）', 'reason', '', false), async values => {
       const result = await post('/api/admin/task-extensions/review', { applicationId: app.id, decision: 'reject', reason: optional(values.reason) });
       state.taskExtensions = state.taskExtensions.map(item => same(item.id, app.id) ? result.application : item);
@@ -3991,7 +4039,9 @@ async function openMessageTarget(id) {
 function approveDemand(id, onCancel) {
   const demand = getRow('demands', id);
   if (!demandApprover() || demand.approval_status !== 'pending') return;
-  modalForm('审批通过', `确定审批通过需求「${demand.code}」？通过后将由「${demand.dispatcher_name || demand.owner_name || '申请人'}」进行派发。`, '', async () => {
+  const description = recordCodeText(demand.code, '需求', '确定审批通过需求「',
+    `」？通过后将由「${demand.dispatcher_name || demand.owner_name || '申请人'}」进行派发。`);
+  modalForm('审批通过', description, '', async () => {
     const result = await post('/api/admin/demands/review', { demandId: demand.id, decision: 'approve' });
     updateRow('demands', result.demand);
     toast('需求已审批通过。');
@@ -4001,7 +4051,7 @@ function approveDemand(id, onCancel) {
 function rejectDemand(id, onCancel) {
   const demand = getRow('demands', id);
   if (!demandApprover() || demand.approval_status !== 'pending') return;
-  modalForm('驳回需求申请', `确定驳回需求「${demand.code}」？`,
+  modalForm('驳回需求申请', recordCodeText(demand.code, '需求', '确定驳回需求「', '」？'),
     area('驳回原因（选填）', 'reason', '', false), async values => {
       const result = await post('/api/admin/demands/review', { demandId: demand.id, decision: 'reject', reason: optional(values.reason) });
       updateRow('demands', result.demand);
@@ -4018,7 +4068,7 @@ function demandDetail(id) {
   const canDispatch = Boolean(demand.can_dispatch) && !tasks.length;
   const canReview = demandApprover() && demand.approval_status === 'pending';
   const items = tasks.map(row => `<div class="detail-item demand-task-item">
-    <div>${row.id ? action(row.code, 'demand-task', row.id, 'link') : '<strong>任务</strong>'}
+    <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}
     <p class="muted text-small">${shown(row.owner_name)}</p></div>${statusBadge(row.status)}</div>`).join('');
   const info = details([
     ['项目', demand.proj],
@@ -4047,7 +4097,7 @@ function demandDetail(id) {
   const dispatchBtn = canDispatch ? '<button type="button" class="button primary" data-demand-dialog-action="dispatch">派发任务</button>' : '';
   const footer = (leading || reviewBtns || dispatchBtn) ? `<div class="dialog-actions">${leading}${reviewBtns}${dispatchBtn}</div>` : '';
   const body = `<form id="dialog-form"><div class="stack">${info}${descriptionBlock}${linkedBlock}${filesSection}</div><p class="form-error" role="alert" hidden></p>${footer}</form>`;
-  modal(demand.code, demand.title, body, false, '', true);
+  modal(demand.code, demand.title, body, false, '', true, codeCopyButton(demand.code, '需求'));
   const form = dialog.querySelector('form');
   form.addEventListener('submit', event => event.preventDefault());
   const formMessage = form.querySelector('.form-error');
@@ -4430,26 +4480,29 @@ async function exportTasks() {
   toast('已导出 ' + rows.length + ' 项任务' + (skipped ? '，' + skipped + ' 份附件未能下载，详情见压缩包。' : '。'));
 }
 
-async function copyTaskCode(code) {
+async function copyRecordCode(button) {
+  const code = button.dataset.copyCode;
+  const host = button.closest('dialog');
   const copied = await navigator.clipboard?.writeText(code).then(() => true, () => false);
   if (!copied) {
+    if (!host?.open) return;
     const focused = document.activeElement;
     const input = document.createElement('textarea');
     input.className = 'clipboard-copy-source';
     input.value = code;
     input.readOnly = true;
     input.tabIndex = -1;
-    dialog.appendChild(input);
+    host.appendChild(input);
     try {
       input.focus({ preventScroll: true });
       input.select();
-      if (!document.execCommand?.('copy')) throw new Error('复制失败，请选中任务编号后手动复制。');
+      if (!document.execCommand?.('copy')) throw new Error('复制失败，请选中编号后手动复制。');
     } finally {
       input.remove();
       focused?.focus({ preventScroll: true });
     }
   }
-  toast('任务编号已复制。');
+  toast('编号已复制。');
 }
 
 const actions = {
@@ -4463,9 +4516,9 @@ const actions = {
   },
   logout: async () => { await post('/api/logout'); showAuth(); },
   'task-new': () => taskForm(), 'task-detail': taskDetail, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
-  'copy-task-code': copyTaskCode,
   'task-exception-history': openTaskExceptionHistory,
   'task-display-options': taskDisplayOptions,
+  'task-status-toggle': toggleTaskStatus,
   'task-quick-filter': id => {
     const next = state.filters.taskQuick === id ? '' : id;
     state.filters.taskQuick = next;
@@ -4586,7 +4639,7 @@ document.addEventListener('click', async event => {
     if (hadFocus && button.disabled) pager.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
     return;
   }
-  const handle = actions[button.dataset.action];
+  const handle = button.hasAttribute('data-copy-code') ? () => copyRecordCode(button) : actions[button.dataset.action];
   if (!handle || !state.user) return;
   button.disabled = true;
   try { await handle(button.dataset.id); }
