@@ -891,7 +891,12 @@ function publicDemand(db, user, row, linkedTasks) {
     project_npi_manager_id: validId(resolvedProject?.npi_manager_id) ? resolvedProject.npi_manager_id : null,
     attachments: files.map(({ id, kind, name, size, created_at }) => ({ id, kind, name, size, created_at: created_at ?? null })),
     linked_tasks: linkedTasks.map(task => {
-      const summary = { owner_name: taskOwnerName(db, task), initial_receiver_name: task.initial_receiver_name, status: task.status };
+      const summary = {
+        owner_name: taskOwnerName(db, task),
+        initial_receiver_name: task.initial_receiver_name,
+        status: task.status,
+        dispatched_at: task.created_at ?? null
+      };
       return readableTask(db, user, task) ? { ...summary, id: task.id, code: task.code } : summary;
     }) };
 }

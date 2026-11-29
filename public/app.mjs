@@ -4169,8 +4169,10 @@ function demandDetail(id) {
     ['项目阶段', `<span data-demand-project-stage>${shown(demand.project_stage)}</span>`, true],
     ['需求提出方', demand.proposer],
     ['审批状态', approvalStatusBadge(demand.approval_status), true],
-    ['派发人', demandDispatcher(demand), true],
     ['创建人', demandCreator(demand), true],
+    ['创建时间', demand.created_at ? attachmentUploadTime(demand.created_at) : null],
+    ['派发人', demandDispatcher(demand), true],
+    ['派发时间', task?.dispatched_at ? attachmentUploadTime(task.dispatched_at) : null],
     ...(demand.approved_by_name ? [['审批人', demand.approved_by_name]] : []),
     ['初始接收人', task?.initial_receiver_name],
     ['当前负责人', demandOwner(task), true]
