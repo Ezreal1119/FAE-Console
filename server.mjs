@@ -89,6 +89,7 @@ const apiRoutes = new Map([
   ['/api/admin/projects/attachments', 'POST'], ['/api/admin/projects/attachments/delete', 'POST'],
   ['/api/admin/projects/requirement-template', 'GET'], ['/api/admin/projects/requirement-template/change', 'POST'],
   ['/api/demand-options', 'GET'], ['/api/admin/demand-options', 'POST'], ['/api/demands/dispatch', 'POST'],
+  ['/api/demands/resubmit', 'POST'],
   ['/api/admin/demands/review', 'POST'],
   ['/api/admin/project-applications', 'GET'], ['/api/admin/project-applications/review', 'POST'],
   ['/api/admin/task-extensions', 'GET'], ['/api/admin/task-extensions/review', 'POST'],
@@ -260,6 +261,7 @@ function privateApi(url, session, body) {
     case '/api/demand-options': return records.demandChoices();
     case '/api/admin/demand-options': return records.changeDemandOptions(body);
     case '/api/demands/dispatch': return records.dispatchDemand(session.user, body);
+    case '/api/demands/resubmit': return records.resubmitDemand(session.user, body);
     case '/api/admin/demands/review': return records.reviewDemand(session.user, body);
     case '/api/admin/project-applications': return records.listProjectApplications(session.user);
     case '/api/admin/project-applications/review': return records.reviewProjectApplication(session.user, body);

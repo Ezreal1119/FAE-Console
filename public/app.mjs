@@ -36,7 +36,7 @@ const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfi
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
-  demandQuery: '', demandType: '', approvalQuery: '', approvalStatus: '',
+  demandQuery: '', demandProgress: '', demandType: '', approvalQuery: '', approvalStatus: '',
   projectApprovalQuery: '', projectApprovalStatus: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
@@ -821,19 +821,20 @@ function filteredTasks() {
   const isAdmin = admin();
   const at = Date.now();
   return state.tasks.filter(task => {
+    const ownerProfile = isAdmin ? taskOwnerProfile(task) : null;
+    const matchesQuery = !taskQuery.trim() || (isAdmin
+      ? hasText(taskQuery, task.code, task.desc, task.proj, task.device_type, task.owner_name, ownerProfile?.emp_no)
+      : hasText(taskQuery, task.code, task.desc, task.proj, task.device_type));
     if (taskQuick) {
       if (taskQuick !== 'dispatched' && !matchesTaskScope(task, taskScope)) return false;
-      return matchesTaskQuick(task, taskQuick, at);
+      return matchesTaskQuick(task, taskQuick, at) && matchesQuery;
     }
     if (!matchesTaskScope(task, taskScope)) return false;
     if (taskStatus === '未完成' ? task.status === '已完成' : taskStatus && task.status !== taskStatus) return false;
     if (priority && taskPriority(task.pri) !== priority) return false;
     if (taskStage && task.project_stage !== taskStage) return false;
-    const ownerProfile = isAdmin ? taskOwnerProfile(task) : null;
     if (isAdmin && taskTeam && ownerProfile?.team !== taskTeam) return false;
-    return isAdmin
-      ? hasText(taskQuery, task.code, task.desc, task.proj, task.device_type, task.owner_name, ownerProfile?.emp_no)
-      : hasText(taskQuery, task.code, task.desc, task.proj, task.device_type);
+    return matchesQuery;
   });
 }
 function taskSortValue(task, key, at) {
@@ -1048,6 +1049,11 @@ function approvalStatusBadge(status) {
   const cls = key === 'pending' ? 'test' : key === 'rejected' ? 'danger' : 'done';
   return `<span class="tag ${cls}">${text(approvalStatusLabels[key] || '已通过')}</span>`;
 }
+function demandProgressLabel(demand, task = demand.linked_tasks?.[0]) {
+  if (demand.approval_status === 'pending') return '待审批';
+  if (demand.approval_status === 'rejected') return '已驳回';
+  return task ? task.status : '待派发';
+}
 function demandProgressBadge(demand, task) {
   if (demand.approval_status === 'pending') return '<span class="tag test">待审批</span>';
   if (demand.approval_status === 'rejected') return '<span class="tag danger">已驳回</span>';
@@ -1060,6 +1066,7 @@ function demandOwner(task) {
 const isProjectDemandRow = row => Boolean(row?.is_project_demand) || row?.proposer === '项目';
 function filteredDemands() {
   return state.demands.filter(row => {
+    if (state.filters.demandProgress && demandProgressLabel(row) !== state.filters.demandProgress) return false;
     if (state.filters.demandType === '项目需求' && !isProjectDemandRow(row)) return false;
     if (state.filters.demandType === '非项目需求' && isProjectDemandRow(row)) return false;
     return hasText(state.filters.demandQuery, row.code, row.title, row.proj, row.project_stage, row.descr, row.proposer, row.dispatcher_name, row.owner_name,
@@ -1087,8 +1094,9 @@ function demandRows(demands) {
   }).join('');
 }
 function demandsPage() {
+  const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已驳回'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
-  const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${demandType}</div>`;
+  const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${progressFilter}${demandType}</div>`;
   const actionsHtml = action('刷新', 'refresh') + (admin() ? action('＋ 新建需求', 'demand-new', '', 'button primary') : '');
   return heading('需求中心', '登记需求、派发任务并跟踪进度。', actionsHtml) +
     pagedListPanel('demands', toolbar);
@@ -2514,10 +2522,12 @@ function confirmDelete(title, message, perform, options = {}) {
 function confirmDeleteTask(row, onCancel) {
   confirmDelete('删除任务', recordCodeText(row.code, '任务', '确定删除「', '」？'), async () => {
     await removeRow('tasks', row, '任务已删除。');
-    if (row.demand_id != null && state.user) {
-      state.demands = state.demands.map(demand => same(demand.id, row.demand_id)
-        ? { ...demand, linked_tasks: (demand.linked_tasks ?? []).filter(task => !same(task.id, row.id)) }
-        : demand);
+    if (state.user) {
+      if (row.demand_id != null) {
+        state.demands = state.demands.map(demand => same(demand.id, row.demand_id)
+          ? { ...demand, linked_tasks: (demand.linked_tasks ?? []).filter(task => !same(task.id, row.id)) }
+          : demand);
+      }
       void refresh();
     }
   }, onCancel ? { onCancel } : {});
@@ -4225,6 +4235,7 @@ function demandDetail(id) {
   const canManageFiles = Boolean(demand.can_manage_files);
   const canDelete = Boolean(demand.can_delete) && !tasks.length;
   const canDispatch = Boolean(demand.can_dispatch) && !tasks.length;
+  const canResubmit = Boolean(demand.can_resubmit) && !tasks.length;
   const canReview = demandApprover() && demand.approval_status === 'pending';
   const items = tasks.map(row => `<div class="detail-item demand-task-item">
     <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}
@@ -4257,7 +4268,8 @@ function demandDetail(id) {
     ? '<button type="button" class="button danger" data-demand-dialog-action="reject">驳回</button><button type="button" class="button success" data-demand-dialog-action="approve">通过</button>'
     : '';
   const dispatchBtn = canDispatch ? '<button type="button" class="button primary" data-demand-dialog-action="dispatch">派发任务</button>' : '';
-  const footer = (leading || reviewBtns || dispatchBtn) ? `<div class="dialog-actions">${leading}${reviewBtns}${dispatchBtn}</div>` : '';
+  const resubmitBtn = canResubmit ? '<button type="button" class="button primary" data-demand-dialog-action="resubmit">修改重提</button>' : '';
+  const footer = (leading || reviewBtns || dispatchBtn || resubmitBtn) ? `<div class="dialog-actions">${leading}${reviewBtns}${dispatchBtn}${resubmitBtn}</div>` : '';
   const body = `<form id="dialog-form"><div class="stack">${info}${descriptionBlock}${linkedBlock}${filesSection}</div><p class="form-error" role="alert" hidden></p>${footer}</form>`;
   modal(demand.code, demand.title, body, false, '', true, codeCopyButton(demand.code, '需求'));
   const form = dialog.querySelector('form');
@@ -4343,18 +4355,30 @@ function demandDetail(id) {
     const current = getRow('demands', demand.id);
     if (current.can_dispatch && !current.linked_tasks?.length) taskForm(current);
   });
+  form.querySelector('[data-demand-dialog-action="resubmit"]')?.addEventListener('click', () => {
+    const current = getRow('demands', demand.id);
+    if (current.can_resubmit && !current.linked_tasks?.length) demandForm(current);
+  });
 }
 
-function demandForm() {
+function demandForm(existing = null) {
   if (!admin()) return;
+  const isResubmit = Boolean(existing);
   const isApprover = demandApprover();
-  const initial = { proj: { value: null, label: '' }, proposer: { value: null, label: '' } };
+  const initial = {
+    proj: { value: existing?.proj || null, label: existing?.proj || '' },
+    proposer: { value: existing?.proposer || null, label: existing?.proposer || '' }
+  };
   let picker, upload, dispatcherPicker;
   const dispatcherField = isApprover ? choiceField('委托派发人', 'dispatcher_id', { required: true }) : '';
-  const form = modalForm('新建需求', '需求编码将在提交后自动生成。提交后项目、提出方和说明不可修改。',
+  const title = isResubmit ? '修改并重提需求' : '新建需求';
+  const description = isResubmit
+    ? recordCodeText(existing.code, '需求', '修改「', '」内容后将重新提交审批，原有需求文件会保留。')
+    : '需求编码将在提交后自动生成。提交后项目、提出方和说明不可修改。';
+  const form = modalForm(title, description,
     `<div class="form-grid">${choiceField('项目', 'proj', { allowCustom: true, required: true })}${choiceField('需求提出方', 'proposer', { allowCustom: true, required: true })}</div>` +
     dispatcherField +
-    area('需求说明（必填）', 'descr', '', true) +
+    area('需求说明（必填）', 'descr', existing?.descr || '', true) +
     taskFileField('requirement', false) + uploadProgress +
     choiceStatus, async values => {
     const formUser = state.user;
@@ -4373,7 +4397,9 @@ function demandForm() {
     try {
       const uploaded = await upload('requirement');
       if (state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
-      let saved = await saveRow('demands', payload);
+      let saved = isResubmit
+        ? (await post('/api/demands/resubmit', { demandId: existing.id, ...payload })).demand
+        : await saveRow('demands', payload);
       if (uploaded.length) {
         const attached = await post('/api/demands/attachments', { demandId: saved.id, files: uploaded });
         saved = attached.demand;
@@ -4383,15 +4409,22 @@ function demandForm() {
       if (error.status === 409) await loadChoices().catch(() => {});
       throw error;
     }
-    toast(isApprover ? '需求已新建。' : '需求申请已提交，等待审批。');
-  }, { submit: isApprover ? '新建需求' : '提交申请' });
+    toast(isResubmit
+      ? (isApprover ? '需求已修改并恢复通过。' : '需求已修改并重新提交审批。')
+      : (isApprover ? '需求已新建。' : '需求申请已提交，等待审批。'));
+  }, {
+    submit: isResubmit ? (isApprover ? '保存并恢复通过' : '修改并重提') : (isApprover ? '新建需求' : '提交申请'),
+    onCancel: isResubmit ? () => demandDetail(existing.id) : null
+  });
   picker = bindTaskFilePicker(form);
   upload = bindFileUploads(form, () => picker.files());
   const pickers = Object.fromEntries(Object.entries(initial).map(([key, entry]) =>
     [key, bindChoice(form.querySelector(`[data-choice="${key}"]`), entry, { allowCustom: true, clearable: false })]));
   if (isApprover) {
+    const defaultDispatcherId = existing?.dispatcher_id ?? state.user.id;
+    const defaultDispatcherName = existing?.dispatcher_name || myName() || state.user.name;
     dispatcherPicker = bindChoice(form.querySelector('[data-choice="dispatcher_id"]'), {
-      value: state.user.id, label: myName() || state.user.name
+      value: defaultDispatcherId, label: defaultDispatcherName
     }, { clearable: false });
   }
   const loadChoices = prepareFormChoices(form, ({ options, admins }) => {
@@ -4926,7 +4959,7 @@ function updateFilter(event) {
   const key = event.target.dataset.filter;
   if (!Object.hasOwn(state.filters, key)) return;
   state.filters[key] = event.target.value;
-  if (['taskQuery', 'taskStatus', 'taskPriority', 'taskStage', 'taskTeam'].includes(key) && state.filters.taskQuick) {
+  if (['taskStatus', 'taskPriority', 'taskStage', 'taskTeam'].includes(key) && state.filters.taskQuick) {
     state.filters.taskQuick = '';
     refreshTaskQuickFilterBar();
   } else if (key === 'taskScope') {
