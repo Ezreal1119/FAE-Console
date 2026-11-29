@@ -90,6 +90,9 @@ const taskPriority = value => {
   return PRIORITY.includes(priority) ? priority : '中';
 };
 const sumHours = rows => Math.round(rows.reduce((sum, row) => sum + (Number(row.hours) || 0), 0) * 100) / 100;
+const sumPlannedHours = rows => Math.round(
+  rows.reduce((sum, row) => sum + (Number(row.planned_hours ?? row.estimated_hours ?? row.hours) || 0), 0) * 100
+) / 100;
 const withHours = value => value == null || value === '' ? '—' : value + 'h';
 const hasText = (query, ...fields) => fields.join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
 const personFor = account => state.profiles.find(person => same(person.owner_id, account.id));
@@ -626,7 +629,11 @@ function workspacePage() {
   const tasks = state.tasks.filter(assignedToMe);
   const active = tasks.filter(task => task.status !== '已完成');
   const week = weekRange();
-  const weekly = tasks.filter(task => inWeek(task.endDate, week));
+  const weeklyCompleted = tasks.filter(task => task.status === '已完成' && inWeek(task.endDate, week));
+  const weeklyTotal = weeklyCompleted.length + active.length;
+  const weeklyRate = weeklyTotal ? Math.round(weeklyCompleted.length / weeklyTotal * 100) + '%' : '—';
+  const weeklyRateDetail = weeklyTotal ? `完成 ${weeklyCompleted.length} / 共 ${weeklyTotal} 项` : '本周暂无任务';
+  const weeklyHoursDetail = weeklyCompleted.length ? `已完成 ${weeklyCompleted.length} 项 · 按规划工时` : '本周暂无已完成任务';
   const at = Date.now();
   const deadlines = new Map(active.map(task => [task.id, taskDeadlineMs(task, at) ?? Infinity]));
   const queue = [...active].sort((a, b) => deadlines.get(a.id) - deadlines.get(b.id)).slice(0, 8);
@@ -637,9 +644,15 @@ function workspacePage() {
       ${taskRemainingCell(task, at)}
       ${descCell(task.desc)}
     </tr>`).join('');
+  const todoCount = `<span class="muted text-small">${active.length > queue.length ? `前 ${queue.length} / 共 ${active.length} 项` : `${active.length} 项`}</span>`;
   return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
-    stats([['我的未完成任务', active.length], ['我的逾期任务', active.filter(task => overdue(task, at)).length], ['本周手填工时', sumHours(weekly) + 'h'], ['我的任务完成率', (tasks.length ? Math.round((tasks.length - active.length) / tasks.length * 100) : 0) + '%']]) +
-    panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows')) +
+    stats([
+      ['我的待办', active.length],
+      ['我的逾期任务', active.filter(task => overdue(task, at)).length],
+      ['本周完成工时', sumPlannedHours(weeklyCompleted) + 'h', weeklyHoursDetail],
+      ['本周工作完成率', weeklyRate, weeklyRateDetail]
+    ]) +
+    panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows'), todoCount) +
     pagedListPanel('home');
 }
 
