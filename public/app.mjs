@@ -872,14 +872,26 @@ function refreshTaskQuickFilterBar(at = Date.now()) {
   const el = $('#task-quick-filters');
   if (el) el.outerHTML = taskQuickFilterBar(at);
 }
+function taskResponseCountdown(due, at) {
+  const overdueMs = workingDuration(due, at);
+  const overdue = overdueMs > 0;
+  const duration = formatWorkingDuration(overdue ? overdueMs : workingDuration(at, due));
+  return { label: `（${overdue ? '已超时' : '剩余'} ${duration}）`, overdue };
+}
 function updateTaskClocks() {
   if (!state.user) return;
   const at = Date.now();
-  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start], [data-task-timing]');
+  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start], [data-task-timing], [data-task-response-due]');
   if (clocks.length) {
     const tasks = new Map(state.tasks.map(task => [String(task.id), task]));
     const timings = new Map();
     for (const clock of clocks) {
+      if (clock.dataset.taskResponseDue) {
+        const { label, overdue } = taskResponseCountdown(Number(clock.dataset.taskResponseDue), at);
+        clock.textContent = label;
+        clock.classList.toggle('text-red', overdue);
+        continue;
+      }
       if (clock.dataset.taskTiming) {
         const id = clock.dataset.taskTimingId;
         const task = tasks.get(id);
@@ -2307,7 +2319,10 @@ function navigate(page) {
 }
 
 function details(entries, className = 'form-grid') {
-  return `<dl class="${className}">${entries.map(([label, value, markup]) => `<div><dt>${text(label)}</dt><dd>${markup ? value : shown(value)}</dd></div>`).join('')}</dl>`;
+  return `<dl class="${className}">${entries.map(([label, value, markup, badge]) => `<div>
+    <dt${badge ? ' class="detail-label-with-badge"' : ''}>${text(label)}${badge ?? ''}</dt>
+    <dd>${markup ? value : shown(value)}</dd>
+  </div>`).join('')}</dl>`;
 }
 function field(label, name, value = '', attributes = '') {
   return `<label>${label}<input name="${name}" value="${text(value)}" ${attributes}></label>`;
@@ -2440,12 +2455,23 @@ function taskDemandSection(task, source, inDialog) {
     ${filesBlock}
   </section>`;
 }
+function taskResponseDeadlineField(task) {
+  const priority = priorityBadge(task.pri);
+  if (taskPriority(task.pri) === '低') return ['响应截止', '不限', false, priority];
+  const due = Date.parse(task.response_due_at);
+  if (!Number.isFinite(due)) return ['响应截止', null, false, priority];
+  const at = Date.now();
+  const { label, overdue } = taskResponseCountdown(due, at);
+  const value = `${text(formatPlanningTime(task.response_due_at, at))}
+    <small class="muted${overdue ? ' text-red' : ''}" data-task-response-due="${due}">${text(label)}</small>`;
+  return ['响应截止', value, true, priority];
+}
 function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false } = {}) {
   const source = state.demands.find(row => same(row.id, task.demand_id));
   const isCompleted = task.status === '已完成';
   const isPlanning = task.status === '待规划';
   const schedule = isPlanning
-    ? [['响应截止', taskPriority(task.pri) === '低' ? '不限' : formatPlanningTime(task.response_due_at)]]
+    ? [taskResponseDeadlineField(task)]
     : [
         ['计划投入工时', withHours(task.planned_hours)],
         ['开始时间', task.startTime],
@@ -2462,8 +2488,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
     ...(!hideOwner ? [['负责人', task.owner_name]] : []),
     ...(!inDialog ? [
       ['状态', taskStatusBadges(task), true],
-      ['优先级', priorityBadge(task.pri), true],
-      ...(isPlanning ? [['计划投入工时', plannedHoursBadge(task), true]] : [])
+      isPlanning ? ['计划投入工时', plannedHoursBadge(task), true] : ['优先级', priorityBadge(task.pri), true]
     ] : []),
     ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
     ...(isCompleted ? [['完成日期', task.endDate]] : []),
@@ -2531,7 +2556,7 @@ function taskDetail(id) {
   const task = getRow('tasks', id);
   const titleAction = codeCopyButton(task.code, '任务');
   const isPlanning = task.status === '待规划';
-  const headingAside = `<div class="dialog-task-meta">${priorityBadge(task.pri)}${isPlanning ? '' : taskStatusBadges(task)}</div>`;
+  const headingAside = isPlanning ? '' : `<div class="dialog-task-meta">${priorityBadge(task.pri)}${taskStatusBadges(task)}</div>`;
   const hideOwner = state.page === 'tasks' && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
   const leadingActions = taskDialogLeadingActions(task);
