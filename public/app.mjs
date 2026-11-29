@@ -2472,20 +2472,41 @@ function taskDetail(id) {
           return;
         }
       }
-      if (nextVal === (latest.estimated_hours ?? null)) {
+      const prevVal = latest.estimated_hours ?? null;
+      if (nextVal === prevVal) {
         toast('预计工时未变化。');
         return;
       }
-      saveEstBtn.disabled = true;
-      void autoSave({ estimated_hours: nextVal }, {
-        rollback: () => { try { estField.value = getRow('tasks', task.id).estimated_hours ?? ''; } catch { /* ignore */ } },
-        message: nextVal === null ? '预计工时已清空。' : '预计工时已保存。'
-      }).finally(() => {
-        saveEstBtn.disabled = false;
-        const badgeWrap = dialog.querySelector('[data-task-planned-hours-badge]');
-        if (badgeWrap) {
-          try { badgeWrap.innerHTML = plannedHoursBadge(getRow('tasks', task.id), '计划投入工时 '); } catch { /* ignore */ }
+      const confirmTitle = nextVal === null ? '确认清空预计工时' : '确认修改预计工时';
+      const confirmDesc = nextVal === null
+        ? `确定清空任务「${latest.code}」的预计工时？清空后将通知负责人，由负责人在开始规划时自行填写。`
+        : `确认后将更新任务「${latest.code}」的预计工时并通知负责人，负责人在开始规划时将锁定此工时。`;
+      let confirmBody = '';
+      if (nextVal === null) {
+        confirmBody = details([
+          ['原预计工时', prevVal != null ? prevVal + 'h' : '—'],
+          ['修改后', '留空（由负责人自由填写）']
+        ], 'task-form-facts task-schedule-summary');
+      } else {
+        const claimAt = new Date(Date.now() + 2 * 3600_000).toISOString();
+        const due = plannedCompletion(claimAt, nextVal, taskPriority(latest.pri));
+        confirmBody = details([
+          ['原预计工时', prevVal != null ? prevVal + 'h' : '未设置'],
+          ['新预计工时', nextVal + 'h'],
+          ['2 小时内认领预计完成', due ? formatPlanningTime(due) : '超出可计算范围']
+        ], 'task-form-facts task-schedule-summary');
+      }
+      modalForm(confirmTitle, confirmDesc, confirmBody, async () => {
+        const saved = await saveRow('tasks', { estimated_hours: nextVal }, latest.id);
+        await applySavedTask(saved);
+        toast(nextVal === null ? '预计工时已清空。' : '预计工时已修改。');
+        if (state.user) {
+          taskDetail(latest.id);
+          return false;
         }
+      }, {
+        submit: nextVal === null ? '确认清空' : '确认修改',
+        onCancel: () => taskDetail(latest.id)
       });
     });
   }
