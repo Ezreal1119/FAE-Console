@@ -582,7 +582,6 @@ function workspacePage() {
     pagedListPanel('home');
 }
 
-const extraTaskDisplayKeys = ['demand_proposer', 'demand_creator_name', 'dispatched_by_name', 'requirement_files', 'delivery_files', 'result', 'history'];
 const taskColumns = [
   { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
   { key: 'proj', label: '项目', cell: task => `<td>${shown(task.proj)}</td>` },
@@ -614,7 +613,7 @@ function loadHiddenTaskFields() {
       return new Set(taskDisplayFields.filter(({ key }) => key !== 'code' && saved.includes(key)).map(({ key }) => key));
     }
   } catch { /* The list can still be configured for this session. */ }
-  return admin() ? new Set() : new Set(['endDate', 'hours', ...extraTaskDisplayKeys]);
+  return new Set(['endDate', 'hours']);
 }
 
 function canShowTaskField(field) {
