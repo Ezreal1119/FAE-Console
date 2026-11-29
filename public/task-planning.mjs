@@ -11,6 +11,10 @@ const workPeriods = [[9 * 60, 12 * 60], [13 * 60 + 30, 18 * 60]];
 const gregorianCycleDays = 146_097;
 const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + closes - opens, 0);
 const cycleWorkMinutes = (gregorianCycleDays / 7 * 5 + 400 * 12) * workdayMinutes;
+const dayMs = dayMinutes * minuteMs;
+const offsetMs = shanghaiOffset * minuteMs;
+const cycleMs = gregorianCycleDays * dayMs;
+const cycleWorkMs = cycleWorkMinutes * minuteMs;
 
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const weekPrefixes = ['本', '下', '下下'];
@@ -38,30 +42,69 @@ export function plannedCompletion(startedAt, hours, priority) {
   if (typeof hours !== 'number' || !Number.isSafeInteger(workMinutes) || workMinutes < 1 ||
       !Object.hasOwn(priorityHours, priority)) return null;
 
-  const start = Math.floor(Date.parse(startedAt) / minuteMs) + shanghaiOffset;
-  let remaining = workMinutes + priorityHours[priority] * 60;
-  if (!Number.isSafeInteger(remaining) || !Number.isFinite(start)) return null;
+  const start = Math.floor(Date.parse(startedAt) / minuteMs) * minuteMs;
+  return addWorkingDuration(start, (workMinutes + priorityHours[priority] * 60) * minuteMs);
+}
 
-  // The calendar repeats every 400 years. Skip complete cycles so even very large inputs are bounded.
-  const cycles = Math.floor((remaining - 1) / cycleWorkMinutes);
-  let cursor = start + cycles * gregorianCycleDays * dayMinutes;
-  remaining -= cycles * cycleWorkMinutes;
-  if (!Number.isFinite(new Date(cursor * minuteMs).getTime())) return null;
+function isWorkingDay(day) {
+  const date = new Date(day);
+  const weekday = date.getUTCDay();
+  return (weekday > 0 && weekday < 6) ||
+    (weekday === 6 && date.getUTCMonth() !== new Date(day + 7 * dayMs).getUTCMonth());
+}
 
-  let day = Math.floor(cursor / dayMinutes) * dayMinutes;
-  for (; remaining > 0; day += dayMinutes) {
-    const date = new Date(day * minuteMs);
-    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() > 9999) return null;
-    const weekday = date.getUTCDay();
-    const lastSaturday = weekday === 6 && date.getUTCMonth() !== new Date((day + 7 * dayMinutes) * minuteMs).getUTCMonth();
-    if (weekday === 0 || (weekday === 6 && !lastSaturday)) continue;
+export function workingDuration(startMs, endMs) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
+  const end = endMs + offsetMs;
+  const cycles = Math.floor((endMs - startMs) / cycleMs);
+  const start = startMs + offsetMs + cycles * cycleMs;
+  let duration = cycles * cycleWorkMs;
+  for (let day = Math.floor(start / dayMs) * dayMs; day < end; day += dayMs) {
+    if (!isWorkingDay(day)) continue;
     for (const [opens, closes] of workPeriods) {
-      const from = Math.max(cursor, day + opens);
-      const available = day + closes - from;
+      const from = Math.max(start, day + opens * minuteMs);
+      const to = Math.min(end, day + closes * minuteMs);
+      if (to > from) duration += to - from;
+    }
+  }
+  return duration;
+}
+
+export function addWorkingDuration(startMs, durationMs) {
+  const start = new Date(startMs);
+  if (!Number.isFinite(start.getTime()) || start.getUTCFullYear() > 9999 ||
+      !Number.isSafeInteger(durationMs) || durationMs < 0) return null;
+  if (durationMs === 0) return start.toISOString();
+  // The calendar repeats every 400 years. Skip complete cycles so even very large inputs are bounded.
+  const cycles = Math.floor((durationMs - 1) / cycleWorkMs);
+  const cursor = startMs + offsetMs + cycles * cycleMs;
+  let remaining = durationMs - cycles * cycleWorkMs;
+
+  for (let day = Math.floor(cursor / dayMs) * dayMs; remaining > 0; day += dayMs) {
+    const date = new Date(day);
+    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() > 9999) return null;
+    if (!isWorkingDay(day)) continue;
+    for (const [opens, closes] of workPeriods) {
+      const from = Math.max(cursor, day + opens * minuteMs);
+      const available = day + closes * minuteMs - from;
       if (available <= 0) continue;
-      if (remaining <= available) return new Date((from + remaining - shanghaiOffset) * minuteMs).toISOString();
+      if (remaining <= available) return new Date(from + remaining - offsetMs).toISOString();
       remaining -= available;
     }
   }
   return null;
+}
+
+export function effectiveTaskDeadline(task, at = Date.now()) {
+  if (!task.exception_active) return task.planned_due_at;
+  const frozen = workingDuration(Date.parse(task.exception_active.started_at), at);
+  return addWorkingDuration(Date.parse(task.planned_due_at), frozen) ?? task.planned_due_at;
+}
+
+export function taskOverdueDuration(task, at = Date.now(), fallbackDeadline = null) {
+  if (task.status === '已完成') return 0;
+  if (task.exception_active) return task.exception_active.overdue_ms;
+  const anchor = Date.parse(task.overdue_clock_anchor_at ?? task.planned_due_at);
+  const deadline = Number.isFinite(anchor) ? anchor : fallbackDeadline;
+  return deadline === null ? 0 : Math.max(0, at - deadline);
 }

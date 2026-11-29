@@ -181,6 +181,37 @@
       <button type="button" class="button" data-task-history-close>关闭</button>
     </div>
   </dialog>
+  <dialog id="task-exception-dialog" class="task-exception-dialog" aria-labelledby="task-exception-title" aria-describedby="task-exception-description">
+    <div class="dialog-heading">
+      <div class="dialog-heading-text">
+        <h2 id="task-exception-title">上报异常</h2>
+        <p id="task-exception-code" class="muted text-small"></p>
+      </div>
+      <button type="button" class="dialog-close" data-task-exception-close aria-label="关闭">×</button>
+    </div>
+    <form class="stack">
+      <p class="exception-action-note" id="task-exception-description"></p>
+      <label><span id="task-exception-note-label"></span><textarea name="note" rows="4" maxlength="1000" autofocus></textarea></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button" data-task-exception-close>取消</button>
+        <button type="submit" class="button primary">确认</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="task-exception-history-dialog" aria-labelledby="task-exception-history-title">
+    <div class="dialog-heading">
+      <div class="dialog-heading-text">
+        <h2 id="task-exception-history-title">异常记录</h2>
+        <p id="task-exception-history-code" class="muted text-small"></p>
+      </div>
+      <button type="button" class="dialog-close" data-task-exception-close aria-label="关闭">×</button>
+    </div>
+    <div id="task-exception-history-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-task-exception-close>关闭</button>
+    </div>
+  </dialog>
   <dialog id="guidelines-dialog" class="guidelines-dialog" aria-labelledby="guidelines-dialog-title" closedby="none">
     <header class="guidelines-dialog-header"><h2 id="guidelines-dialog-title" tabindex="-1" autofocus>工程部员工作业流程及行为规范</h2></header>
     <div id="guidelines-dialog-body" class="guidelines-dialog-body" tabindex="0" role="region" aria-label="行为规范正文"></div>

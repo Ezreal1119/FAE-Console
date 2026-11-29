@@ -1,5 +1,8 @@
 import { attachmentLabels, exportWeek } from './export.mjs';
-import { ACTIVE_TASK_STATUSES, formatPlanningTime, normalizeTaskPriority, plannedCompletion, PRIORITY_BUFFER_HOURS, TASK_PRIORITIES as PRIORITY } from './task-planning.mjs';
+import {
+  ACTIVE_TASK_STATUSES, addWorkingDuration, effectiveTaskDeadline, formatPlanningTime, normalizeTaskPriority,
+  plannedCompletion, PRIORITY_BUFFER_HOURS, TASK_PRIORITIES as PRIORITY, taskOverdueDuration, workingDuration
+} from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -10,6 +13,8 @@ const taskStartDialog = $('#task-start-dialog');
 const taskCompleteDialog = $('#task-complete-dialog');
 const taskUploadHistoryDialog = $('#task-upload-history-dialog');
 const taskHistoryDialog = $('#task-history-dialog');
+const taskExceptionDialog = $('#task-exception-dialog');
+const taskExceptionHistoryDialog = $('#task-exception-history-dialog');
 const taskTransferDialog = $('#task-transfer-dialog');
 const guidelinesDialog = $('#guidelines-dialog');
 const guidelinesBody = $('#guidelines-dialog-body');
@@ -174,8 +179,11 @@ function weekRange() {
   return [isoDate(from), isoDate(to)];
 }
 function inWeek(value, [from, to]) { return value >= from && value <= to; }
-function taskDeadlineMs(task) {
-  const deadline = Date.parse(task.planned_due_at);
+function taskDueText(task, at = Date.now()) {
+  return formatPlanningTime(effectiveTaskDeadline(task, at), at) || task.dueTime;
+}
+function taskDeadlineMs(task, at = Date.now()) {
+  const deadline = Date.parse(effectiveTaskDeadline(task, at));
   if (Number.isFinite(deadline)) return deadline;
   if (task.dueDate) {
     const fallback = Date.parse(task.dueDate + 'T23:59:59+08:00');
@@ -184,10 +192,8 @@ function taskDeadlineMs(task) {
   return null;
 }
 function overdueMs(task, at = Date.now()) {
-  if (task.status === '已完成' || !task.dueTime) return 0;
-  const deadline = taskDeadlineMs(task);
-  if (deadline === null) return 0;
-  return at > deadline ? at - deadline : 0;
+  const fallback = !task.planned_due_at && task.dueDate ? Date.parse(task.dueDate + 'T23:59:59+08:00') : NaN;
+  return taskOverdueDuration(task, at, Number.isFinite(fallback) ? fallback : null);
 }
 function overdue(task, at = Date.now()) {
   return overdueMs(task, at) > 0;
@@ -263,6 +269,8 @@ function showAuth(error = '') {
   if (taskCompleteDialog.open) taskCompleteDialog.close('cancel');
   if (taskUploadHistoryDialog.open) taskUploadHistoryDialog.close();
   if (taskHistoryDialog.open) taskHistoryDialog.close();
+  if (taskExceptionDialog.open) taskExceptionDialog.close();
+  if (taskExceptionHistoryDialog.open) taskExceptionHistoryDialog.close();
   if (taskTransferDialog.open) taskTransferDialog.close('cancel');
   dialog.close();
   guidelinesDialog.close();
@@ -547,6 +555,12 @@ function statusBadge(status) {
   const variant = { 待派发: 'pending-dispatch', 开发中: 'start', 测试验证: 'test', 已完成: 'done', 在职: 'done', 请假: 'test', 已离职: 'danger' }[status] || '';
   return `<span class="tag ${variant}">${shown(status)}</span>`;
 }
+function taskExceptionBadge(task) {
+  return task.exception_active ? '<span class="tag danger task-exception-badge">异常中</span>' : '';
+}
+function taskStatusBadges(task) {
+  return `<span class="task-status-badges">${statusBadge(task.status)}${taskExceptionBadge(task)}</span>`;
+}
 function priorityBadge(value, label) {
   const priority = taskPriority(value);
   const variant = { 低: 'done', 中: 'start', 高: 'test', 很高: 'danger', 立即: 'immediate' }[priority];
@@ -589,13 +603,14 @@ function workspacePage() {
   const active = tasks.filter(task => task.status !== '已完成');
   const week = weekRange();
   const weekly = tasks.filter(task => inWeek(task.endDate, week));
-  const queue = [...active].sort((a, b) => (a.dueTime || '9999').localeCompare(b.dueTime || '9999')).slice(0, 8);
-  const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '计划工时', '任务描述'];
   const at = Date.now();
+  const deadlines = new Map(active.map(task => [task.id, taskDeadlineMs(task, at) ?? Infinity]));
+  const queue = [...active].sort((a, b) => deadlines.get(a.id) - deadlines.get(b.id)).slice(0, 8);
+  const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '计划工时', '任务描述'];
   const rows = queue.map(task => `<tr>
       <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
-      <td>${shown(task.project_stage)}</td><td>${statusBadge(task.status)}</td><td>${priorityBadge(task.pri)}</td>
-      ${taskDeadlineCell(task, overdue(task, at))}<td>${plannedHoursBadge(task)}</td>
+      <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task)}</td><td>${priorityBadge(task.pri)}</td>
+      ${taskDeadlineCell(task, overdue(task, at), at)}<td>${plannedHoursBadge(task)}</td>
       ${descCell(task.desc)}
     </tr>`).join('');
   return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
@@ -608,7 +623,7 @@ const taskColumns = [
   { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
   { key: 'proj', label: '项目', cell: task => `<td>${shown(task.proj)}</td>` },
   { key: 'project_stage', label: '项目阶段', sortKey: 'project_stage', cell: task => `<td>${shown(task.project_stage)}</td>` },
-  { key: 'status', label: '状态', cell: task => `<td>${statusBadge(task.status)}</td>` },
+  { key: 'status', label: '状态', cell: task => `<td>${taskStatusBadges(task)}</td>` },
   { key: 'pri', label: '优先级', sortKey: 'pri', cell: task => `<td>${priorityBadge(task.pri)}</td>` },
   { key: 'owner_name', label: '负责人', adminOnly: true, cell: task => `<td>${shown(task.owner_name)}</td>` },
   { key: 'startTime', label: '开始时间', sortKey: 'startTime', cell: task => `<td class="task-date">${shown(task.startTime)}</td>` },
@@ -622,7 +637,8 @@ const taskColumns = [
   { key: 'requirement_files', label: '需求文件', cell: task => `<td>${task.attachments.some(file => file.kind === 'requirement') ? action('点击查看', 'task-req-files', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
   { key: 'delivery_files', label: '交付文件', cell: task => `<td>${task.attachments.some(file => file.kind === 'delivery') ? action('点击查看', 'task-upload-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
   { key: 'result', label: '完成结果', cell: task => descCell(task.result) },
-  { key: 'history', label: '修改记录', cell: task => `<td>${(task.history_count ?? 0) > 0 ? action('点击查看', 'task-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
+  { key: 'history', label: '修改记录', cell: task => `<td>${(task.history_count ?? 0) > 0 ? action('点击查看', 'task-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
+  { key: 'exceptions', label: '异常记录', cell: task => `<td>${task.exception_count > 0 ? action(`点击查看（${task.exception_count} 次）`, 'task-exception-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
 ];
 const taskDisplayFields = taskColumns;
 const taskDisplayStorageKey = () => 'yxt-web-task-display-' + state.user.id;
@@ -682,6 +698,7 @@ const HIGH_PRIORITIES = new Set(['高', '很高', '立即']);
 function matchesTaskQuick(task, quick, at = Date.now()) {
   if (quick === 'planning') return task.status === '待规划';
   if (quick === 'overdue') return overdue(task, at);
+  if (quick === 'exception') return Boolean(task.exception_active);
   if (quick === 'high_priority') return task.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(task.pri));
   if (quick === 'dispatched') return task.status !== '已完成' && same(task.creator_id ?? task.owner_id, state.user.id);
   return true;
@@ -706,8 +723,9 @@ function filteredTasks() {
       : hasText(taskQuery, task.code, task.desc, task.proj, task.device_type);
   });
 }
-function taskSortValue(task, key) {
+function taskSortValue(task, key, at) {
   if (key === 'pri') return PRIORITY.indexOf(taskPriority(task.pri));
+  if (key === 'dueTime') return taskDeadlineMs(task, at);
   const value = task[key];
   if (key !== 'hours') return value || null;
   if (optional(value) === null) return null;
@@ -716,10 +734,11 @@ function taskSortValue(task, key) {
 }
 function defaultTaskSort(tasks) {
   const at = Date.now();
+  const deadlines = new Map(tasks.map(task => [task.id, taskDeadlineMs(task, at)]));
   const rank = task => {
     if (task.status === '已完成') return 3;
     if (overdue(task, at)) return 0;
-    if (taskDeadlineMs(task) !== null) return 1;
+    if (deadlines.get(task.id) !== null) return 1;
     return 2;
   };
   const createdMs = task => Date.parse(task.created_at) || 0;
@@ -728,8 +747,8 @@ function defaultTaskSort(tasks) {
     const rb = rank(b);
     if (ra !== rb) return ra - rb;
     if (ra === 0 || ra === 1) {
-      const da = taskDeadlineMs(a) ?? Infinity;
-      const db = taskDeadlineMs(b) ?? Infinity;
+      const da = deadlines.get(a.id) ?? Infinity;
+      const db = deadlines.get(b.id) ?? Infinity;
       if (da !== db) return da - db;
     }
     return (createdMs(b) - createdMs(a)) || (b.id - a.id);
@@ -740,9 +759,11 @@ function sortedTaskList() {
   if (!state.taskSort) return defaultTaskSort(tasks);
   const { key, direction } = state.taskSort;
   const multiplier = direction === 'ascending' ? 1 : -1;
+  const at = Date.now();
+  const values = new Map(tasks.map(task => [task.id, taskSortValue(task, key, at)]));
   return tasks.sort((a, b) => {
-    const left = taskSortValue(a, key);
-    const right = taskSortValue(b, key);
+    const left = values.get(a.id);
+    const right = values.get(b.id);
     if (left === null || right === null) return Number(left === null) - Number(right === null);
     return multiplier * (typeof left === 'number' ? left - right : sortZh(left, right));
   });
@@ -763,10 +784,11 @@ function taskFiles(task, kind, { allowAppend = true } = {}) {
 }
 function taskDeadlineMarkup(task, at = Date.now()) {
   const ms = overdueMs(task, at);
+  const due = taskDueText(task, at);
   if (ms > 0) {
-    return `<div class="task-due-wrap"><span>${shown(task.dueTime)}</span><span class="overdue-badge">已逾期：${text(formatOverdueDuration(ms))}</span></div>`;
+    return `<div class="task-due-wrap"><span>${shown(due)}</span><span class="overdue-badge">已逾期：${text(formatOverdueDuration(ms))}</span></div>`;
   }
-  return shown(task.dueTime);
+  return shown(due);
 }
 function taskDeadlineCell(task, isOverdue, at = Date.now()) {
   return `<td data-task-deadline="${text(task.id)}" class="task-date task-due-date${isOverdue ? ' text-red' : ''}">${taskDeadlineMarkup(task, at)}</td>`;
@@ -784,6 +806,7 @@ function taskQuickFilterBar(at = Date.now()) {
   const items = [
     { id: 'planning', label: '待规划', count: scoped.filter(t => t.status === '待规划').length, tone: '' },
     { id: 'overdue', label: '已逾期', count: scoped.filter(t => overdue(t, at)).length, tone: 'is-danger' },
+    { id: 'exception', label: '异常中', count: scoped.filter(t => t.exception_active).length, tone: 'is-danger' },
     { id: 'high_priority', label: '高优先级', count: scoped.filter(t => t.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(t.pri))).length, tone: 'is-warn' },
     ...(admin() ? [{ id: 'dispatched', label: '我派发的', count: state.tasks.filter(t => t.status !== '已完成' && same(t.creator_id ?? t.owner_id, state.user.id)).length, tone: '' }] : [])
   ];
@@ -798,16 +821,24 @@ function refreshTaskQuickFilterBar(at = Date.now()) {
   if (el) el.outerHTML = taskQuickFilterBar(at);
 }
 function updateTaskOverdueIndicators() {
-  if (state.page !== 'tasks' || !state.user) return;
+  if (!state.user) return;
   const at = Date.now();
-  for (const cell of content.querySelectorAll('[data-task-deadline]')) {
-    const task = state.tasks.find(row => same(row.id, cell.dataset.taskDeadline));
-    if (!task) continue;
-    const isOver = overdue(task, at);
-    cell.classList.toggle('text-red', isOver);
-    cell.innerHTML = taskDeadlineMarkup(task, at);
+  const clocks = document.querySelectorAll('[data-task-deadline], [data-task-freeze-start]');
+  if (clocks.length) {
+    const tasks = new Map(state.tasks.map(task => [String(task.id), task]));
+    for (const clock of clocks) {
+      if (clock.dataset.taskFreezeStart) {
+        const elapsed = workingDuration(Date.parse(clock.dataset.taskFreezeStart), at);
+        clock.textContent = formatWorkingDuration(elapsed + Number(clock.dataset.taskFreezeBase || 0));
+        continue;
+      }
+      const task = tasks.get(clock.dataset.taskDeadline);
+      if (!task) continue;
+      clock.classList.toggle('text-red', overdue(task, at));
+      clock.innerHTML = taskDeadlineMarkup(task, at);
+    }
   }
-  refreshTaskQuickFilterBar(at);
+  if (state.page === 'tasks') refreshTaskQuickFilterBar(at);
 }
 function tasksPage() {
   const scope = admin() ? `<select aria-label="任务范围" data-filter="taskScope">${option('all', state.filters.taskScope, '所有任务')}${option('mine', state.filters.taskScope, '我负责的任务')}</select>` : '';
@@ -957,11 +988,17 @@ function filteredExtensionApprovals() {
     })
     .toSorted((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
 }
+function extensionTaskFrozen(app) {
+  const task = state.tasks.find(item => same(item.id, app.task_id));
+  return task ? Boolean(task.exception_active) : app.task_exception_active;
+}
 function extensionApprovalRows(apps) {
   return apps.map(app => {
     const isPending = app.status === 'pending';
+    const approve = extensionTaskFrozen(app) ? '<span class="muted text-small">异常冻结中</span>'
+      : action('通过', 'task-ext-approve', app.id, 'link');
     const ops = isPending
-      ? `<div class="row-actions">${action('通过', 'task-ext-approve', app.id, 'link')}${action('驳回', 'task-ext-reject', app.id, 'link danger')}</div>`
+      ? `<div class="row-actions">${approve}${action('驳回', 'task-ext-reject', app.id, 'link danger')}</div>`
       : `<span class="muted text-small">${shown(app.reviewed_by_name)}</span>`;
     return `<tr>
       <td>${action(app.task_code, 'task-ext-detail', app.id, 'link task-code')}</td>
@@ -1051,8 +1088,8 @@ function handledTaskRows(tasks) {
   const at = Date.now();
   return tasks.map(task => `<tr>
     <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
-    <td>${shown(task.project_stage)}</td><td>${statusBadge(task.status)}</td><td>${priorityBadge(task.pri)}</td>
-    ${taskDeadlineCell(task, overdue(task, at))}<td>${shown(task.owner_name)}</td>
+    <td>${shown(task.project_stage)}</td><td>${taskStatusBadges(task)}</td><td>${priorityBadge(task.pri)}</td>
+    ${taskDeadlineCell(task, overdue(task, at), at)}<td>${shown(task.owner_name)}</td>
     ${descCell(task.desc)}</tr>`).join('');
 }
 const pagedLists = {
@@ -2241,11 +2278,12 @@ function modalForm(title, description, fields, onSave, options = {}) {
   const submitClass = options.submitClass || (options.danger ? 'danger' : 'primary');
   const submitButton = options.hideSubmit
     ? ''
-    : `<button type="submit" class="button ${submitClass}">${text(options.submit || '保存')}</button>`;
+    : `<button type="submit" class="button ${submitClass}"${options.submitDisabled ? ' disabled aria-describedby="task-freeze-note-dialog"' : ''}>${text(options.submit || '保存')}</button>`;
   const secondary = options.secondarySubmit
     ? `<button type="submit" class="button" value="secondary">${text(options.secondarySubmit)}</button>` : '';
-  const actionsHtml = leading || buttons || submitButton || secondary
-    ? `<div class="dialog-actions">${leading}${buttons}${submitButton}${secondary}</div>` : '';
+  const trailing = options.trailingActions || '';
+  const actionsHtml = leading || buttons || submitButton || secondary || trailing
+    ? `<div class="dialog-actions">${leading}${buttons}${trailing}${submitButton}${secondary}</div>` : '';
   modal(title, description, `<form id="dialog-form"><div class="stack">${fields}</div><p class="form-error" role="alert" hidden></p>
     ${actionsHtml}</form>`, options.locked, options.headingAside, options.focusTitle);
   const form = dialog.querySelector('form');
@@ -2343,10 +2381,11 @@ function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
     ['项目类型', task.project_type],
     ['项目阶段', `<span data-task-project-stage>${shown(task.project_stage)}</span>`, true],
     ...(!hideOwner ? [['负责人', task.owner_name]] : []),
-    ...(!editable.status ? [['状态', statusBadge(task.status), true]] : []),
+    ...(!editable.status ? [['状态', taskStatusBadges(task), true]] : []),
     ...(!editable.pri ? [['优先级', priorityBadge(task.pri), true]] : []),
     ['开始时间', task.startTime],
-    ['计划完成时间', task.dueTime],
+    [task.exception_active ? '预计交期' : '计划完成时间',
+      `<div data-task-deadline="${text(task.id)}">${taskDeadlineMarkup(task)}</div>`, true],
     ...(!editable.status ? [['计划投入工时', plannedHoursBadge(task), true]] : []),
     ...(isCompleted ? [['投入工时', withHours(task.hours)]] : []),
     ...(isCompleted ? [['完成日期', task.endDate]] : []),
@@ -2358,11 +2397,25 @@ function taskDetails(task, { editable = {}, hideOwner = false } = {}) {
     ...(isCompleted ? [`<div class="detail-item"><strong>完成结果</strong><p class="muted">${shown(task.result)}</p></div>`] : [])
   ].join('');
   const remarks = remarkItems ? `<div class="details-list">${remarkItems}</div>` : '';
-  return info + demandSection + remarks;
+  const exception = task.exception_active;
+  const freezeContext = editable.status ? 'dialog' : 'page';
+  const freezePanel = exception ? `<section class="task-freeze-panel" aria-labelledby="task-freeze-heading-${freezeContext}">
+    <div class="task-freeze-header">
+      <strong id="task-freeze-heading-${freezeContext}">交期已冻结</strong>
+      ${action('查看异常记录', 'task-exception-history', task.id, 'link')}
+    </div>
+    <p id="task-freeze-note-${freezeContext}">解除或驳回异常后才可完成任务或延长交期。</p>
+    <dl>
+      <div><dt>冻结开始</dt><dd>${shown(attachmentUploadTime(exception.started_at))}</dd></div>
+      <div><dt>本次冻结工时</dt><dd>${taskFreezeClock(exception.started_at)}</dd></div>
+    </dl>
+  </section>` : '';
+  return info + freezePanel + demandSection + remarks;
 }
 function taskDialogLeadingActions(task) {
   const canDelete = demandApprover();
-  const remove = canDelete ? '<button type="button" class="button danger" data-task-dialog-action="delete">删除</button>' : '';
+  const remove = canDelete
+    ? `<button type="button" class="button danger" data-task-dialog-action="delete"${task.exception_active ? ' disabled title="请先结束当前异常"' : ''}>删除</button>` : '';
   const transfer = canTransferTask(task) ? '<button type="button" class="button" data-task-dialog-action="transfer">转交负责人</button>' : '';
   const extend = task.canExtend
     ? (task.hasPendingExtension
@@ -2370,6 +2423,25 @@ function taskDialogLeadingActions(task) {
       : '<button type="button" class="button" data-task-dialog-action="extend">延长交期</button>')
     : '';
   return remove + transfer + extend;
+}
+function taskExceptionButtons(task) {
+  return [
+    ['reject', '驳回异常', task.canRejectException],
+    ['report', '上报异常', task.canReportException],
+    ['resolve', '解除异常', task.canResolveException]
+  ].filter(([, , allowed]) => allowed).map(([kind, label]) =>
+    `<button type="button" class="button${kind === 'reject' ? ' task-exception-reject' : ''}" data-task-exception="${kind}">${label}</button>`).join('');
+}
+function bindTaskExceptionButtons(taskId, beforeOpen = async () => {}) {
+  for (const button of dialog.querySelectorAll('[data-task-exception]')) {
+    button.addEventListener('click', async () => {
+      const session = state.user;
+      await beforeOpen();
+      if (session && state.user === session && dialog.open && dialog.contains(button) && !taskExceptionDialog.open) {
+        openTaskException(taskId, button.dataset.taskException);
+      }
+    });
+  }
 }
 function updateTaskUploadHistoryCount(task) {
   const count = task.attachments.filter(file => file.kind === 'delivery').length;
@@ -2383,14 +2455,17 @@ function taskDetail(id) {
   const hideOwner = state.page === 'tasks' && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
   const leadingActions = taskDialogLeadingActions(task);
+  const trailingActions = taskExceptionButtons(task);
   if (!canOperate) {
-    const footer = leadingActions ? `<div class="dialog-actions"><div class="dialog-actions-start">${leadingActions}</div></div>` : '';
-    const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${statusBadge(task.status)}</div>`;
+    const footer = leadingActions || trailingActions
+      ? `<div class="dialog-actions"><div class="dialog-actions-start">${leadingActions}</div>${trailingActions}</div>` : '';
+    const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}${plannedHoursBadge(task, '计划投入工时 ')}${taskStatusBadges(task)}</div>`;
     modal(task.code, '', taskDetails(task, { editable: { pri: true, status: true }, hideOwner }) + taskUploadHistorySection(task) + footer,
       false, headingAside, true);
     dialog.querySelector('[data-task-dialog-action="delete"]')?.addEventListener('click', () => {
       confirmDeleteTask(task, () => taskDetail(task.id));
     });
+    bindTaskExceptionButtons(task.id);
     return;
   }
   const isAssignee = assignedToMe(task);
@@ -2404,7 +2479,7 @@ function taskDetail(id) {
   const statusField = canChangeStatus
     ? selectField('', 'status', ACTIVE_TASK_STATUSES, task.status, 'form="dialog-form" aria-label="状态"')
     : statusBadge(task.status);
-  const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}<span data-task-planned-hours-badge>${plannedHoursBadge(task, '计划投入工时 ')}</span>${statusField}</div>`;
+  const headingAside = `<div class="dialog-task-meta">${priorityBadge(priority)}<span data-task-planned-hours-badge>${plannedHoursBadge(task, '计划投入工时 ')}</span>${statusField}${taskExceptionBadge(task)}</div>`;
   const estimateField = canEditEstimate
     ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>修改工时</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击“修改工时”生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
     : '';
@@ -2417,11 +2492,11 @@ function taskDetail(id) {
     (canChangeStatus ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
-  const formOptions = !isAssignee
-    ? { hideSubmit: true, hideCancel: true, leadingActions, headingAside, focusTitle: true }
+  const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, focusTitle: true, ...(!isAssignee
+    ? { hideSubmit: true }
     : isPlanning
-      ? { submit: '开始规划', submitClass: 'primary', hideCancel: true, leadingActions, headingAside, focusTitle: true }
-      : { submit: '完成任务', submitClass: 'success', hideCancel: true, leadingActions, headingAside, focusTitle: true };
+      ? { submit: '开始规划', submitClass: 'primary' }
+      : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) }) };
   let project, loadChoices, completionDraft, planDraftHours;
   let saveQueue = Promise.resolve();
   function collectPendingPatch(values) {
@@ -2463,6 +2538,7 @@ function taskDetail(id) {
         return;
       }
       const latest = getRow('tasks', task.id);
+      if (latest.exception_active) throw new Error('请先结束当前异常，再完成任务。');
       const hasDeliveryFiles = latest.attachments.some(file => file.kind === 'delivery');
       const completion = await confirmTaskCompletion(completionDraft ?? latest, hasDeliveryFiles);
       if (!completion) return false;
@@ -2642,6 +2718,7 @@ function taskDetail(id) {
     await saveQueue;
     if (state.user) taskExtendForm(task.id, { returnToDetail: true });
   });
+  bindTaskExceptionButtons(task.id, () => saveQueue);
 }
 
 function taskExtendForm(id, { returnToDetail = false } = {}) {
@@ -2709,7 +2786,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
       duePreview.textContent = hoursInput.value ? '请输入有效小时数' : '请输入延长小时数';
       return;
     }
-    const nextDue = plannedCompletion(task.planned_due_at, val, '立即');
+    const nextDue = addWorkingDuration(Date.parse(task.planned_due_at), Math.round(val * 60) * 60_000);
     const nextHours = Number((currentHours + val).toFixed(2));
     hoursPreview.textContent = nextHours + 'h';
     duePreview.textContent = nextDue ? formatPlanningTime(nextDue) : '超出可计算时间范围';
@@ -2790,6 +2867,7 @@ function taskUploadHistorySection(task) {
   return `<div class="task-upload-history-bar">
     <button type="button" class="button" data-action="task-upload-history" data-id="${text(task.id)}">上传记录${count ? '（' + count + '）' : ''}</button>
     <button type="button" class="button" data-action="task-history" data-id="${text(task.id)}">修改记录</button>
+    ${task.exception_count > 0 && !task.exception_active ? action('异常记录', 'task-exception-history', task.id, 'button') : ''}
     ${appendDelivery}
   </div>`;
 }
@@ -2818,6 +2896,151 @@ async function openTaskHistory(id) {
       body.innerHTML = `<p class="form-error" role="alert">${text(error.message)}</p>`;
     }
   }
+}
+
+function formatWorkingDuration(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes === 0) return ms > 0 ? '不足 1 分钟' : '0 分钟';
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours} 小时`, minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ');
+}
+
+function taskFreezeClock(startedAt, total = 0) {
+  const elapsed = workingDuration(Date.parse(startedAt), Date.now());
+  return `<span data-task-freeze-start="${text(startedAt)}" data-task-freeze-base="${text(total)}">${formatWorkingDuration(total + elapsed)}</span>`;
+}
+
+let exceptionHistoryRequest = 0;
+async function openTaskExceptionHistory(id) {
+  const task = getRow('tasks', id);
+  const requestId = ++exceptionHistoryRequest;
+  const session = state.user;
+  const body = $('#task-exception-history-body');
+  const stillOpen = () => requestId === exceptionHistoryRequest && state.user === session && taskExceptionHistoryDialog.open;
+  $('#task-exception-history-code').textContent = task.code;
+  body.innerHTML = '<p class="empty" role="status">正在加载异常记录…</p>';
+  if (!taskExceptionHistoryDialog.open) taskExceptionHistoryDialog.showModal();
+  try {
+    const ledger = await post('/api/tasks/exceptions', { taskId: task.id });
+    if (!stillOpen()) return;
+    if (!ledger.history.length) {
+      body.innerHTML = '<p class="empty">暂无异常记录。</p>';
+      return;
+    }
+    const active = ledger.history.find(entry => !entry.ended_at);
+    const totals = details([
+      ['累计冻结工时', active ? taskFreezeClock(active.started_at, ledger.frozen_ms) : formatWorkingDuration(ledger.frozen_ms), Boolean(active)],
+      ['累计生效顺延', formatWorkingDuration(ledger.applied_ms)],
+      ['原始交期', formatPlanningTime(ledger.original_planned_due_at)],
+      [active ? '已确认交期' : '最新交期', formatPlanningTime(ledger.planned_due_at)]
+    ], 'exception-history-summary');
+    const timeline = ledger.history.map(entry => {
+      const outcome = entry.outcome === 'rejected' ? '已驳回' : entry.outcome === 'resolved' ? '已解除' : '异常中';
+      const tone = entry.outcome === 'resolved' ? 'done' : 'danger';
+      const period = details([
+        ['上报时间', attachmentUploadTime(entry.started_at)],
+        ['冻结工时', entry.ended_at ? formatWorkingDuration(entry.frozen_ms) : taskFreezeClock(entry.started_at), !entry.ended_at],
+        ...(entry.ended_at ? [
+          ['处理时间', attachmentUploadTime(entry.ended_at)],
+          ['处理人', entry.closed_by_name],
+          ['本次生效顺延', formatWorkingDuration(entry.applied_ms)],
+          ['处理后交期', formatPlanningTime(entry.final_due_at)]
+        ] : [])
+      ], 'exception-entry-facts');
+      return `<li class="task-exception-entry">
+        <div class="task-history-header"><strong>${shown(entry.reported_by_name)}上报</strong><span class="tag ${tone}">${outcome}</span></div>
+        ${period}
+        <div class="exception-entry-note"><strong>异常原因</strong><p>${text(entry.reason)}</p></div>
+        ${entry.note ? `<div class="exception-entry-note"><strong>处理说明</strong><p>${text(entry.note)}</p></div>` : ''}
+      </li>`;
+    }).join('');
+    body.innerHTML = totals + `<ol class="task-exception-timeline">${timeline}</ol>`;
+  } catch (error) {
+    if (stillOpen()) body.innerHTML = `<p class="form-error" role="alert">${text(error.message)}</p>`;
+  }
+}
+
+const taskExceptionActions = {
+  report: {
+    label: '上报异常', permission: 'canReportException', submit: '确认上报',
+    note: '异常原因（必填）', description: '确认后立即冻结交期，并通知任务派发人和审批人。'
+  },
+  resolve: {
+    label: '解除异常', permission: 'canResolveException', submit: '确认解除',
+    note: '处理说明（选填）', description: '确认后恢复计时，交期按本次冻结的工作时长顺延。'
+  },
+  reject: {
+    label: '驳回异常', permission: 'canRejectException', submit: '确认驳回',
+    note: '驳回原因（选填）', description: '确认后恢复计时并撤销本次顺延，冻结记录会保留。'
+  }
+};
+
+function openTaskException(id, kind) {
+  const task = getRow('tasks', id);
+  const config = taskExceptionActions[kind];
+  if (!task[config.permission]) return;
+  const session = state.user;
+  const form = taskExceptionDialog.querySelector('form');
+  const note = form.elements.note;
+  const submit = form.querySelector('button[type=submit]');
+  const dismiss = taskExceptionDialog.querySelectorAll('[data-task-exception-close]');
+  const errorMessage = form.querySelector('.form-error');
+  $('#task-exception-title').textContent = config.label;
+  $('#task-exception-code').textContent = task.code;
+  $('#task-exception-description').textContent = config.description;
+  $('#task-exception-note-label').textContent = config.note;
+  submit.className = `button ${kind === 'reject' ? 'danger' : 'primary'}`;
+  submit.textContent = config.submit;
+  note.value = '';
+  note.required = kind === 'report';
+  submit.disabled = false;
+  dismiss.forEach(button => { button.disabled = false; });
+  formError(errorMessage, '');
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const value = optional(note.value);
+    if (note.required && !value) {
+      formError(errorMessage, '请填写异常原因。');
+      note.focus();
+      return;
+    }
+    form.dataset.pending = 'true';
+    submit.disabled = true;
+    dismiss.forEach(button => { button.disabled = true; });
+    formError(errorMessage, '');
+    let stale = false;
+    try {
+      const { task: changed } = await post('/api/tasks/exceptions/change', {
+        taskId: task.id, action: kind, expectedVersion: task.version, exceptionId: task.exception_active?.id, note: value
+      });
+      if (state.user !== session) return;
+      await applySavedTask(changed);
+      taskExceptionDialog.close();
+      taskDetail(task.id);
+      dialog.querySelector('[data-task-exception]:not(:disabled)')?.focus();
+      toast(`${config.label}成功。`);
+    } catch (error) {
+      if (state.user !== session || !taskExceptionDialog.open) return;
+      formError(errorMessage, error.message);
+      stale = [403, 404, 409].includes(error.status);
+      if (stale) {
+        const fresh = await db('tasks', 'select', undefined, task.id).catch(() => null);
+        if (state.user === session && dialog.open) {
+          if (fresh?.data?.length) {
+            updateRow('tasks', normalizeTask(fresh.data[0]));
+            taskDetail(task.id);
+          } else if (fresh) dialog.close();
+        }
+      }
+    } finally {
+      delete form.dataset.pending;
+      submit.disabled = stale;
+      dismiss.forEach(button => { button.disabled = false; });
+    }
+  };
+  taskExceptionDialog.showModal();
 }
 
 let uploadHistoryTaskId = null;
@@ -3631,10 +3854,12 @@ function taskExtensionDetail(id) {
   const reasonBlock = `<div class="details-list"><div class="detail-item"><strong>延期原因</strong><p class="muted">${shown(app.reason)}</p></div></div>`;
   const rejectBlock = app.status === 'rejected' && app.reject_reason
     ? `<div class="details-list"><div class="detail-item"><strong>驳回原因</strong><p class="text-red">${shown(app.reject_reason)}</p></div></div>` : '';
+  const frozen = isPending && extensionTaskFrozen(app);
+  const freezeNote = frozen ? '<p class="text-red text-small" id="task-ext-freeze-note">请先结束任务异常，再通过延期申请。</p>' : '';
   const footer = isPending
-    ? `<div class="dialog-actions"><button type="button" class="button danger" data-task-ext-action="reject">驳回</button><button type="button" class="button success" data-task-ext-action="approve">通过</button></div>`
+    ? `<div class="dialog-actions"><button type="button" class="button danger" data-task-ext-action="reject">驳回</button><button type="button" class="button success" data-task-ext-action="approve"${frozen ? ' disabled aria-describedby="task-ext-freeze-note"' : ''}>通过</button></div>`
     : '';
-  modal('任务延期申请', app.task_code, `<div class="stack">${info}${reasonBlock}${rejectBlock}</div>${footer}`, false, '', true);
+  modal('任务延期申请', app.task_code, `<div class="stack">${info}${reasonBlock}${rejectBlock}${freezeNote}</div>${footer}`, false, '', true);
   dialog.querySelector('[data-task-ext-action="approve"]')?.addEventListener('click', () => approveTaskExtension(app.id, () => taskExtensionDetail(app.id)));
   dialog.querySelector('[data-task-ext-action="reject"]')?.addEventListener('click', () => rejectTaskExtension(app.id, () => taskExtensionDetail(app.id)));
 }
@@ -3642,6 +3867,10 @@ function taskExtensionDetail(id) {
 function approveTaskExtension(id, onCancel) {
   const app = state.taskExtensions.find(item => same(item.id, id));
   if (!demandApprover() || !app || app.status !== 'pending') return;
+  if (extensionTaskFrozen(app)) {
+    toast('请先结束任务异常，再通过延期申请。');
+    return;
+  }
   modalForm('审批通过延期申请', `确定审批通过「${app.applicant_name}」对任务「${app.task_code}」的延期申请（+${app.extend_hours}h）？通过后将立即更新该任务的计划投入工时与计划完成时间。`, '', async () => {
     const result = await post('/api/admin/task-extensions/review', { applicationId: app.id, decision: 'approve' });
     state.taskExtensions = state.taskExtensions.map(item => same(item.id, app.id) ? result.application : item);
@@ -4125,7 +4354,11 @@ function saveDownload(blob, filename) {
 }
 async function exportTasks() {
   const [from, to] = weekRange();
-  const selected = state.page === 'tasks' ? filteredTasks() : state.tasks.filter(assignedToMe);
+  const at = Date.now();
+  const selected = (state.page === 'tasks' ? filteredTasks() : state.tasks.filter(assignedToMe)).map(task => {
+    const dueTime = taskDueText(task, at);
+    return { ...task, dueTime, dueDate: dueTime.slice(0, 10) };
+  });
   const teamScope = state.page === 'tasks' && admin() && state.filters.taskScope === 'all';
   let rows = selected.filter(task => inWeek(task.startDate, [from, to]) || inWeek(task.endDate, [from, to]));
   if (!rows.length) rows = selected.filter(task => inWeek(task.dueDate, [from, to]) || ACTIVE_TASK_STATUSES.includes(task.status));
@@ -4156,6 +4389,7 @@ const actions = {
   },
   logout: async () => { await post('/api/logout'); showAuth(); },
   'task-new': () => taskForm(), 'task-detail': taskDetail, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
+  'task-exception-history': openTaskExceptionHistory,
   'task-display-options': taskDisplayOptions,
   'task-quick-filter': id => {
     const next = state.filters.taskQuick === id ? '' : id;
@@ -4437,6 +4671,14 @@ $('#task-upload-history-body').addEventListener('click', async event => {
 for (const button of taskHistoryDialog.querySelectorAll('[data-task-history-close]')) {
   button.addEventListener('click', () => taskHistoryDialog.close());
 }
+for (const exceptionDialog of [taskExceptionDialog, taskExceptionHistoryDialog]) {
+  for (const button of exceptionDialog.querySelectorAll('[data-task-exception-close]')) {
+    button.addEventListener('click', () => exceptionDialog.close());
+  }
+}
+taskExceptionDialog.addEventListener('cancel', event => {
+  if (taskExceptionDialog.querySelector('form').dataset.pending) event.preventDefault();
+});
 taskCompleteDialog.querySelector('[data-completion-cancel]').addEventListener('click', () => taskCompleteDialog.close('cancel'));
 taskCompleteDialog.addEventListener('submit', event => {
   const result = event.target.elements.result;

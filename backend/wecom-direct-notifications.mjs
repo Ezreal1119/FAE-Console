@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { RequestError } from './store.mjs';
-import { formatPlanningTime, normalizeTaskPriority } from '../public/task-planning.mjs';
+import { effectiveTaskDeadline, formatPlanningTime, normalizeTaskPriority } from '../public/task-planning.mjs';
 
 const lifetimeMs = 24 * 60 * 60_000;
 const leaseMs = 60_000;
@@ -60,12 +60,15 @@ function noticeIcon(message) {
   if (message.event === 'completed') return '✅';
   if (message.event === 'deleted') return '🗑️';
   if (message.event === 'extended') return '⏳';
+  if (message.event === 'exception_report') return '⚠️';
   if (message.event === 'transferred_in' || message.event === 'transferred_out' || message.event === 'transferred_notice') return '🔁';
   return '📋';
 }
 
-function buildTaskLines(db, task) {
+function buildTaskLines(db, task, at) {
   const demand = task.demand_id != null ? (db.demands ?? []).find(item => item.id === task.demand_id) : null;
+  const lastException = db.taskExceptions?.[task.id]?.rows.at(-1);
+  const activeException = lastException && !lastException.ended_at ? lastException : null;
   const lines = [];
   const projText = task.proj ? `${escapeMd(task.proj, 60)}${task.project_type ? `（${escapeMd(task.project_type, 20)}）` : ''}` : '—';
   lines.push(`> **所属项目**：${projText}`);
@@ -74,6 +77,7 @@ function buildTaskLines(db, task) {
   const metaParts = [];
   if (task.device_type) metaParts.push(`**设备类型**：${escapeMd(task.device_type, 40)}`);
   metaParts.push(`**当前状态**：${escapeMd(task.status || '待规划', 20)}`);
+  if (activeException) metaParts.push('**异常中**');
   lines.push(`> ${metaParts.join('　｜　')}`);
   const ownerName = userDisplayName(db, task.assignee_id) || task.owner_name || '未分配';
   const dispatcherName = userDisplayName(db, task.creator_id ?? task.owner_id);
@@ -87,7 +91,8 @@ function buildTaskLines(db, task) {
   } else {
     const timeParts = [];
     if (task.planned_hours != null) timeParts.push(`**计划工时**：${task.planned_hours}h`);
-    if (task.planned_due_at) timeParts.push(`**计划完成**：${escapeMd(formatPlanningTime(task.planned_due_at), 40)}`);
+    const due = effectiveTaskDeadline({ ...task, exception_active: activeException }, at);
+    if (due) timeParts.push(`**${activeException ? '预计交期' : '计划完成'}**：${escapeMd(formatPlanningTime(due, at), 40)}`);
     if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
     if (task.status === '已完成' && task.hours != null) {
       lines.push(`> **实际投入**：${task.hours}h${task.result ? `　｜　**完成结果**：${escapeMd(task.result, 80)}` : ''}`);
@@ -163,7 +168,7 @@ function buildExtensionLines(app) {
   return lines;
 }
 
-function renderNotice(db, message) {
+function renderNotice(db, message, at) {
   const url = new URL(APP_ORIGIN);
   let linkLabel = '打开工程小管家';
   let detailLines = [];
@@ -172,7 +177,7 @@ function renderNotice(db, message) {
     url.searchParams.set('task', message.target_id);
     linkLabel = '查看任务详情';
     const task = (db.tasks ?? []).find(item => item.id === message.target_id);
-    if (task) detailLines = buildTaskLines(db, task);
+    if (task) detailLines = buildTaskLines(db, task, at);
   } else if (message.target_type === 'demand' && Number.isSafeInteger(message.target_id)) {
     linkLabel = message.event === 'submitted' ? '前往审批中心' : '前往需求中心';
     const demand = (db.demands ?? []).find(item => item.id === message.target_id);
@@ -223,7 +228,7 @@ export function openWecomDirectNotifications(store, config, clock = Date.now) {
       const timestamp = clock();
       (db.wecomDirectDeliveries ??= []).push({
         id: randomUUID(), messageId: message.id, accountId: message.recipient_id, recipient,
-        text: renderNotice(db, message), status: 'pending', attempts: 0, availableAt: timestamp, expiresAt: timestamp + lifetimeMs
+        text: renderNotice(db, message, timestamp), status: 'pending', attempts: 0, availableAt: timestamp, expiresAt: timestamp + lifetimeMs
       });
     },
 

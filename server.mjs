@@ -95,6 +95,7 @@ const apiRoutes = new Map([
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
+  ['/api/tasks/exceptions', 'POST'], ['/api/tasks/exceptions/change', 'POST'],
   ['/api/db', 'POST'], ['/api/upload', 'POST'], ['/api/upload/discard', 'POST']
 ]);
 let importingMembers = false;
@@ -272,6 +273,8 @@ function privateApi(url, session, body) {
     case '/api/tasks/attachments': return records.appendTaskAttachments(session.user, body);
     case '/api/tasks/attachments/delete': return records.deleteTaskAttachment(session.user, body);
     case '/api/tasks/history': return records.listTaskHistory(session.user, body);
+    case '/api/tasks/exceptions': return records.listTaskExceptions(session.user, body);
+    case '/api/tasks/exceptions/change': return records.changeTaskException(session.user, body);
     case '/api/tasks/transfer': return records.transferTask(session.user, body);
     case '/api/tasks/extend': return records.extendTask(session.user, body);
     case '/api/tasks/comments': return records.listTaskComments(session.user, body);
