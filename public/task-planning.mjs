@@ -12,9 +12,13 @@ const gregorianCycleDays = 146_097;
 const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + closes - opens, 0);
 const cycleWorkMinutes = (gregorianCycleDays / 7 * 5 + 400 * 12) * workdayMinutes;
 
+const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
 export function formatPlanningTime(timestamp) {
   const date = new Date(Date.parse(timestamp) + shanghaiOffset * minuteMs);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') : '';
+  if (!Number.isFinite(date.getTime())) return '';
+  const iso = date.toISOString();
+  return `${iso.slice(0, 10)}（${weekdays[date.getUTCDay()]}）${iso.slice(11, 16)}`;
 }
 
 export function plannedCompletion(startedAt, hours, priority) {
