@@ -679,7 +679,7 @@ const taskColumns = [
   { key: 'delivery_files', label: '交付文件', cell: task => `<td>${task.attachments.some(file => file.kind === 'delivery') ? action('点击查看', 'task-upload-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
   { key: 'result', label: '完成结果', cell: task => descCell(task.result) },
   { key: 'history', label: '修改记录', cell: task => `<td>${(task.history_count ?? 0) > 0 ? action('点击查看', 'task-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
-  { key: 'exceptions', label: '异常记录', cell: task => `<td>${task.exception_count > 0 ? action(`点击查看（${task.exception_count} 次）`, 'task-exception-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
+  { key: 'exceptions', label: '异常记录', cell: task => `<td>${task.exception_count > 0 ? action('点击查看', 'task-exception-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
 ];
 const taskDisplayFields = taskColumns;
 const requiredTaskFields = new Set(['code', 'proj', 'status']);
@@ -2496,6 +2496,15 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
         [task.exception_active ? '预计交期' : '计划完成时间',
           `<div data-task-deadline="${text(task.id)}"${showDeliveryCountdown ? ' data-task-delivery-countdown' : ''}>${taskDeadlineMarkup(task, Date.now(), showDeliveryCountdown)}</div>`, true]
       ];
+  if (isCompleted && inDialog) {
+    const { delivery_ms, exception_ms } = taskTimings(task);
+    schedule.push(
+      ['完成时间', task.endTime],
+      ['交付总用时', formatTaskTimingValue('delivery_ms', delivery_ms)],
+      ['累计异常时间', formatTaskTimingValue('exception_ms', exception_ms)],
+      ['累计逾期时间', formatTaskTimingValue('overdue_ms', task.overdue_ms)]
+    );
+  }
   const info = details([
     ['任务类型', TASK_KINDS[task.task_kind]],
     ['设备类型', editable.deviceType ? inlineChoiceControl('设备类型', 'device_type') : task.device_type, Boolean(editable.deviceType)],
@@ -2509,7 +2518,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
       isPlanning ? ['计划投入工时', plannedHoursBadge(task), true] : ['优先级', priorityBadge(task.pri), true]
     ] : []),
     ...(isCompleted && task.hours != null ? [['历史投入工时', withHours(task.hours)]] : []),
-    ...(isCompleted ? [['完成时间', task.endTime]] : []),
+    ...(isCompleted && !inDialog ? [['完成时间', task.endTime]] : []),
     ...(task.attachments.some(file => file.kind === 'legacy') ? [['历史附件', taskFiles(task, 'legacy'), true]] : [])
   ]);
   const demandSection = taskDemandSection(task, source, inDialog);
@@ -2574,7 +2583,7 @@ function taskDetail(id) {
   const task = getRow('tasks', id);
   const titleAction = codeCopyButton(task.code, '任务');
   const isPlanning = task.status === '待规划';
-  const headingAside = isPlanning ? '' : `<div class="dialog-task-meta">${task.status === '已完成' ? priorityBadge(task.pri) : ''}${taskStatusBadges(task)}</div>`;
+  const headingAside = isPlanning ? '' : `<div class="dialog-task-meta">${taskStatusBadges(task)}</div>`;
   const hideOwner = state.page === 'tasks' && assignedToMe(task);
   const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
   const leadingActions = taskDialogLeadingActions(task);
@@ -3201,7 +3210,7 @@ function openTaskRequirementFiles(id) {
       </div>`;
     }).join('')}</div>`
     : '<p class="empty">暂无需求文件。</p>';
-  modal('需求文件', recordCodeText(task.code, '任务'), body + '<div class="dialog-actions">' + action('关闭', 'close', '', 'button') + '</div>', false, '', true);
+  modal('需求文件', recordCodeText(task.code, '任务'), body, false, '', true);
 }
 
 const uploadProgress = '<p class="muted text-small" data-upload-progress role="status" hidden></p>';
