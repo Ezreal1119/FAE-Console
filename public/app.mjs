@@ -2235,6 +2235,7 @@ function taskDemandSection(task, source) {
   const code = demandId != null && demandCode ? action(demandCode, 'project-req-demand', demandId, 'link') : '—';
   const meta = details([
     ['需求编号', code, true],
+    ['项目', source?.proj ?? task.proj],
     ['派发人', task.dispatched_by_name],
     ['派发时间', taskDispatchTime(task)]
   ], 'task-demand-grid');
