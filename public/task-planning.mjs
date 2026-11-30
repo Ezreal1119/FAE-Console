@@ -35,6 +35,43 @@ export function formatPlanningTime(timestamp, nowMs = Date.now()) {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
 }
 
+export function taskWeekRange(at = Date.now()) {
+  const monday = shanghaiMondayDay(new Date(at + offsetMs));
+  return [monday, monday + 6].map(day => new Date(day * dayMs).toISOString().slice(0, 10));
+}
+
+function legacyTaskDate(date, reference = '') {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return date;
+  if (!/^\d{2}-\d{2}$/.test(date || '')) return '';
+  const at = reference ? Date.parse(reference) : Date.now();
+  if (!Number.isFinite(at)) return '';
+  const year = new Date(at + offsetMs).getUTCFullYear();
+  const candidates = [year - 1, year, year + 1].map(value => value + '-' + date);
+  return candidates
+    .filter(value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value)
+    .sort((a, b) => Math.abs(Date.parse(a + 'T00:00:00+08:00') - at) - Math.abs(Date.parse(b + 'T00:00:00+08:00') - at))[0] ?? '';
+}
+
+function taskLegacyDate(iso, legacy, reference) {
+  if (legacy !== undefined && legacy !== iso?.slice(5)) return legacyTaskDate(legacy, iso || reference);
+  return legacyTaskDate(iso || legacy, reference);
+}
+
+export function taskDateFields(task, at = Date.now()) {
+  const startTime = formatPlanningTime(task.started_at, at) || taskLegacyDate(task.start_time, task.start, task.created_at);
+  const dueTime = formatPlanningTime(task.planned_due_at, at) || legacyTaskDate(task.due, task.created_at);
+  const endTime = /^\d{4}-\d{2}-\d{2}$/.test(task.completed_at) ? task.completed_at
+    : formatPlanningTime(task.completed_at, at) || taskLegacyDate(task.end_time, task.end, task.created_at);
+  return { startTime, dueTime, endTime, startDate: startTime.slice(0, 10), dueDate: dueTime.slice(0, 10), endDate: endTime.slice(0, 10) };
+}
+
+export function taskDeadlineMs(task, at = Date.now()) {
+  const deadline = Date.parse(effectiveTaskDeadline(task, at));
+  if (Number.isFinite(deadline)) return deadline;
+  const fallback = Date.parse(task.dueDate + 'T23:59:59+08:00');
+  return Number.isFinite(fallback) ? fallback : null;
+}
+
 export function plannedCompletion(startedAt, hours) {
   const workMinutes = Math.round(hours * 60);
   if (typeof hours !== 'number' || !Number.isSafeInteger(workMinutes) || workMinutes < 1) return null;

@@ -94,6 +94,8 @@ const apiRoutes = new Map([
   ['/api/admin/project-applications', 'GET'], ['/api/admin/project-applications/review', 'POST'],
   ['/api/admin/task-extensions', 'GET'], ['/api/admin/task-extensions/review', 'POST'],
   ['/api/messages', 'GET'], ['/api/messages/read', 'POST'],
+  ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/people/workload', 'GET'],
+  ['/api/tasks/list', 'GET'], ['/api/tasks/board', 'GET'], ['/api/tasks/export', 'GET'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
@@ -263,11 +265,17 @@ function privateApi(url, session, body) {
     case '/api/demands/dispatch': return records.dispatchDemand(session.user, body);
     case '/api/demands/resubmit': return records.resubmitDemand(session.user, body);
     case '/api/admin/demands/review': return records.reviewDemand(session.user, body);
-    case '/api/admin/project-applications': return records.listProjectApplications(session.user);
+    case '/api/admin/project-applications': return records.listProjectApplications(session.user, url.searchParams.get('id'));
     case '/api/admin/project-applications/review': return records.reviewProjectApplication(session.user, body);
-    case '/api/admin/task-extensions': return records.listTaskExtensions(session.user);
+    case '/api/admin/task-extensions': return records.listTaskExtensions(session.user, url.searchParams.get('id'));
     case '/api/admin/task-extensions/review': return records.reviewTaskExtension(session.user, body);
     case '/api/messages': return records.listMessages(session.user);
+    case '/api/workspace': return records.workspace(session.user, url.searchParams.get('handledPage'));
+    case '/api/workspace/badges': return records.workspaceBadges(session.user);
+    case '/api/people/workload': return records.peopleWorkload(session.user);
+    case '/api/tasks/list': return records.taskList(session.user, Object.fromEntries(url.searchParams));
+    case '/api/tasks/board': return records.taskBoard(session.user);
+    case '/api/tasks/export': return records.taskExport(session.user, Object.fromEntries(url.searchParams));
     case '/api/messages/read': return records.markMessagesRead(session.user, body);
     case '/api/demands/attachments': return records.appendDemandAttachments(session.user, body);
     case '/api/demands/attachments/delete': return records.deleteDemandAttachment(session.user, body);

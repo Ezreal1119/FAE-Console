@@ -8,8 +8,9 @@ import {
 } from './project-requirements.mjs';
 import { RequestError } from './store.mjs';
 import {
-  ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, formatPlanningTime, formatWorkingDuration,
-  normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDeliveryOverdue, taskResponseDeadline, taskTimings, workingDuration
+  ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration,
+  normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
+  taskResponseDeadline, taskTimings, taskWeekRange, workingDuration
 } from '../public/task-planning.mjs';
 
 const fields = {
@@ -187,23 +188,25 @@ function projectStageOptions(db, project) {
   return [...new Set([defaultProjectStage, ...db.demandOptions.project_stage])];
 }
 
-function findProject(db, query) {
+function findProject(db, query, index) {
   const list = db.projects ?? [];
-  if (typeof query === 'number') return list.find(project => project.id === query) ?? null;
+  const byId = id => index ? index.projects.get(id) ?? null : list.find(project => project.id === id) ?? null;
+  const byName = name => index ? index.projectsByName.get(name)?.[0] ?? null : list.find(project => project.name === name) ?? null;
+  if (typeof query === 'number') return byId(query);
   if (typeof query === 'string') {
-    const byName = list.find(project => project.name === query);
-    if (byName) return byName;
-    if (/^\d+$/.test(query)) return list.find(project => project.id === Number(query)) ?? null;
+    const project = byName(query);
+    if (project) return project;
+    if (/^\d+$/.test(query)) return byId(Number(query));
     return null;
   }
   const { projectId, id, name } = query ?? {};
   const rawId = projectId ?? id;
   if (rawId != null && rawId !== '') {
     const num = Number(rawId);
-    if (validId(num)) return list.find(project => project.id === num) ?? null;
+    if (validId(num)) return byId(num);
   }
   if (typeof name === 'string' && name) {
-    return list.find(project => project.name === name) ?? null;
+    return byName(name);
   }
   return null;
 }
@@ -397,25 +400,24 @@ function syncProjectStageDemands(db, project, stage, notifications, deliveryFile
   return created;
 }
 
-function enrichedProjectRequirements(db, project) {
+function enrichedProjectRequirements(db, project, index) {
   const grouped = projectRequirementRows(db, project.id);
   const demandsByCode = new Map();
-  for (const demand of db.demands) {
+  const demands = index
+    ? [...(index.demandsByProject.get(project.id) ?? []), ...(index.demandsByProject.get(project.name) ?? [])]
+      .sort((a, b) => index.demandOrder.get(a.id) - index.demandOrder.get(b.id))
+    : db.demands;
+  for (const demand of demands) {
     if (demandMatchesProject(demand, project) && demand.source_requirement_code && !demandsByCode.has(demand.source_requirement_code)) {
       demandsByCode.set(demand.source_requirement_code, demand);
     }
   }
-  const tasksByDemandId = new Map();
-  for (const task of db.tasks) {
-    if (task.demand_id != null && !tasksByDemandId.has(task.demand_id)) {
-      tasksByDemandId.set(task.demand_id, task);
-    }
-  }
+  const tasksByDemand = index?.tasksByDemand ?? groupByKey(db.tasks, task => task.demand_id);
   return Object.fromEntries(Object.entries(grouped).map(([stage, rows]) => [
     stage,
     rows.map(row => {
       const demand = demandsByCode.get(row.code);
-      const task = demand ? tasksByDemandId.get(demand.id) : null;
+      const task = demand ? tasksByDemand.get(demand.id)?.[0] : null;
       const pendingPushApproval = (db.projectApplications ?? []).some(item =>
         item.kind === 'push_requirement' && item.project_id === project.id &&
         item.stage === stage && item.requirement_code === row.code && item.status === 'pending');
@@ -977,6 +979,181 @@ function readableTask(db, user, task) {
   return visibleTask(user, task) || isProjectTask(db, task);
 }
 
+function groupByKey(rows, keyFor) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = keyFor(row);
+    if (key == null) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
+// Store updates publish a new snapshot. Only index published snapshots, never transaction drafts.
+const readIndexes = new WeakMap();
+function readIndex(db) {
+  if (!readIndexes.has(db)) {
+    const byId = rows => new Map(rows.map(row => [row.id, row]));
+    const files = db.attachments.filter(file => file.state === 'bound');
+    readIndexes.set(db, {
+      tasks: byId(db.tasks),
+      tasksByAssignee: groupByKey(db.tasks, task => task.assignee_id),
+      tasksByDemand: groupByKey(db.tasks, task => task.demand_id),
+      demands: byId(db.demands),
+      demandOrder: new Map(db.demands.map((row, position) => [row.id, position])),
+      demandsByProject: groupByKey(db.demands, demand => demand.source_project_id ?? demand.source_project),
+      projects: byId(db.projects ?? []),
+      projectsByName: groupByKey(db.projects ?? [], project => project.name),
+      users: byId(db.users),
+      profiles: new Map(db.profiles.map(row => [row.owner_id, row])),
+      taskFiles: groupByKey(files, file => file.task_id),
+      messagesByRecipient: groupByKey(db.messages ?? [], item => item.recipient_id)
+    });
+  }
+  return readIndexes.get(db);
+}
+
+const taskPageSize = 10;
+const timingSortFields = new Set(['response_ms', 'execution_ms', 'delivery_ms', 'exception_ms']);
+const taskSortFields = new Set(['project_stage', 'pri', 'startTime', 'dueTime', 'endTime', 'is_overdue', 'overdue_ms', ...timingSortFields]);
+const taskQuickFilters = ['planning', 'overdue', 'exception', 'high_priority', 'dispatched'];
+const roundHours = hours => Math.round(hours * 100) / 100;
+
+function pageOf(rows, requestedPage) {
+  const value = Number(requestedPage);
+  const wanted = Number.isSafeInteger(value) && value > 0 ? value : 1;
+  const page = Math.min(wanted, Math.max(1, Math.ceil(rows.length / taskPageSize)));
+  return { items: rows.slice((page - 1) * taskPageSize, page * taskPageSize), page, total: rows.length };
+}
+
+function indexedTaskFields(db, index, task) {
+  const demand = index.demands.get(task.demand_id);
+  const proj = demand ? demand.proj ?? null : task.proj;
+  const projectId = task.project_id ?? demand?.project_id;
+  const matches = index.projectsByName.get(proj);
+  const project = validId(projectId) ? index.projects.get(projectId) : matches?.length === 1 ? matches[0] : null;
+  const profile = index.profiles.get(task.assignee_id);
+  const assignee = index.users.get(task.assignee_id);
+  const exception = activeTaskException(db, task.id);
+  return {
+    proj,
+    project_stage: project ? project.stage || defaultProjectStage : null,
+    owner_name: assignee ? profile?.display_name || assignee.name : task.owner_name,
+    team: profile?.team,
+    emp_no: profile?.emp_no,
+    demand_code: demand?.code ?? null,
+    exception_active: exception ? { id: exception.id, started_at: exception.started_at, overdue_ms: exception.overdue_ms } : null
+  };
+}
+
+function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)) {
+  const { id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
+    started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end,
+    start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms } = task;
+  const demand = index.demands.get(demand_id);
+  const files = index.taskFiles.get(id) ?? [];
+  const dispatcherId = creator_id ?? owner_id;
+  const personName = personId => index.profiles.get(personId)?.display_name || index.users.get(personId)?.name || null;
+  const dispatched = task.dispatch_key || demand_id != null || Object.hasOwn(task, 'initial_receiver_id');
+  const { proj, project_stage, owner_name, demand_code, exception_active } = facts;
+  return {
+    id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
+    started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end, start_time, end_time,
+    created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
+    proj, project_stage, owner_name, demand_code, exception_active, version: task.revision ?? 0,
+    demand_proposer: demand?.proposer ?? null,
+    demand_creator_name: demand ? personName(demand.creator_id ?? demand.owner_id) || demand.owner_name || null : null,
+    dispatched_by_name: dispatched ? personName(dispatcherId) : null,
+    ...taskTimingFields(db, task),
+    history_count: db.taskHistory?.[id]?.rows.length ?? 0,
+    exception_count: db.taskExceptions?.[id]?.rows.length ?? 0,
+    has_requirement_files: files.some(file => file.kind === 'requirement'),
+    has_delivery_files: files.some(file => file.kind === 'delivery')
+  };
+}
+
+function taskPriorityIndex(task) {
+  const index = TASK_PRIORITIES.indexOf(normalizeTaskPriority(task.pri));
+  return index < 0 ? TASK_PRIORITIES.indexOf(defaultPriority) : index;
+}
+
+function queryTaskRows(db, user, params, at, sort = true) {
+  const index = readIndex(db);
+  const admin = isAdmin(user);
+  const scoped = admin && params.scope !== 'mine' ? db.tasks : index.tasksByAssignee.get(user.id) ?? [];
+  const quick = taskQuickFilters.includes(params.quick) && (params.quick !== 'dispatched' || admin) ? params.quick : '';
+  const query = String(params.q ?? '').slice(0, 200).trim().toLocaleLowerCase();
+  const counts = Object.fromEntries(taskQuickFilters.filter(key => key !== 'dispatched' || admin).map(key => [key, 0]));
+  const stages = new Set();
+  const rows = [];
+  const candidates = admin && (sort || quick === 'dispatched') ? db.tasks : scoped;
+  for (const task of candidates) {
+    const inScope = scoped === db.tasks || task.assignee_id === user.id;
+    const dispatched = admin && task.status !== '已完成' && (task.creator_id ?? task.owner_id) === user.id;
+    if (dispatched) counts.dispatched++;
+    if (!inScope && !(quick === 'dispatched' && dispatched)) continue;
+    const facts = indexedTaskFields(db, index, task);
+    const active = task.status !== '已完成';
+    const overdue = active ? calculateTaskOverdue({ ...task, exception_active: facts.exception_active }, at) : task;
+    const flags = {
+      planning: task.status === '待规划', overdue: active && overdue.is_overdue === true, exception: Boolean(facts.exception_active),
+      high_priority: active && taskPriorityIndex(task) >= TASK_PRIORITIES.indexOf('高'), dispatched
+    };
+    if (inScope) {
+      if (facts.project_stage) stages.add(facts.project_stage);
+      for (const key of taskQuickFilters.slice(0, 4)) if (flags[key]) counts[key]++;
+    }
+    if (quick ? !flags[quick] : (
+      (params.status && (params.status === '未完成' ? !active : task.status !== params.status)) ||
+      (params.priority && TASK_PRIORITIES[taskPriorityIndex(task)] !== params.priority) ||
+      (params.stage && facts.project_stage !== params.stage) ||
+      (admin && params.team && facts.team !== params.team)
+    )) continue;
+    const terms = [task.code, facts.demand_code, task.desc, facts.proj, task.device_type];
+    if (admin) terms.push(facts.owner_name, facts.emp_no);
+    if (query && !terms.join(' ').toLocaleLowerCase().includes(query)) continue;
+    rows.push({ task, facts, overdue, late: flags.overdue });
+  }
+  if (sort) {
+    const key = taskSortFields.has(params.sort) ? params.sort : '';
+    const compare = (a, b) => typeof a === 'number' ? a - b : a.localeCompare(b, 'zh-CN');
+    const direction = params.direction === 'ascending' ? 1 : -1;
+    for (const row of rows) {
+      const { task, facts, overdue } = row;
+      const needsDeadline = key === 'dueTime' || (!key && task.status !== '已完成');
+      const dates = needsDeadline || key === 'startTime' || key === 'endTime' ? taskDateFields(task, at) : {};
+      const deadline = needsDeadline ? taskDeadlineMs({ ...task, ...dates, exception_active: facts.exception_active }, at) : null;
+      if (!key) {
+        row.deadline = deadline ?? Infinity;
+        row.rank = task.status === '已完成' ? 3 : row.late ? 0 : deadline !== null ? 1 : 2;
+        row.created = Date.parse(task.created_at) || 0;
+      } else if (timingSortFields.has(key)) {
+        row.value = taskTimings({ ...task, ...taskTimingFields(db, task), exception_active: facts.exception_active }, at)[key];
+      } else {
+        const fields = { ...dates, project_stage: facts.project_stage, pri: taskPriorityIndex(task), dueTime: deadline,
+          overdue_ms: overdue.overdue_ms, is_overdue: overdue.is_overdue == null ? null : Number(overdue.is_overdue) };
+        row.value = fields[key] === '' ? null : fields[key] ?? null;
+      }
+    }
+    rows.sort(key ? (a, b) => {
+      if (a.value == null || b.value == null) return Number(a.value == null) - Number(b.value == null) || b.task.id - a.task.id;
+      return direction * compare(a.value, b.value) || b.task.id - a.task.id;
+    } : (a, b) => a.rank - b.rank || (a.rank < 2 ? a.deadline - b.deadline : 0) || b.created - a.created || b.task.id - a.task.id);
+  }
+  const teams = admin ? [...new Set(db.profiles.map(row => row.team).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [];
+  return { rows, counts, stages: [...stages].sort((a, b) => a.localeCompare(b, 'zh-CN')), teams };
+}
+
+function summedGroups(rows, label, value) {
+  const totals = new Map();
+  for (const row of rows) {
+    const key = label(row);
+    totals.set(key, (totals.get(key) ?? 0) + value(row));
+  }
+  return [...totals].map(([key, total]) => [key, roundHours(total)]).sort((a, b) => b[1] - a[1]);
+}
+
 function isProjectDemand(demand) {
   return Boolean(demand && (demand.is_project_demand || demand.proposer === '项目'));
 }
@@ -1201,6 +1378,112 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
   migrateTaskDeliveryDuration(store);
 
   return {
+    taskList(user, params = {}) {
+      const db = store.read();
+      const index = readIndex(db);
+      const { rows, counts, stages, teams } = queryTaskRows(db, user, params, Date.now());
+      const page = pageOf(rows, params.page);
+      return { ...page, items: page.items.map(({ task, facts }) => taskListRow(db, index, task, facts)), counts, stages, teams };
+    },
+
+    workspace(user, handledPage) {
+      const db = store.read();
+      const index = readIndex(db);
+      const at = Date.now();
+      const [from, to] = taskWeekRange(at);
+      const mine = index.tasksByAssignee.get(user.id) ?? [];
+      const active = mine.filter(task => task.status !== '已完成');
+      const weekly = mine.filter(task => {
+        if (task.status !== '已完成') return false;
+        const { endDate } = taskDateFields(task, at);
+        return endDate >= from && endDate <= to;
+      });
+      const deadlines = active.map(task => ({
+        task,
+        at: taskDeadlineMs({ ...task, ...taskDateFields(task, at), exception_active: activeTaskException(db, task.id) }, at) ?? Infinity
+      }));
+      const todo = deadlines.sort((a, b) => a.at - b.at).slice(0, 8).map(({ task }) => taskListRow(db, index, task));
+      const handled = db.tasks.map(task => ({ task, at: taskHandledAt(user, task) }))
+        .filter(row => row.at !== null)
+        .sort((a, b) => b.at.localeCompare(a.at) || b.task.id - a.task.id);
+      const page = pageOf(handled, handledPage);
+      return {
+        name: index.profiles.get(user.id)?.display_name || user.name,
+        todo,
+        handled: { ...page, items: page.items.map(({ task }) => taskListRow(db, index, task)) },
+        stats: {
+          active: active.length,
+          overdue: active.filter(task => calculateTaskOverdue({ ...task, exception_active: activeTaskException(db, task.id) }, at).is_overdue).length,
+          weeklyCompleted: weekly.length,
+          weeklyHours: roundHours(weekly.reduce((sum, row) => sum + (Number(row.planned_hours ?? row.estimated_hours ?? row.hours) || 0), 0))
+        }
+      };
+    },
+
+    workspaceBadges(user) {
+      const db = store.read();
+      const messages = readIndex(db).messagesByRecipient.get(user.id) ?? [];
+      const pending = items => (items ?? []).filter(item => item.status === 'pending').length;
+      const approvals = isDemandApprover(user, db) ? {
+        demands: db.demands.filter(demand => demandApprovalStatus(demand) === 'pending').length,
+        projects: pending(db.projectApplications),
+        extensions: pending(db.taskExtensions)
+      } : null;
+      return { unreadCount: messages.filter(item => !item.read_at).length, approvals };
+    },
+
+    taskBoard(user) {
+      const db = store.read();
+      const index = readIndex(db);
+      const tasks = db.tasks.filter(task => managesRecord(user, task) || task.assignee_id === user.id);
+      const done = tasks.filter(task => task.status === '已完成');
+      const due = done.map(task => taskDateFields(task)).filter(task => task.dueDate && task.endDate);
+      const active = tasks.filter(task => task.status !== '已完成');
+      const project = task => index.demands.has(task.demand_id) ? index.demands.get(task.demand_id).proj : task.proj;
+      const hours = task => Number(task.hours) || 0;
+      return {
+        total: tasks.length, done: done.length, due: due.length, onTime: due.filter(task => task.endDate <= task.dueDate).length,
+        hours: roundHours(tasks.reduce((sum, task) => sum + hours(task), 0)),
+        withAttachments: tasks.filter(task => index.taskFiles.has(task.id) || (task.attach && /^(?:[a-z]:[\\/]|[\\/])/i.test(task.attachPath))).length,
+        projectHours: summedGroups(tasks, task => project(task) || '未分类', hours),
+        workload: summedGroups(active, task => indexedTaskFields(db, index, task).owner_name || '未指定', hours),
+        statuses: statuses.map(status => tasks.filter(task => task.status === status).length),
+        recent: done.slice(0, 12).map(task => ({ id: task.id, code: task.code, endDate: taskDateFields(task).endDate, result: task.result }))
+      };
+    },
+
+    peopleWorkload(user) {
+      const db = store.read();
+      const index = readIndex(db);
+      const unassigned = groupByKey(db.tasks.filter(task => task.assignee_id == null), task => task.owner_name);
+      const workload = {};
+      for (const profile of db.profiles) {
+        if (profile.owner_id !== user.id && (!isAdmin(user) || index.users.get(profile.owner_id)?.primary_admin)) continue;
+        const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
+          .filter(task => task.status !== '已完成' && visibleTask(user, task));
+        workload[profile.id] = { count: active.length, hours: roundHours(active.reduce((sum, task) => sum + (Number(task.hours) || 0), 0)) };
+      }
+      return { workload };
+    },
+
+    taskExport(user, params = {}) {
+      const db = store.read();
+      const index = readIndex(db);
+      const at = Date.now();
+      const [from, to] = taskWeekRange(at);
+      const inWeek = date => date >= from && date <= to;
+      const { rows } = queryTaskRows(db, user, params, at, false);
+      const candidates = rows.map(({ task, facts }) => ({ task, facts, ...taskDateFields(task, at) }));
+      let selected = candidates.filter(task => inWeek(task.startDate) || inWeek(task.endDate));
+      if (!selected.length) {
+        selected = candidates.filter(({ task, facts, dueDate }) =>
+          inWeek(formatPlanningTime(effectiveTaskDeadline({ ...task, exception_active: facts.exception_active }, at), at).slice(0, 10) || dueDate)
+          || ACTIVE_TASK_STATUSES.includes(task.status));
+      }
+      return { from, to, items: selected.map(({ task }) =>
+        publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, index.taskFiles.get(task.id) ?? [])) };
+    },
+
     query(user, { table, op, eq, payload }) {
       if (!Object.hasOwn(fields, table) || !['select', 'insert', 'update', 'delete'].includes(op)) {
         throw new RequestError(400, '不支持的数据操作。');
@@ -1213,8 +1496,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (table === 'tasks') {
           if (eq !== undefined) {
             const id = recordId(Array.isArray(eq) && eq[0] === 'id' ? eq[1] : null);
-            const task = db.tasks.find(row => row.id === id);
-            return { data: task && readableTask(db, user, task) ? [publicTask(db, user, task)] : [] };
+            const index = readIndex(db);
+            const task = index.tasks.get(id);
+            return { data: task && readableTask(db, user, task)
+              ? [publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, index.taskFiles.get(id) ?? [])] : [] };
           }
           const demands = new Map(db.demands.map(demand => [demand.id, demand]));
           const attachments = new Map();
@@ -1231,17 +1516,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (table === 'demands') {
           if (eq !== undefined) {
             const id = recordId(Array.isArray(eq) && eq[0] === 'id' ? eq[1] : null);
-            const demand = db.demands.find(row => row.id === id);
+            const index = readIndex(db);
+            const demand = index.demands.get(id);
             if (!demand) return { data: [] };
-            const linkedTasks = db.tasks.filter(task => task.demand_id === id);
+            const linkedTasks = index.tasksByDemand.get(id) ?? [];
             return { data: readableDemand(user, demand, linkedTasks) ? [publicDemand(db, user, demand, linkedTasks)] : [] };
           }
-          const links = new Map();
-          for (const task of db.tasks) {
-            if (task.demand_id == null) continue;
-            if (!links.has(task.demand_id)) links.set(task.demand_id, []);
-            links.get(task.demand_id).push(task);
-          }
+          const links = readIndex(db).tasksByDemand;
           return {
             data: db.demands
               .filter(row => visibleDemandInList(user, links.get(row.id) || []))
@@ -1889,7 +2170,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     projectDetail(query) {
       const db = store.read();
-      const project = findProject(db, query);
+      const index = readIndex(db);
+      const project = findProject(db, query, index);
       if (!project) throw new RequestError(404, '未找到此项目。');
       return {
         project: projectSummary(db, project),
@@ -1899,7 +2181,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         projectManagers: db.demandOptions.project_manager ?? [],
         people: activePeople(db),
         attachments: projectAttachments(db, project),
-        requirements: enrichedProjectRequirements(db, project)
+        requirements: enrichedProjectRequirements(db, project, index)
       };
     },
 
@@ -2298,10 +2580,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return result;
     },
 
-    listProjectApplications(user) {
+    listProjectApplications(user, id) {
       const db = store.read();
       if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以查看项目审批。');
-      const applications = (db.projectApplications ?? [])
+      const selectedId = id == null ? null : recordId(id);
+      const applications = (db.projectApplications ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicProjectApplication(db, app))
         .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
       return { applications };
@@ -2566,10 +2849,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return result;
     },
 
-    listTaskExtensions(user) {
+    listTaskExtensions(user, id) {
       const db = store.read();
       if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以查看延期审批。');
-      const applications = (db.taskExtensions ?? [])
+      const selectedId = id == null ? null : recordId(id);
+      const applications = (db.taskExtensions ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicTaskExtension(db, app))
         .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
       return { applications };
@@ -2664,9 +2948,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     listMessages(user) {
       const db = store.read();
-      const messages = (db.messages ?? [])
-        .filter(item => item.recipient_id === user.id)
-        .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
+      const messages = (readIndex(db).messagesByRecipient.get(user.id) ?? [])
+        .toSorted((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
       const unreadCount = messages.filter(item => !item.read_at).length;
       return { messages, unreadCount };
     },

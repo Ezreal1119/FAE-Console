@@ -2,7 +2,7 @@ import { attachmentLabels, exportWeek } from './export.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime,
   formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
-  taskResponseDeadline, taskTimings, workingDuration
+  taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, workingDuration
 } from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
 
@@ -57,7 +57,7 @@ const state = {
   projectCatalog: null, projectCatalogError: '', projectDetail: null, projectDetailError: '', projectStageTab: null,
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
-  loadWarnings: [], workDataLoaded: false
+  loadWarnings: [], workspace: null, taskList: null, board: null, workload: {}, approvals: null
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -67,6 +67,12 @@ let projectTemplateLoad;
 let guidelinesLoad;
 let guidelinesReachedEnd = false;
 let refreshVersion = 0;
+let taskSearchTimer;
+let pageRefreshTimer;
+const resourceCache = new Map();
+const taskDetailsCache = new Map();
+const demandDetailsCache = new Map();
+const pageCacheMs = 30_000;
 let authOptionsVersion = 0;
 let linkedTaskOpenVersion = 0;
 
@@ -82,7 +88,7 @@ const demandApprover = () => state.user?.can_approve_demands === true;
 const accountRole = account => account.is_primary_admin ? '超级管理员' : account.role;
 const same = (a, b) => a != null && b != null && String(a) === String(b);
 const mineProfile = () => state.profiles.find(person => same(person.owner_id, state.user?.id));
-const myName = () => mineProfile()?.display_name || state.user?.name || '';
+const myName = () => mineProfile()?.display_name || state.workspace?.name || state.user?.name || '';
 const sortZh = (a, b) => a.localeCompare(b, 'zh-CN');
 const unique = values => [...new Set(values.filter(Boolean))].sort(sortZh);
 const trimmed = value => String(value ?? '').trim();
@@ -91,10 +97,6 @@ const taskPriority = value => {
   const priority = normalizeTaskPriority(value);
   return PRIORITY.includes(priority) ? priority : '中';
 };
-const sumHours = rows => Math.round(rows.reduce((sum, row) => sum + (Number(row.hours) || 0), 0) * 100) / 100;
-const sumPlannedHours = rows => Math.round(
-  rows.reduce((sum, row) => sum + (Number(row.planned_hours ?? row.estimated_hours ?? row.hours) || 0), 0) * 100
-) / 100;
 const withHours = value => value == null || value === '' ? '—' : value + 'h';
 const hasText = (query, ...fields) => fields.join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
 const personFor = account => state.profiles.find(person => same(person.owner_id, account.id));
@@ -128,6 +130,7 @@ async function request(url, options = {}) {
     error.status = response.status;
     throw error;
   }
+  if (options.method === 'POST' && session) invalidateWrite(url, options.body);
   return options.download ? response.blob() : data;
 }
 const post = (url, body = {}) => request(url, { method: 'POST', body });
@@ -144,60 +147,16 @@ function saveRow(table, row, id) {
 function isoDate(date = new Date()) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, index) => String(part).padStart(index ? 2 : 4, '0')).join('-');
 }
-function dateValue(date, createdAt) {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return date;
-  if (!/^\d{2}-\d{2}$/.test(date || '')) return '';
-  const reference = createdAt ? new Date(createdAt) : new Date();
-  if (Number.isNaN(reference.getTime())) return '';
-  const year = reference.getFullYear();
-  const [month, day] = date.split('-').map(Number);
-  const candidates = [year - 1, year, year + 1].map(value => new Date(value, month - 1, day))
-    .filter(value => value.getMonth() === month - 1 && value.getDate() === day)
-    .sort((a, b) => Math.abs(a - reference) - Math.abs(b - reference));
-  return candidates.length ? isoDate(candidates[0]) : '';
-}
 function normalizeTask(row) {
   const originalLocalFile = row.attachPath && /^(?:[a-z]:[\\/]|[\\/])/i.test(row.attachPath);
-  const startTime = formatPlanningTime(row.started_at) || sharedDate(row.start_time, row.start, row.created_at);
-  const dueTime = formatPlanningTime(row.planned_due_at) || dateValue(row.due, row.created_at);
-  const endTime = /^\d{4}-\d{2}-\d{2}$/.test(row.completed_at) ? row.completed_at
-    : formatPlanningTime(row.completed_at) || sharedDate(row.end_time, row.end, row.created_at);
   const attachments = row.attachments ?? [];
   const files = originalLocalFile && row.attach && !attachments.some(file => file.kind === 'legacy')
     ? [...attachments, { id: null, kind: 'legacy', name: row.attach }]
     : attachments;
-  return {
-    ...row,
-    startTime, dueTime, endTime,
-    startDate: startTime.slice(0, 10),
-    endDate: endTime.slice(0, 10),
-    dueDate: dueTime.slice(0, 10),
-    attachments: files
-  };
+  return { ...row, ...taskDateFields(row), attachments: files };
 }
-function sharedDate(iso, legacy, createdAt) {
-  if (legacy !== undefined && legacy !== iso?.slice(5)) return dateValue(legacy, iso || createdAt);
-  return dateValue(iso || legacy, createdAt);
-}
-function weekRange() {
-  const from = new Date();
-  from.setDate(from.getDate() - (from.getDay() + 6) % 7);
-  const to = new Date(from);
-  to.setDate(to.getDate() + 6);
-  return [isoDate(from), isoDate(to)];
-}
-function inWeek(value, [from, to]) { return value >= from && value <= to; }
 function taskDueText(task, at = Date.now()) {
   return formatPlanningTime(effectiveTaskDeadline(task, at), at) || task.dueTime;
-}
-function taskDeadlineMs(task, at = Date.now()) {
-  const deadline = Date.parse(effectiveTaskDeadline(task, at));
-  if (Number.isFinite(deadline)) return deadline;
-  if (task.dueDate) {
-    const fallback = Date.parse(task.dueDate + 'T23:59:59+08:00');
-    if (Number.isFinite(fallback)) return fallback;
-  }
-  return null;
 }
 function taskOverdueState(task, at) {
   return task.status === '已完成' ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms } : calculateTaskOverdue(task, at);
@@ -213,10 +172,8 @@ function canEditProfile(person) {
   return same(person.owner_id, state.user.id) ||
     (admin() && !state.accounts.some(account => account.is_primary_admin && same(account.id, person.owner_id)));
 }
-function canManageDemand() { return admin(); }
 function canEditTaskClassification(task) {
-  const source = task.demand_id == null ? null : state.demands.find(demand => same(demand.id, task.demand_id));
-  return source ? canManageDemand(source) : canEditTask(task);
+  return task.demand_id != null ? admin() : canEditTask(task);
 }
 
 function loadCatalog() {
@@ -255,7 +212,7 @@ function showAuth(error = '') {
   state.guidelinesPending = false;
   guidelinesLoad = undefined;
   state.loadWarnings = [];
-  state.workDataLoaded = false;
+  resetPageData();
   state.page = 'home';
   state.filters = { ...defaultFilters };
   state.listPages = { ...firstListPages };
@@ -325,10 +282,7 @@ function updateSidebarBadges() {
   }
   const appBadge = $('#nav-approvals-badge');
   if (appBadge) {
-    const pendingDemands = state.demands.filter(row => row.approval_status === 'pending').length;
-    const pendingProjects = state.projectApplications.filter(row => row.status === 'pending').length;
-    const pendingExtensions = state.taskExtensions.filter(row => row.status === 'pending').length;
-    const total = demandApprover() ? pendingDemands + pendingProjects + pendingExtensions : 0;
+    const total = demandApprover() ? Object.values(state.approvals ?? {}).reduce((sum, count) => sum + count, 0) : 0;
     appBadge.hidden = total <= 0;
     appBadge.textContent = total > 99 ? '99+' : String(total);
   }
@@ -500,75 +454,225 @@ async function enterWorkspace() {
   showWorkspace();
   content.innerHTML = '<p class="empty">正在读取工作数据…</p>';
   if (state.guidelinesPending) openGuidelinesNotice();
-  if (state.page === 'projectDetail') await loadProjectDetail();
-  else if (state.page === 'projectConfig') await loadProjectTemplate();
-  else if (state.page === 'projects') await loadProjects();
-  else if (state.page === 'demandCatalog') await loadDemandCatalog();
-  else {
-    await refresh();
-    if (state.page === 'guidelines') void loadGuidelines();
-    if (!guidelinesDialog.open && (deepLink.projectApp || deepLink.extensionApp || deepLink.demand)) {
-      clearDeepLinkParams();
-      if (deepLink.projectApp && demandApprover()) projectApplicationDetail(deepLink.projectApp);
-      else if (deepLink.extensionApp && demandApprover()) taskExtensionDetail(deepLink.extensionApp);
-      else if (deepLink.demand) await openLinkedDemand(deepLink.demand);
+  await openPage();
+  if (!state.user || guidelinesDialog.open || (!deepLink.projectApp && !deepLink.extensionApp && !deepLink.demand)) return;
+  clearDeepLinkParams();
+  if (deepLink.projectApp && demandApprover()) await openLinkedApproval('projectApplications', deepLink.projectApp);
+  else if (deepLink.extensionApp && demandApprover()) await openLinkedApproval('taskExtensions', deepLink.extensionApp);
+  else if (deepLink.demand) await openLinkedDemand(deepLink.demand);
+}
+
+function readResource(key, load, force = false) {
+  const current = resourceCache.get(key);
+  if (current?.pending) return current.pending;
+  if (!force && current && current.expires > Date.now()) return Promise.resolve(current.value);
+  const entry = { value: current?.value, expires: 0 };
+  entry.pending = load().then(value => {
+    if (resourceCache.get(key) === entry) {
+      entry.value = value;
+      entry.expires = Date.now() + pageCacheMs;
     }
+    return value;
+  }).finally(() => { entry.pending = null; });
+  resourceCache.delete(key);
+  resourceCache.set(key, entry);
+  if (resourceCache.size > 150) {
+    const oldest = [...resourceCache].find(([candidate, cached]) => candidate !== key && !cached.pending)?.[0];
+    if (oldest) resourceCache.delete(oldest);
+  }
+  return entry.pending;
+}
+
+function invalidateResources(...groups) {
+  const active = state.page === 'home' ? ['workspace']
+    : state.page === 'taskLink' ? ['taskDetail']
+    : state.page === 'people' ? ['profiles', 'accounts', 'workload']
+    : state.page === 'demandApprovals' ? [state.approvalTab === 'projects' ? 'projectApplications'
+      : state.approvalTab === 'extensions' ? 'taskExtensions' : 'demands'] : [state.page];
+  const refreshPage = active.some(key => groups.includes(key));
+  if (refreshPage) refreshVersion++;
+  for (const key of resourceCache.keys()) {
+    if (groups.includes(key.split(':', 1)[0])) resourceCache.delete(key);
+  }
+  if (refreshPage || groups.includes('badges')) {
+    const session = state.user;
+    const page = state.page;
+    clearTimeout(pageRefreshTimer);
+    pageRefreshTimer = setTimeout(() => {
+      if (state.user !== session) return;
+      if (refreshPage && page === state.page) void openPage();
+      else if (groups.includes('badges')) void loadBadges();
+    }, 30);
   }
 }
-async function refresh() {
-  const session = state.user;
-  const version = ++refreshVersion;
-  const previous = { tasks: state.tasks, demands: state.demands };
-  const requests = [
-    ['tasks', '任务', db('tasks', 'select')],
-    ['demands', '需求', db('demands', 'select')],
-    ['profiles', '人员档案', db('profiles', 'select')],
-    ['messages', '消息', request('/api/messages')]
-  ];
-  if (admin()) requests.push(['accounts', '账号', request('/api/admin/accounts')]);
-  if (demandApprover()) {
-    requests.push(['projectApplications', '项目审批', request('/api/admin/project-applications')]);
-    requests.push(['taskExtensions', '延期审批', request('/api/admin/task-extensions')]);
+
+function invalidateWrite(url, body) {
+  if (url === '/api/db' && body?.op === 'select') return;
+  if (url === '/api/db' && body?.op === 'delete') {
+    if (body.table === 'tasks') taskDetailsCache.delete(String(body.eq?.[1]));
+    if (body.table === 'demands') demandDetailsCache.delete(String(body.eq?.[1]));
   }
+  if ((url === '/api/db' && body?.table === 'profiles') ||
+      (url.startsWith('/api/admin/') && /(?:account|member)/.test(url))) {
+    invalidateResources('profiles', 'accounts', 'tasks', 'workspace', 'workload', 'projects', 'projectDetail', 'board');
+    return;
+  }
+  if (url === '/api/messages/read') {
+    if (state.page === 'messages') refreshVersion++;
+    resourceCache.delete('messages');
+    resourceCache.delete('badges');
+    return;
+  }
+  if (['/api/tasks/history', '/api/tasks/exceptions', '/api/tasks/comments', '/api/tasks/plan-preview'].includes(url)) return;
+  if (url.startsWith('/api/tasks/') || url.startsWith('/api/demands/') || url.startsWith('/api/admin/') || url === '/api/db') {
+    invalidateResources('tasks', 'workspace', 'board', 'workload', 'badges', 'messages', 'demands',
+      'projectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
+    if (url.includes('requirement-template')) invalidateResources('projectTemplate');
+    if (url.includes('demand-options')) invalidateResources('demandCatalog');
+  }
+}
+
+function resetPageData() {
+  clearTimeout(taskSearchTimer);
+  clearTimeout(pageRefreshTimer);
+  refreshVersion++;
+  resourceCache.clear();
+  taskDetailsCache.clear();
+  demandDetailsCache.clear();
+  Object.assign(state, { workspace: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [] });
+}
+
+function taskQueryParams(scope = state.filters.taskScope) {
+  const { taskQuery, taskStatus, taskPriority, taskStage, taskTeam, taskQuick } = state.filters;
+  return {
+    q: taskQuery.trim().slice(0, 200), status: taskStatus, priority: taskPriority, stage: taskStage, team: taskTeam,
+    scope, quick: taskQuick, sort: state.taskSort?.key ?? '', direction: state.taskSort?.direction ?? ''
+  };
+}
+
+function workRequest(key, url, force) {
+  return readResource(key, () => request(url, { signal: AbortSignal.timeout(15000) }), force);
+}
+
+function approvalSource(field) {
+  return field === 'projectApplications' ? '/api/admin/project-applications' : '/api/admin/task-extensions';
+}
+
+function currentPageRequests(force) {
+  const read = (key, url) => workRequest(key, url, force);
+  const records = table => readResource(table, () => db(table, 'select'), force);
+  switch (state.page) {
+    case 'home': {
+      const page = state.listPages.home;
+      return [['workspace', '工作台', read('workspace:' + page, '/api/workspace?handledPage=' + page)]];
+    }
+    case 'tasks': {
+      const params = new URLSearchParams({ ...taskQueryParams(), page: state.listPages.tasks });
+      return [['taskList', '任务', read('tasks:' + params, '/api/tasks/list?' + params)]];
+    }
+    case 'taskLink': return [['taskLink', '任务', fetchTaskDetails(linkedTaskId(), force)]];
+    case 'demands': return [['demands', '需求', records('demands')]];
+    case 'demandApprovals': {
+      if (state.approvalTab === 'demands') return [['demands', '需求审批', records('demands')]];
+      const field = state.approvalTab === 'projects' ? 'projectApplications' : 'taskExtensions';
+      return [[field, '审批', read(field, approvalSource(field))]];
+    }
+    case 'messages': return [['messages', '消息', read('messages', '/api/messages')]];
+    case 'people': return [
+      ['profiles', '人员档案', records('profiles')],
+      ['workload', '人员工作量', read('workload', '/api/people/workload')],
+      ...(admin() ? [['accounts', '账号', read('accounts', '/api/admin/accounts')]] : [])
+    ];
+    case 'board': return [['board', '看板', read('board', '/api/tasks/board')]];
+    default: return [];
+  }
+}
+
+async function loadBadges(force = false) {
+  const session = state.user;
+  const pending = workRequest('badges', '/api/workspace/badges', force);
+  try {
+    const value = await pending;
+    if (state.user !== session || resourceCache.get('badges')?.value !== value) return;
+    const { unreadCount, approvals } = value;
+    state.unreadMessages = unreadCount;
+    state.approvals = approvals;
+    updateSidebarBadges();
+    for (const key of ['demands', 'projects', 'extensions']) {
+      const tab = content.querySelector('[data-action=approval-tab][data-id=' + key + ']');
+      if (tab) {
+        tab.querySelector('.tab-badge')?.remove();
+        if (approvals?.[key]) tab.insertAdjacentHTML('beforeend', approvalTabBadge(approvals[key]));
+      }
+    }
+  } catch { /* Keep the most recent successful counts. */ }
+}
+
+async function loadPageData({ force = false, partial = false } = {}) {
+  const session = state.user;
+  const page = state.page;
+  const version = ++refreshVersion;
+  const requests = currentPageRequests(force);
+  if (!requests.length) return;
   const results = await Promise.allSettled(requests.map(row => row[2]));
-  if (session !== state.user || version !== refreshVersion) return;
-  state.workDataLoaded = true;
+  if (!session || session !== state.user || page !== state.page || version !== refreshVersion) return;
   state.loadWarnings = [];
   results.forEach((result, index) => {
     const [field, label] = requests[index];
-    if (Object.hasOwn(previous, field) && state[field] !== previous[field]) return;
-    if (field === 'messages') {
-      if (result.status === 'fulfilled' && Array.isArray(result.value?.messages)) {
-        state.messages = result.value.messages;
-        state.unreadMessages = Number(result.value.unreadCount) || 0;
-      }
-      return;
-    }
-    if (field === 'projectApplications') {
-      if (result.status === 'fulfilled' && Array.isArray(result.value?.applications)) {
-        state.projectApplications = result.value.applications;
-      }
-      return;
-    }
-    if (field === 'taskExtensions') {
-      if (result.status === 'fulfilled' && Array.isArray(result.value?.applications)) {
-        state.taskExtensions = result.value.applications;
-      }
-      return;
-    }
-    const rows = result.value?.[field === 'accounts' ? 'accounts' : 'data'];
-    if (result.status === 'fulfilled' && Array.isArray(rows)) {
-      if (field === 'tasks') {
-        state.tasks = rows.map(normalizeTask);
-      } else {
-        state[field] = rows;
-      }
-    } else {
+    if (result.status !== 'fulfilled') {
       state.loadWarnings.push(label);
+      return;
+    }
+    const value = result.value;
+    switch (field) {
+      case 'taskList':
+        state.taskList = value;
+        state.listPages.tasks = value.page;
+        state.tasks = value.items.map(normalizeTask);
+        break;
+      case 'workspace':
+        state.workspace = value;
+        state.listPages.home = value.handled.page;
+        break;
+      case 'taskLink': break;
+      case 'profiles':
+      case 'demands': state[field] = [...value.data]; break;
+      case 'projectApplications':
+      case 'taskExtensions': state[field] = [...value.applications]; break;
+      case 'accounts': state.accounts = [...value.accounts]; break;
+      case 'messages':
+        state.messages = value.messages.map(item => ({ ...item }));
+        state.unreadMessages = value.unreadCount;
+        break;
+      case 'workload': state.workload = value.workload; break;
+      default: state[field] = value;
     }
   });
   showWorkspace();
-  if (!projectPages.includes(state.page)) render();
+  if (partial && !state.loadWarnings.length && page === 'tasks' && $('#task-rows')) {
+    syncTaskFilters();
+    refreshTaskQuickFilterBar();
+    updatePagedList('tasks');
+  } else render();
+}
+
+async function openPage(force = false) {
+  if (!state.user) return;
+  void loadBadges(force);
+  if (state.page === 'demandCatalog') return loadDemandCatalog(force);
+  if (state.page === 'projects') return loadProjects(force);
+  if (state.page === 'projectDetail') return loadProjectDetail(force);
+  if (state.page === 'projectConfig') return loadProjectTemplate(force);
+  if (state.page === 'guidelines') {
+    render();
+    return loadGuidelines();
+  }
+  return loadPageData({ force });
+}
+
+function refresh() {
+  clearTimeout(taskSearchTimer);
+  return openPage(true);
 }
 
 function action(label, name, id = '', className = 'button') {
@@ -664,30 +768,15 @@ function chart(rows, empty, unit = '') {
   const max = Math.max(1, ...rows.map(([, value]) => value));
   return `<div class="chart-list">${rows.map(([name, value, color, pretty]) => `<div class="chart-row"><span>${text(name)}</span><div class="bar" aria-hidden="true"><i style="width:${Math.max(0, Number(value) / max * 100)}%;${color ? 'background:' + color : ''}"></i></div><span class="chart-value">${text(pretty ?? value + unit)}</span></div>`).join('')}</div>`;
 }
-function grouped(rows, label, value) {
-  const map = new Map();
-  for (const row of rows) {
-    const key = label(row);
-    map.set(key, (map.get(key) || 0) + value(row));
-  }
-  return [...map].map(([key, total]) => [key, Math.round(total * 100) / 100]).sort((a, b) => b[1] - a[1]);
-}
-function distribution(rows) {
-  return chart(STATUS.map((status, index) => [status, rows.filter(task => task.status === status).length, colors[index]]), '', ' 项');
-}
-
 function workspacePage() {
-  const tasks = state.tasks.filter(assignedToMe);
-  const active = tasks.filter(task => task.status !== '已完成');
-  const week = weekRange();
-  const weeklyCompleted = tasks.filter(task => task.status === '已完成' && inWeek(task.endDate, week));
-  const weeklyTotal = weeklyCompleted.length + active.length;
-  const weeklyRate = weeklyTotal ? Math.round(weeklyCompleted.length / weeklyTotal * 100) + '%' : '—';
-  const weeklyRateDetail = weeklyTotal ? `完成 ${weeklyCompleted.length} / 共 ${weeklyTotal} 项` : '本周暂无任务';
-  const weeklyHoursDetail = weeklyCompleted.length ? `已完成 ${weeklyCompleted.length} 项 · 按规划工时` : '本周暂无已完成任务';
+  const { stats: metrics, todo } = state.workspace ?? { stats: {}, todo: [] };
+  const { active = 0, overdue: late = 0, weeklyCompleted = 0, weeklyHours = 0 } = metrics;
+  const weeklyTotal = weeklyCompleted + active;
+  const weeklyRate = weeklyTotal ? Math.round(weeklyCompleted / weeklyTotal * 100) + '%' : '—';
+  const weeklyRateDetail = weeklyTotal ? `完成 ${weeklyCompleted} / 共 ${weeklyTotal} 项` : '本周暂无任务';
+  const weeklyHoursDetail = weeklyCompleted ? `已完成 ${weeklyCompleted} 项 · 按规划工时` : '本周暂无已完成任务';
+  const queue = todo.map(normalizeTask);
   const at = Date.now();
-  const deadlines = new Map(active.map(task => [task.id, taskDeadlineMs(task, at) ?? Infinity]));
-  const queue = [...active].sort((a, b) => deadlines.get(a.id) - deadlines.get(b.id)).slice(0, 8);
   const headers = ['任务编号', '项目', '项目阶段', '状态', '优先级', '剩余时间（规划/完成）', '任务描述'];
   const rows = queue.map(task => `<tr>
       <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td><td>${shown(task.proj)}</td>
@@ -695,12 +784,12 @@ function workspacePage() {
       ${taskRemainingCell(task, at)}
       ${descCell(task.desc)}
     </tr>`).join('');
-  const todoCount = `<span class="muted text-small">${active.length > queue.length ? `前 ${queue.length} / 共 ${active.length} 项` : `${active.length} 项`}</span>`;
+  const todoCount = `<span class="muted text-small">${active > queue.length ? `前 ${queue.length} / 共 ${active} 项` : `${active} 项`}</span>`;
   return heading('工作台', myName() ? '你好，' + myName() : '', action('数据看板', 'go', 'board')) +
     stats([
-      ['我的待办', active.length],
-      ['我的逾期任务', active.filter(task => overdue(task, at)).length],
-      ['本周完成工时', sumPlannedHours(weeklyCompleted) + 'h', weeklyHoursDetail],
+      ['我的待办', active],
+      ['我的逾期任务', late],
+      ['本周完成工时', weeklyHours + 'h', weeklyHoursDetail],
       ['本周工作完成率', weeklyRate, weeklyRateDetail]
     ]) +
     panel('我的待办', table(headers, rows, '暂无待办任务', 'todo-rows'), todoCount) +
@@ -739,8 +828,8 @@ const taskColumns = [
   { key: 'demand_proposer', label: '需求来源', cell: task => `<td>${shown(task.demand_proposer)}</td>` },
   { key: 'demand_creator_name', label: '需求创建人', cell: task => `<td>${shown(task.demand_creator_name)}</td>` },
   { key: 'dispatched_by_name', label: '需求派发人', cell: task => `<td>${shown(task.dispatched_by_name)}</td>` },
-  { key: 'requirement_files', label: '需求文件', cell: task => `<td>${task.attachments.some(file => file.kind === 'requirement') ? action('点击查看', 'task-req-files', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
-  { key: 'delivery_files', label: '交付文件', cell: task => `<td>${task.attachments.some(file => file.kind === 'delivery') ? action('点击查看', 'task-upload-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
+  { key: 'requirement_files', label: '需求文件', cell: task => `<td>${task.has_requirement_files ? action('点击查看', 'task-req-files', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
+  { key: 'delivery_files', label: '交付文件', cell: task => `<td>${task.has_delivery_files ? action('点击查看', 'task-upload-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
   { key: 'result', label: '完成结果', cell: task => descCell(task.result) },
   { key: 'history', label: '修改记录', cell: task => `<td>${(task.history_count ?? 0) > 0 ? action('点击查看', 'task-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` },
   { key: 'exceptions', label: '异常记录', cell: task => `<td>${task.exception_count > 0 ? action('点击查看', 'task-exception-history', task.id, 'link') : '<span class="muted">无</span>'}</td>` }
@@ -799,90 +888,6 @@ function taskDisplayOptions() {
   }, { submit: '应用' });
 }
 
-function matchesTaskScope(task, scope) {
-  return (scope === 'all' && admin()) || assignedToMe(task);
-}
-
-function taskOwnerProfile(task) {
-  return task.assignee_id == null ? null : state.profiles.find(person => same(person.owner_id, task.assignee_id));
-}
-
-const HIGH_PRIORITIES = new Set(['高', '很高', '立即']);
-function matchesTaskQuick(task, quick, at = Date.now()) {
-  if (quick === 'planning') return task.status === '待规划';
-  if (quick === 'overdue') return overdue(task, at);
-  if (quick === 'exception') return Boolean(task.exception_active);
-  if (quick === 'high_priority') return task.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(task.pri));
-  if (quick === 'dispatched') return task.status !== '已完成' && same(task.creator_id ?? task.owner_id, state.user.id);
-  return true;
-}
-function filteredTasks() {
-  const { taskQuery, taskStatus, taskPriority: priority, taskStage, taskTeam, taskScope, taskQuick } = state.filters;
-  const isAdmin = admin();
-  const at = Date.now();
-  return state.tasks.filter(task => {
-    const ownerProfile = isAdmin ? taskOwnerProfile(task) : null;
-    const matchesQuery = !taskQuery.trim() || (isAdmin
-      ? hasText(taskQuery, task.code, task.desc, task.proj, task.device_type, task.owner_name, ownerProfile?.emp_no)
-      : hasText(taskQuery, task.code, task.desc, task.proj, task.device_type));
-    if (taskQuick) {
-      if (taskQuick !== 'dispatched' && !matchesTaskScope(task, taskScope)) return false;
-      return matchesTaskQuick(task, taskQuick, at) && matchesQuery;
-    }
-    if (!matchesTaskScope(task, taskScope)) return false;
-    if (taskStatus === '未完成' ? task.status === '已完成' : taskStatus && task.status !== taskStatus) return false;
-    if (priority && taskPriority(task.pri) !== priority) return false;
-    if (taskStage && task.project_stage !== taskStage) return false;
-    if (isAdmin && taskTeam && ownerProfile?.team !== taskTeam) return false;
-    return matchesQuery;
-  });
-}
-function taskSortValue(task, key, at) {
-  if (key === 'pri') return PRIORITY.indexOf(taskPriority(task.pri));
-  if (key === 'dueTime') return taskDeadlineMs(task, at);
-  if (key === 'overdue_ms' || key === 'is_overdue') {
-    const value = taskOverdueState(task, at)[key];
-    return value == null ? null : Number(value);
-  }
-  if (taskTimingFields.some(([field]) => field === key)) return taskTimings(task, at)[key];
-  return task[key] || null;
-}
-function defaultTaskSort(tasks) {
-  const at = Date.now();
-  const deadlines = new Map(tasks.map(task => [task.id, taskDeadlineMs(task, at)]));
-  const rank = task => {
-    if (task.status === '已完成') return 3;
-    if (overdue(task, at)) return 0;
-    if (deadlines.get(task.id) !== null) return 1;
-    return 2;
-  };
-  const createdMs = task => Date.parse(task.created_at) || 0;
-  return [...tasks].sort((a, b) => {
-    const ra = rank(a);
-    const rb = rank(b);
-    if (ra !== rb) return ra - rb;
-    if (ra === 0 || ra === 1) {
-      const da = deadlines.get(a.id) ?? Infinity;
-      const db = deadlines.get(b.id) ?? Infinity;
-      if (da !== db) return da - db;
-    }
-    return (createdMs(b) - createdMs(a)) || (b.id - a.id);
-  });
-}
-function sortedTaskList() {
-  const tasks = filteredTasks();
-  if (!state.taskSort) return defaultTaskSort(tasks);
-  const { key, direction } = state.taskSort;
-  const multiplier = direction === 'ascending' ? 1 : -1;
-  const at = Date.now();
-  const values = new Map(tasks.map(task => [task.id, taskSortValue(task, key, at)]));
-  return tasks.sort((a, b) => {
-    const left = values.get(a.id);
-    const right = values.get(b.id);
-    if (left === null || right === null) return Number(left === null) - Number(right === null);
-    return multiplier * (typeof left === 'number' ? left - right : sortZh(left, right));
-  });
-}
 function attachmentUrl(taskId, fileId) {
   return '/api/attachments/' + encodeURIComponent(taskId) + '/' + encodeURIComponent(fileId);
 }
@@ -949,24 +954,25 @@ function taskRows(tasks) {
     return `<tr>${columns.map(column => column.cell(task, isOverdue, at, timings)).join('')}</tr>`;
   }).join('');
 }
-function taskQuickFilterBar(at = Date.now()) {
-  const scoped = state.tasks.filter(task => matchesTaskScope(task, state.filters.taskScope));
+function taskQuickFilterBar() {
+  const counts = state.taskList?.counts ?? {};
   const items = [
-    { id: 'planning', label: '待规划', count: scoped.filter(t => t.status === '待规划').length, tone: '' },
-    { id: 'overdue', label: '已逾期', count: scoped.filter(t => overdue(t, at)).length, tone: 'is-danger' },
-    { id: 'exception', label: '异常中', count: scoped.filter(t => t.exception_active).length, tone: 'is-danger' },
-    { id: 'high_priority', label: '高优先级', count: scoped.filter(t => t.status !== '已完成' && HIGH_PRIORITIES.has(taskPriority(t.pri))).length, tone: 'is-warn' },
-    ...(admin() ? [{ id: 'dispatched', label: '我派发的', count: state.tasks.filter(t => t.status !== '已完成' && same(t.creator_id ?? t.owner_id, state.user.id)).length, tone: '' }] : [])
+    { id: 'planning', label: '待规划', tone: '' },
+    { id: 'overdue', label: '已逾期', tone: 'is-danger' },
+    { id: 'exception', label: '异常中', tone: 'is-danger' },
+    { id: 'high_priority', label: '高优先级', tone: 'is-warn' },
+    ...(admin() ? [{ id: 'dispatched', label: '我派发的', tone: 'is-warn' }] : [])
   ];
-  return `<div class="task-quick-filters" id="task-quick-filters" role="group" aria-label="快捷筛选">${items.map(({ id, label, count, tone }) => {
+  return `<div class="task-quick-filters" id="task-quick-filters" role="group" aria-label="快捷筛选">${items.map(({ id, label, tone }) => {
+    const count = counts[id] ?? 0;
     const active = state.filters.taskQuick === id;
     const countClass = count === 0 ? 'is-zero' : tone;
     return `<button type="button" class="quick-filter-btn${tone ? ' ' + tone : ''}" data-action="task-quick-filter" data-id="${id}" aria-pressed="${active}"><span>${label}</span><span class="quick-filter-count${countClass ? ' ' + countClass : ''}">${count}</span></button>`;
   }).join('')}</div>`;
 }
-function refreshTaskQuickFilterBar(at = Date.now()) {
+function refreshTaskQuickFilterBar() {
   const el = $('#task-quick-filters');
-  if (el) el.outerHTML = taskQuickFilterBar(at);
+  if (el) el.outerHTML = taskQuickFilterBar();
 }
 function taskDeadlineCountdown(due, at) {
   const remainingMs = due - at;
@@ -984,7 +990,9 @@ function updateTaskClocks() {
   const at = Date.now();
   const clocks = document.querySelectorAll('[data-task-deadline], [data-task-remaining], [data-task-freeze-start], [data-task-timing], [data-task-response-due]');
   if (clocks.length) {
-    const tasks = new Map(state.tasks.map(task => [String(task.id), task]));
+    const rows = [...state.tasks, ...(state.workspace?.todo ?? []).map(normalizeTask),
+      ...(state.workspace?.handled.items ?? []).map(normalizeTask), ...taskDetailsCache.values()];
+    const tasks = new Map(rows.map(task => [String(task.id), task]));
     const timings = new Map();
     for (const clock of clocks) {
       if (clock.dataset.taskRemaining) {
@@ -1024,17 +1032,25 @@ function updateTaskClocks() {
     }
   }
   if (taskStartDialog.open) updateStartDialogDuePreview();
-  if (state.page === 'tasks') {
-    refreshTaskQuickFilterBar(at);
-    if (state.filters.taskQuick === 'overdue' && $('#task-rows')) updatePagedList('tasks');
+}
+function syncTaskFilters() {
+  for (const [key, choices, label] of [
+    ['taskStage', state.taskList?.stages, '全部阶段'],
+    ['taskTeam', state.taskList?.teams, '全部团队']
+  ]) {
+    const select = content.querySelector('[data-filter=' + key + ']');
+    if (!select) continue;
+    const values = unique([...(choices ?? []), state.filters[key]]);
+    const options = option('', state.filters[key], label) + values.map(value => option(value, state.filters[key])).join('');
+    if (select.innerHTML !== options) select.innerHTML = options;
   }
 }
 function tasksPage() {
   const scope = admin() ? `<select aria-label="任务范围" data-filter="taskScope">${option('all', state.filters.taskScope, '所有任务')}${option('mine', state.filters.taskScope, '我负责的任务')}</select>` : '';
   const priority = filterSelect('taskPriority', '按优先级筛选', PRIORITY, '全部优先级');
-  const stage = filterSelect('taskStage', '按项目阶段筛选', unique(state.tasks.map(task => task.project_stage)), '全部阶段');
-  const team = admin() ? filterSelect('taskTeam', '按负责人团队筛选', unique(state.profiles.map(person => person.team)), '全部团队') : '';
-  const placeholder = admin() ? '搜索任务编号、描述、项目、设备类型、负责人或工号' : '搜索任务编号、描述、项目或设备类型';
+  const stage = filterSelect('taskStage', '按项目阶段筛选', unique([...(state.taskList?.stages ?? []), state.filters.taskStage]), '全部阶段');
+  const team = admin() ? filterSelect('taskTeam', '按负责人团队筛选', unique([...(state.taskList?.teams ?? []), state.filters.taskTeam]), '全部团队') : '';
+  const placeholder = admin() ? '搜索任务编号、需求编号、描述、项目、设备类型、负责人或工号' : '搜索任务编号、描述、项目或设备类型';
   const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${priority}${stage}${team}${scope}</div>`;
   return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options')
     /* + action('导出本周任务', 'export-week') + action('＋ 新建任务', 'task-new', '', 'button primary') */) +
@@ -1212,14 +1228,14 @@ function extensionApprovalRows(apps) {
   }).join('');
 }
 
+function approvalTabBadge(count) {
+  return count ? `<span class="tab-badge">${count > 99 ? '99+' : count}</span>` : '';
+}
 function demandApprovalsPage() {
-  const pendingDemands = state.demands.filter(row => row.approval_status === 'pending').length;
-  const pendingProjects = state.projectApplications.filter(row => row.status === 'pending').length;
-  const pendingExtensions = state.taskExtensions.filter(row => row.status === 'pending').length;
   const tab = state.approvalTab === 'projects' ? 'projects' : state.approvalTab === 'extensions' ? 'extensions' : 'demands';
-  const demandBadge = pendingDemands ? `<span class="tab-badge">${pendingDemands > 99 ? '99+' : pendingDemands}</span>` : '';
-  const projectBadge = pendingProjects ? `<span class="tab-badge">${pendingProjects > 99 ? '99+' : pendingProjects}</span>` : '';
-  const extensionBadge = pendingExtensions ? `<span class="tab-badge">${pendingExtensions > 99 ? '99+' : pendingExtensions}</span>` : '';
+  const demandBadge = approvalTabBadge(state.approvals?.demands);
+  const projectBadge = approvalTabBadge(state.approvals?.projects);
+  const extensionBadge = approvalTabBadge(state.approvals?.extensions);
   const tabs = `<div class="catalog-tabs" role="group" aria-label="审批类型">
     <button type="button" class="button" data-action="approval-tab" data-id="demands" aria-pressed="${tab === 'demands'}">需求审批${demandBadge}</button>
     <button type="button" class="button" data-action="approval-tab" data-id="projects" aria-pressed="${tab === 'projects'}">项目审批${projectBadge}</button>
@@ -1277,10 +1293,6 @@ function messagesPage() {
     pagedListPanel('messages', toolbar);
 }
 
-function handledTasks() {
-  return state.tasks.filter(task => task.handled_by_me)
-    .sort((a, b) => (b.handled_at || '').localeCompare(a.handled_at || '') || b.id - a.id);
-}
 function handledTaskRows(tasks) {
   const at = Date.now();
   return tasks.map(task => `<tr>
@@ -1290,8 +1302,8 @@ function handledTaskRows(tasks) {
     ${descCell(task.desc)}</tr>`).join('');
 }
 const pagedLists = {
-  home: { id: 'handled', title: '我经手的任务', headers: ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '当前负责人', '任务描述'], items: handledTasks, rows: handledTaskRows, empty: '暂无经手任务。' },
-  tasks: { id: 'task', title: '任务列表', get headers() { return visibleTaskColumns(); }, items: sortedTaskList, rows: taskRows, empty: '没有匹配的任务。' },
+  home: { id: 'handled', title: '我经手的任务', headers: ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '当前负责人', '任务描述'], rows: handledTaskRows, empty: '暂无经手任务。' },
+  tasks: { id: 'task', title: '任务列表', get headers() { return visibleTaskColumns(); }, rows: taskRows, empty: '没有匹配的任务。' },
   demands: { id: 'demand', title: '需求列表', headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
   demandApprovals: { id: 'approval', title: '需求审批列表', headers: demandApprovalHeaders, items: filteredDemandApprovals, rows: demandApprovalRows, empty: '暂无需求审批记录。' },
   projectApprovals: { id: 'project-approval', title: '项目审批列表', headers: projectApprovalHeaders, items: filteredProjectApprovals, rows: projectApprovalRows, empty: '暂无项目审批记录。' },
@@ -1306,15 +1318,19 @@ function activePagedListKey() {
 }
 function listPage(key) {
   const { items, rows } = pagedLists[key];
-  const matches = items();
-  const lastPage = Math.max(1, Math.ceil(matches.length / listPageSize));
-  const page = Math.min(Math.max(state.listPages[key], 1), lastPage);
-  state.listPages[key] = page;
+  const remote = key === 'home' ? state.workspace?.handled : key === 'tasks' ? state.taskList : null;
+  const matches = items?.() ?? [];
+  const total = items ? matches.length : remote?.total ?? 0;
+  const lastPage = Math.max(1, Math.ceil(total / listPageSize));
+  const page = items ? Math.min(Math.max(state.listPages[key], 1), lastPage) : remote?.page ?? 1;
+  if (items) state.listPages[key] = page;
   const start = (page - 1) * listPageSize;
+  const visible = items ? matches.slice(start, start + listPageSize)
+    : key === 'tasks' ? state.tasks : (remote?.items ?? []).map(normalizeTask);
   return {
-    countLabel: matches.length + ' 项', pageLabel: `第 ${page} / ${lastPage} 页`,
+    countLabel: total + ' 项', pageLabel: `第 ${page} / ${lastPage} 页`,
     previousDisabled: page === 1, nextDisabled: page === lastPage, paginationHidden: lastPage === 1,
-    rows: rows(matches.slice(start, start + listPageSize))
+    rows: rows(visible)
   };
 }
 function pagedListPanel(key, toolbar = '') {
@@ -1342,6 +1358,7 @@ function updatePagedList(key) {
 }
 
 function toggleTaskSort(button) {
+  clearTimeout(taskSearchTimer);
   const key = button.dataset.taskSort;
   const firstDirection = taskSortDefaults[key];
   const current = state.taskSort;
@@ -1354,7 +1371,7 @@ function toggleTaskSort(button) {
   state.listPages.tasks = 1;
   content.querySelector('th[aria-sort]')?.removeAttribute('aria-sort');
   if (direction) button.closest('th').setAttribute('aria-sort', direction);
-  updatePagedList('tasks');
+  void loadPageData({ partial: true });
 }
 
 function demandCatalogPage() {
@@ -1379,13 +1396,13 @@ function demandCatalogPage() {
   return header + panel(label, table([label, '操作'], rows, '暂无选项。'), action('＋ 新增' + label, 'demand-option-add', kind, 'button primary'));
 }
 
-async function loadDemandCatalog() {
+async function loadDemandCatalog(force = false) {
   if (!admin()) return;
   const session = state.user;
-  state.demandCatalog = null;
+  state.demandCatalog = resourceCache.get('demandCatalog')?.value ?? null;
   state.demandCatalogError = '';
   if (state.page === 'demandCatalog') render();
-  const pending = request('/api/demand-options');
+  const pending = workRequest('demandCatalog', '/api/demand-options', force);
   demandCatalogLoad = pending;
   try {
     const result = await pending;
@@ -1595,20 +1612,33 @@ function updateProjectRequirementTables(requirements, isTemplate) {
 }
 
 async function openLinkedDemand(id) {
-  if (state.demands.some(row => same(row.id, id))) {
-    demandDetail(id);
-    return;
-  }
   const session = state.user;
-  const result = await db('demands', 'select', undefined, id);
-  if (state.user !== session) return;
-  const row = result?.data?.find(item => same(item.id, id));
-  if (!row) {
-    toast('找不到该需求，请刷新后重试。');
-    return;
+  const page = state.page;
+  const heading = dialog.firstElementChild;
+  const key = 'demandDetail:' + id;
+  try {
+    const result = await readResource(key, () => db('demands', 'select', undefined, id));
+    if (state.user !== session || state.page !== page || dialog.firstElementChild !== heading || resourceCache.get(key)?.value !== result) return;
+    const row = result.data[0];
+    if (!row) throw new Error('找不到该需求，或你没有权限查看。');
+    demandDetailsCache.set(String(id), row);
+    demandDetail(row.id);
+  } catch (error) {
+    if (state.user === session && state.page === page) toast(error.message);
   }
-  state.demands = [row, ...state.demands.filter(item => !same(item.id, row.id))];
-  demandDetail(row.id);
+}
+
+async function openLinkedApproval(field, id) {
+  const session = state.user;
+  const page = state.page;
+  const tab = state.approvalTab;
+  const result = await request(approvalSource(field) + '?' + new URLSearchParams({ id }));
+  if (state.user !== session || state.page !== page || state.approvalTab !== tab) return;
+  const row = result.applications[0];
+  if (!row) return toast('找不到该审批记录。');
+  state[field] = [row, ...state[field].filter(item => !same(item.id, id))];
+  if (field === 'projectApplications') projectApplicationDetail(id);
+  else taskExtensionDetail(id);
 }
 
 function selectProjectStageTab(tab, focus = true) {
@@ -1627,11 +1657,11 @@ function showProjectStageTab(stage) {
   if (tab) selectProjectStageTab(tab, false);
 }
 
-async function loadProjects() {
+async function loadProjects(force = false) {
   const session = state.user;
   state.projectCatalogError = '';
   if (state.page === 'projects') render();
-  const pending = request('/api/projects', { signal: AbortSignal.timeout(10000) });
+  const pending = workRequest('projects', '/api/projects', force);
   projectCatalogLoad = pending;
   try {
     const result = await pending;
@@ -1642,14 +1672,15 @@ async function loadProjects() {
   if (projectCatalogLoad === pending && session === state.user && state.page === 'projects') render();
 }
 
-async function loadProjectDetail() {
+async function loadProjectDetail(force = false) {
   const session = state.user;
   const param = linkedProjectName();
-  state.projectDetail = null;
+  const key = 'projectDetail:' + param;
+  state.projectDetail = resourceCache.get(key)?.value ?? null;
   state.projectDetailError = '';
   render();
   const query = /^\d+$/.test(param || '') ? { id: param } : { name: param || '' };
-  const pending = request('/api/projects/detail?' + new URLSearchParams(query), { signal: AbortSignal.timeout(10000) });
+  const pending = workRequest(key, '/api/projects/detail?' + new URLSearchParams(query), force);
   projectDetailLoad = pending;
   const current = () => projectDetailLoad === pending && session === state.user && state.page === 'projectDetail' && param === linkedProjectName();
   try {
@@ -1661,13 +1692,12 @@ async function loadProjectDetail() {
   if (current()) render();
 }
 
-async function loadProjectTemplate() {
+async function loadProjectTemplate(force = false) {
   const session = state.user;
-  state.projectTemplate = null;
+  state.projectTemplate = resourceCache.get('projectTemplate')?.value ?? null;
   state.projectTemplateError = '';
-  state.projectTemplateType = '标准项目';
   render();
-  const pending = request('/api/admin/projects/requirement-template', { signal: AbortSignal.timeout(10000) });
+  const pending = workRequest('projectTemplate', '/api/admin/projects/requirement-template', force);
   projectTemplateLoad = pending;
   const current = () => projectTemplateLoad === pending && session === state.user && state.page === 'projectConfig';
   try {
@@ -2223,20 +2253,17 @@ function projectRequirementPushStage() {
 }
 
 function boardPage() {
-  const tasks = state.tasks.filter(canUpdateTaskProgress);
-  const done = tasks.filter(task => task.status === '已完成');
-  const due = done.filter(task => task.dueDate && task.endDate);
-  const onTime = due.filter(task => task.endDate <= task.dueDate);
-  const hours = grouped(tasks, task => task.proj || '未分类', task => Number(task.hours) || 0);
-  const active = tasks.filter(task => task.status !== '已完成');
-  const load = grouped(active, task => task.owner_name || '未指定', task => Number(task.hours) || 0)
+  const board = state.board ?? { total: 0, done: 0, due: 0, onTime: 0, hours: 0, withAttachments: 0, projectHours: [], workload: [], statuses: [], recent: [] };
+  const load = board.workload
     .map(([name, value]) => [name, Math.round(value / 40 * 100), value > 40 ? '#b02c42' : '#26a980', Math.round(value / 40 * 100) + '% · ' + value + 'h']);
-  const completed = done.slice(0, 12).map(task => `<div class="detail-item">${action(task.code, 'task-detail', task.id, 'link')}<span class="number">${shown(task.endDate)}</span><p class="muted text-small">${shown(task.result)}</p></div>`).join('');
+  const completed = board.recent.map(task => `<div class="detail-item">${action(task.code, 'task-detail', task.id, 'link')}<span class="number">${shown(task.endDate)}</span><p class="muted text-small">${shown(task.result)}</p></div>`).join('');
+  const distribution = STATUS.map((status, index) => [status, board.statuses[index] ?? 0, colors[index]]);
   return heading('数据看板', admin() ? '根据团队可见任务实时计算。' : '根据你可见的任务实时计算。', action('返回工作台', 'go', 'home')) +
-    stats([['任务总数', tasks.length], ['完成率', (tasks.length ? Math.round(done.length / tasks.length * 100) : 0) + '%', done.length + ' 项已完成'],
-      ['历史手填工时', sumHours(tasks) + 'h', tasks.filter(task => task.attachments.length).length + ' 项含附件'], ['按时交付率', due.length ? Math.round(onTime.length / due.length * 100) + '%' : '—', due.length ? onTime.length + ' / ' + due.length + ' 项' : '暂无可统计交付日期']]) +
-    `<div class="grid-two">${panel('项目手填工时分布', chart(hours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中手填工时 ÷ 40h</span>')}
-    ${panel('任务状态分布', distribution(tasks))}${panel('近期完成结果', completed ? '<div class="details-list">' + completed + '</div>' : '<p class="empty">暂无已完成的任务。</p>')}</div>`;
+    stats([['任务总数', board.total], ['完成率', board.total ? Math.round(board.done / board.total * 100) + '%' : '0%', board.done + ' 项已完成'],
+      ['历史手填工时', board.hours + 'h', board.withAttachments + ' 项含附件'],
+      ['按时交付率', board.due ? Math.round(board.onTime / board.due * 100) + '%' : '—', board.due ? Math.round(board.onTime) + ' / ' + board.due + ' 项' : '暂无可统计交付日期']]) +
+    `<div class="grid-two">${panel('项目手填工时分布', chart(board.projectHours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中手填工时 ÷ 40h</span>')}
+    ${panel('任务状态分布', chart(distribution, '', ' 项'))}${panel('近期完成结果', completed ? '<div class="details-list">' + completed + '</div>' : '<p class="empty">暂无已完成的任务。</p>')}</div>`;
 }
 
 function catalogOptions(kind) {
@@ -2258,8 +2285,7 @@ function peopleRows() {
     hasText(peopleQuery, person.display_name, person.emp_no, person.team, person.role, person.duty)).map(person => {
     const self = same(person.owner_id, state.user.id);
     const editable = canEditProfile(person);
-    const active = editable ? state.tasks.filter(task => task.status !== '已完成' &&
-      (task.assignee_id == null ? task.owner_name === person.display_name : same(task.assignee_id, person.owner_id))) : null;
+    const active = editable ? state.workload[person.id] : null;
     const edit = editable ? action('编辑', 'person-edit', person.id, 'link') : '';
     const management = editable && showActions && !self ? action(person.status === '已离职' ? '恢复在职' : '标记离职', 'person-status', person.id, 'link') +
       action('删档案', 'person-delete', person.id, 'link danger') : '';
@@ -2268,7 +2294,7 @@ function peopleRows() {
     return `<tr>
       <td>${action(person.display_name || '未填写姓名', 'person-detail', person.id, 'link')}<small class="muted">${shown(person.emp_no)}</small></td>
       <td>${shown(person.team)}</td><td>${shown(person.role)}</td><td>${statusBadge(person.status)}</td>
-      <td>${active ? `${active.length} 项 <small class="muted">${sumHours(active)}h</small>` : '—'}</td>
+      <td>${active ? `${active.count} 项 <small class="muted">${active.hours}h</small>` : '—'}</td>
       ${actionsCell}
     </tr>`;
   }).join('');
@@ -2425,16 +2451,10 @@ function navigate(page) {
   }
   state.projectStageTab = null;
   state.page = page;
-  if (page === 'demandCatalog') void loadDemandCatalog();
-  else if (page === 'projects') void loadProjects();
-  else if (page === 'projectDetail') void loadProjectDetail();
-  else if (page === 'projectConfig') void loadProjectTemplate();
-  else {
-    render();
-    if (page === 'guidelines') void loadGuidelines();
-    if (['home', 'tasks', 'taskLink', 'demands', 'demandApprovals', 'messages', 'people'].includes(page) ||
-        (!state.workDataLoaded && ['board', 'account'].includes(page))) void refresh();
-  }
+  clearTimeout(taskSearchTimer);
+  state.loadWarnings = [];
+  if (!projectPages.includes(page) && page !== 'demandCatalog') render();
+  void openPage();
 }
 
 function details(entries, className = 'form-grid') {
@@ -2533,13 +2553,37 @@ function confirmDeleteTask(row, onCancel) {
   }, onCancel ? { onCancel } : {});
 }
 function getRow(key, id) {
-  const row = state[key].find(record => same(record.id, id));
+  const detail = key === 'tasks' ? taskDetailsCache.get(String(id)) : key === 'demands' ? demandDetailsCache.get(String(id)) : null;
+  const row = state[key].find(record => same(record.id, id))
+    ?? (key === 'tasks' ? [...(state.workspace?.todo ?? []), ...(state.workspace?.handled.items ?? [])].find(record => same(record.id, id)) : null);
+  if (detail && (!row || key !== 'tasks' || (detail.version ?? 0) >= (row.version ?? 0))) return detail;
   if (!row) throw new Error('找不到这条记录，请刷新后重试。');
   return row;
 }
+function rememberTask(row) {
+  const key = String(row.id);
+  taskDetailsCache.delete(key);
+  taskDetailsCache.set(key, row);
+  if (taskDetailsCache.size > 80) taskDetailsCache.delete(taskDetailsCache.keys().next().value);
+}
 function updateRow(key, row) {
-  const existing = state[key].findIndex(item => same(item.id, row.id));
-  state[key] = existing === -1 ? [row, ...state[key]] : state[key].map((item, index) => index === existing ? row : item);
+  if (key === 'tasks') {
+    rememberTask(row);
+    const update = items => items.map(item => same(item.id, row.id)
+      ? { ...item, ...row,
+          has_requirement_files: row.attachments.some(file => file.kind === 'requirement'),
+          has_delivery_files: row.attachments.some(file => file.kind === 'delivery') }
+      : item);
+    state.tasks = update(state.tasks);
+    if (state.workspace) {
+      state.workspace = { ...state.workspace, todo: update(state.workspace.todo),
+        handled: { ...state.workspace.handled, items: update(state.workspace.handled.items) } };
+    }
+  } else {
+    if (key === 'demands') demandDetailsCache.set(String(row.id), row);
+    const existing = state[key].findIndex(item => same(item.id, row.id));
+    state[key] = existing === -1 ? [row, ...state[key]] : state[key].map((item, index) => index === existing ? row : item);
+  }
   updateSidebarBadges();
   render();
 }
@@ -3017,55 +3061,54 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
   hoursInput?.addEventListener('input', updatePreview);
   hoursInput?.focus();
 }
+async function fetchTaskDetails(id, force = false) {
+  const session = state.user;
+  const key = 'taskDetail:' + id;
+  const result = await readResource(key, () => db('tasks', 'select', undefined, id), force);
+  if (state.user !== session || resourceCache.get(key)?.value !== result) throw new Error('任务数据已更新，请重试。');
+  const row = result.data[0];
+  if (!row) {
+    taskDetailsCache.delete(String(id));
+    return null;
+  }
+  const task = normalizeTask(row);
+  rememberTask(task);
+  return task;
+}
+
+function taskDetailLoader(callback) {
+  return async id => {
+    const session = state.user;
+    const page = state.page;
+    const heading = dialog.firstElementChild;
+    const task = await fetchTaskDetails(id);
+    if (state.user !== session || state.page !== page || dialog.firstElementChild !== heading) return;
+    if (!task) throw new Error('找不到该任务，或你没有权限查看。');
+    return callback(task);
+  };
+}
+
 async function openLinkedTask(id) {
   const session = state.user;
   const page = state.page;
   const version = ++linkedTaskOpenVersion;
-  const findTask = () => state.tasks.find(row => same(row.id, id));
-  const cached = findTask();
-  if (cached) taskDetail(id);
-
+  modal('任务详情', '', '<p class="empty" role="status">正在加载任务…</p>', false, '', true);
   const heading = dialog.firstElementChild;
   const stillOpen = () => state.user === session && state.page === page &&
     linkedTaskOpenVersion === version && dialog.open && dialog.firstElementChild === heading;
-  const listeners = new AbortController();
-  let interacted = false;
-  if (cached) {
-    const markInteraction = () => { interacted = true; };
-    for (const event of ['pointerdown', 'keydown', 'focusin', 'input', 'change', 'click', 'drop']) {
-      dialog.addEventListener(event, markInteraction, { capture: true, signal: listeners.signal });
-    }
-  }
   try {
-    const result = await db('tasks', 'select', undefined, id);
+    const task = await fetchTaskDetails(id);
     if (!stillOpen()) return;
-    const current = findTask();
-    const row = result?.data?.find(task => same(task.id, id));
-    if (!row) {
-      if (current && current !== cached) return;
-      if (cached) {
-        state.tasks = state.tasks.filter(task => !same(task.id, id));
-        dialog.close();
-        render();
-      }
-      toast('找不到该任务，或你没有权限查看。');
-      return;
-    }
-    if (interacted) return;
-    if (current === cached) {
-      const fresh = normalizeTask(row);
-      if (cached && JSON.stringify(fresh) === JSON.stringify(cached)) return;
-      updateRow('tasks', fresh);
-    } else if (!current || cached) return;
+    if (!task) throw new Error('找不到该任务，或你没有权限查看。');
     taskDetail(id);
   } catch (error) {
-    if (stillOpen()) toast(error.message);
-  } finally {
-    listeners.abort();
+    if (!stillOpen()) return;
+    dialog.close();
+    toast(error.message);
   }
 }
 function taskLinkPage() {
-  const task = state.tasks.find(row => same(row.id, linkedTaskId()));
+  const task = taskDetailsCache.get(String(linkedTaskId()));
   const back = action('返回任务中心', 'task-list');
   if (!task) {
     const message = state.loadWarnings.includes('任务') ? '任务加载失败，请重新加载。' : '找不到该任务，或你没有权限查看。';
@@ -3290,13 +3333,12 @@ function renderTaskUploadHistory(id) {
     : '<p class="empty">暂无交付文件上传记录。</p>';
 }
 
-function openTaskUploadHistory(id) {
-  renderTaskUploadHistory(id);
+const openTaskUploadHistory = taskDetailLoader(task => {
+  renderTaskUploadHistory(task.id);
   taskUploadHistoryDialog.showModal();
-}
+});
 
-function openTaskRequirementFiles(id) {
-  const task = getRow('tasks', id);
+const openTaskRequirementFiles = taskDetailLoader(task => {
   const requirements = task.attachments
     .filter(file => file.kind === 'requirement')
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
@@ -3315,7 +3357,7 @@ function openTaskRequirementFiles(id) {
     }).join('')}</div>`
     : '<p class="empty">暂无需求文件。</p>';
   modal('需求文件', recordCodeText(task.code, '任务'), body, false, '', true);
-}
+});
 
 const uploadProgress = '<p class="muted text-small" data-upload-progress role="status" hidden></p>';
 function taskFileField(kind, required = false) {
@@ -3484,7 +3526,6 @@ function appendTaskFiles([taskId, kind]) {
 async function applySavedTask(row) {
   const saved = normalizeTask(row);
   updateRow('tasks', saved);
-  if (saved.demand_id != null) void refresh();
 }
 
 const taskStatusChanges = new Set();
@@ -4192,15 +4233,13 @@ async function openMessageTarget(id) {
     state.approvalTab = 'projects';
     navigate('demandApprovals');
     if (msg.target_id != null) {
-      if (!state.projectApplications.some(item => same(item.id, msg.target_id))) await refresh();
-      if (state.user) projectApplicationDetail(msg.target_id);
+      await openLinkedApproval('projectApplications', msg.target_id);
     }
   } else if (msg.target_type === 'task_extension' && demandApprover()) {
     state.approvalTab = 'extensions';
     navigate('demandApprovals');
     if (msg.target_id != null) {
-      if (!state.taskExtensions.some(item => same(item.id, msg.target_id))) await refresh();
-      if (state.user) taskExtensionDetail(msg.target_id);
+      await openLinkedApproval('taskExtensions', msg.target_id);
     }
   }
 }
@@ -4650,21 +4689,16 @@ function saveDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 async function exportTasks() {
-  const [from, to] = weekRange();
-  const at = Date.now();
-  const selected = (state.page === 'tasks' ? filteredTasks() : state.tasks.filter(assignedToMe)).map(task => {
-    const dueTime = taskDueText(task, at);
-    return { ...task, dueTime, dueDate: dueTime.slice(0, 10) };
-  });
   const teamScope = state.page === 'tasks' && admin() && state.filters.taskScope === 'all';
-  let rows = selected.filter(task => inWeek(task.startDate, [from, to]) || inWeek(task.endDate, [from, to]));
-  if (!rows.length) rows = selected.filter(task => inWeek(task.dueDate, [from, to]) || ACTIVE_TASK_STATUSES.includes(task.status));
-  if (!rows.length) throw new Error('本周没有可导出的任务。');
-  const demandCodes = new Map(state.demands.map(row => [row.id, row.code]));
+  const params = new URLSearchParams(state.page === 'tasks' ? taskQueryParams() : { scope: 'mine' });
+  const { from, to, items } = await request('/api/tasks/export?' + params);
+  if (!items.length) throw new Error('本周没有可导出的任务。');
+  const rows = items.map(normalizeTask);
   const exportRows = rows.map(task => ({
     ...task,
+    dueTime: taskDueText(task),
     pri: taskPriority(task.pri),
-    sourceDemandCode: demandCodes.get(task.demand_id),
+    sourceDemandCode: task.demand_code,
     dispatchTime: taskDispatchTime(task)
   }));
   toast('正在整理 ' + rows.length + ' 项任务和附件…');
@@ -4710,7 +4744,7 @@ const actions = {
     section.scrollIntoView({ block: 'start' });
   },
   logout: async () => { await post('/api/logout'); showAuth(); },
-  'task-new': () => taskForm(), 'task-detail': taskDetail, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
+  'task-new': () => taskForm(), 'task-detail': openLinkedTask, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
   'task-exception-history': openTaskExceptionHistory,
   'task-display-options': taskDisplayOptions,
   'task-status-toggle': toggleTaskStatus,
@@ -4725,16 +4759,19 @@ const actions = {
       state.filters.taskTeam = '';
       if (next === 'dispatched' && admin()) state.filters.taskScope = 'all';
     }
+    clearTimeout(taskSearchTimer);
     state.listPages.tasks = 1;
     render();
+    return loadPageData({ partial: true });
   },
-  'task-transfer': id => taskTransferForm(id),
+  'task-transfer': taskDetailLoader(task => taskTransferForm(task.id)),
   'demand-new': () => demandForm(), 'demand-detail': demandDetail,
   'demand-approve': id => approveDemand(id),
   'demand-reject': id => rejectDemand(id),
   'approval-tab': tab => {
     state.approvalTab = tab === 'projects' ? 'projects' : tab === 'extensions' ? 'extensions' : 'demands';
     render();
+    void openPage();
   },
   'project-app-detail': id => projectApplicationDetail(id),
   'project-app-approve': id => approveProjectApplication(id),
@@ -4839,7 +4876,7 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.projectDetailError = '';
   state.projectTemplate = null;
   state.projectTemplateError = '';
-  state.workDataLoaded = false;
+  resetPageData();
   state.filters = { ...defaultFilters, taskScope: admin() ? 'all' : 'mine' };
   state.listPages = { ...firstListPages };
   state.catalog = loadCatalog();
@@ -4849,17 +4886,10 @@ async function applyUserSessionSwitch(result, targetUserId) {
       (state.page === 'demandApprovals' && !demandApprover())) {
     state.page = 'home';
   }
-  if (dialog.open) dialog.close();
+  for (const openDialog of document.querySelectorAll('dialog[open]')) openDialog.close();
   showWorkspace();
   content.innerHTML = '<p class="empty">正在切换工作视角…</p>';
-  if (state.page === 'projects') await loadProjects();
-  else if (state.page === 'projectDetail') await loadProjectDetail();
-  else if (state.page === 'projectConfig') await loadProjectTemplate();
-  else if (state.page === 'demandCatalog') await loadDemandCatalog();
-  else {
-    await refresh();
-    if (state.page === 'guidelines') void loadGuidelines();
-  }
+  await openPage();
   toast(targetUserId == null
     ? '已切回超级管理员账号。'
     : `已切换为「${state.user.name || state.user.account}」视角（对方无感知）。`);
@@ -4944,8 +4974,20 @@ document.addEventListener('click', async event => {
   if (button.dataset.listStep && state.user && activeKey) {
     const hadFocus = document.activeElement === button;
     state.listPages[activeKey] += Number(button.dataset.listStep);
-    const pager = updatePagedList(activeKey);
-    if (hadFocus && button.disabled) pager.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    if (activeKey === 'tasks' || activeKey === 'home') {
+      clearTimeout(taskSearchTimer);
+      button.disabled = true;
+      await loadPageData({ partial: activeKey === 'tasks' });
+      button.disabled = false;
+      if (hadFocus && activePagedListKey() === activeKey) {
+        const pager = $('#' + pagedLists[activeKey].id + '-pagination');
+        (pager?.querySelector('[data-list-step="' + button.dataset.listStep + '"]:not(:disabled)')
+          ?? pager?.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+      }
+    } else {
+      const pager = updatePagedList(activeKey);
+      if (hadFocus && button.disabled) pager.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    }
     return;
   }
   const handle = button.hasAttribute('data-copy-code') ? () => copyRecordCode(button) : actions[button.dataset.action];
@@ -4969,13 +5011,26 @@ function updateFilter(event) {
   const activeKey = activePagedListKey();
   if (activeKey) {
     state.listPages[activeKey] = 1;
-    updatePagedList(activeKey);
+    if (activeKey === 'tasks') {
+      clearTimeout(taskSearchTimer);
+      refreshVersion++;
+      if (key === 'taskQuery') taskSearchTimer = setTimeout(() => void loadPageData({ partial: true }), 250);
+      else void loadPageData({ partial: true });
+    } else updatePagedList(activeKey);
   } else {
     $('#people-rows').innerHTML = peopleRows() || emptyRow(visiblePeopleHeaders().length, '没有匹配的人员档案。');
   }
 }
 content.addEventListener('input', event => {
-  if (!event.target.matches('select')) updateFilter(event);
+  if (!event.isComposing && !event.target.matches('select')) updateFilter(event);
+});
+content.addEventListener('compositionend', event => {
+  if (event.target.matches('[data-filter=taskQuery]')) updateFilter(event);
+});
+content.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-filter=taskQuery]')) return;
+  clearTimeout(taskSearchTimer);
+  void loadPageData({ partial: true });
 });
 content.addEventListener('click', event => {
   const tab = event.target.closest('[data-project-stage-tab]');
@@ -5057,7 +5112,12 @@ content.addEventListener('submit', async event => {
   catch (error) { formError(errorMessage, error.message); }
   finally { submit.disabled = false; }
 });
-setInterval(updateTaskClocks, 60_000);
+setInterval(() => {
+  updateTaskClocks();
+  if (!state.user || document.hidden) return;
+  void loadBadges();
+  if (state.page === 'tasks' || state.page === 'home') void loadPageData({ partial: state.page === 'tasks' });
+}, 60_000);
 document.addEventListener('visibilitychange', updateTaskClocks);
 for (const eventName of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'input', 'change']) {
   window.addEventListener(eventName, () => { lastActivityAt = Date.now(); }, { passive: true, capture: true });
