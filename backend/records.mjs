@@ -1340,6 +1340,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       throw new RequestError(409, '这条需求已经派发。');
     }
     const { template, nodes } = cleanWorkflowDispatch(db, input);
+    // Device type follows the requirement's project, the same way the single-task form does.
+    const project = resolveProjectForRecord(db, source.project_id ?? source.source_project_id, source.proj);
+    const deviceType = project?.device_type ?? source.device_type ?? null;
     const order = workflowOrder(template.nodes);
     if (order.length !== template.nodes.length) throw new RequestError(409, '这个标准工作流的结构无效，请让管理员检查。');
     const baseCode = nextWorkflowCode(db);
@@ -1356,7 +1359,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         device_type: source.device_type ?? null,
         pri: node.pri,
         desc: `${node.title}\n\n${node.desc}`,
-        estimated_hours: node.estimated_hours
+        estimated_hours: node.estimated_hours,
+        device_type: deviceType
       }));
       const row = insertRecord(db, user, 'tasks', patch, recordTaskChange, {
         code: baseCode + workflowLetters[index],

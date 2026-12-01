@@ -169,6 +169,7 @@ function overdue(task, at = Date.now()) {
 function assignedToMe(task) { return same(task.assignee_id, state.user.id); }
 function canEditTask(task) { return admin() || same(task.creator_id ?? task.owner_id, state.user.id); }
 function canUpdateTaskProgress(task) { return canEditTask(task) || assignedToMe(task); }
+function blocked(task) { return task?.status === '等待前置'; }
 function canTransferTask(task) { return task.status !== '已完成' && admin(); }
 function canEditProfile(person) {
   return same(person.owner_id, state.user.id) ||
@@ -3050,7 +3051,7 @@ function taskDetail(id) {
   }
   const isAssignee = assignedToMe(task);
   const canEditDetails = canEditTask(task);
-  const canEditEstimate = isPlanning && task.canEditEstimatedHours;
+  const canEditEstimate = (isPlanning || blocked(task)) && task.canEditEstimatedHours;
   const canEditProject = canEditDetails && task.demand_id == null;
   const canUploadDelivery = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
   const optionKinds = [];
@@ -3067,11 +3068,15 @@ function taskDetail(id) {
     (canUploadDelivery ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
-  const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...(!isAssignee
-    ? { hideSubmit: true }
-    : isPlanning
-      ? { submit: '开始规划', submitClass: 'primary' }
-      : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) }) };
+  const canEditWaiting = blocked(task) && (canEditDetails || canEditEstimate);
+  const submitOptions = blocked(task)
+    ? (canEditWaiting ? { submit: '保存修改' } : { hideSubmit: true })
+    : !isAssignee
+      ? { hideSubmit: true }
+      : isPlanning
+        ? { submit: '开始规划', submitClass: 'primary' }
+        : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
+  const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...submitOptions };
   let project, loadChoices, completionDraft, planDraftHours;
   let saveQueue = Promise.resolve();
   function collectPendingPatch(values) {
@@ -3096,6 +3101,14 @@ function taskDetail(id) {
     await saveQueue;
     if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
     const patch = collectPendingPatch(values);
+    if (blocked(getRow('tasks', task.id))) {
+      // A waiting step can only have its details corrected; it cannot be started or finished yet.
+      if (!Object.keys(patch).length) { toast('没有需要保存的修改。'); return false; }
+      await applySavedTask(await saveRow('tasks', patch, task.id));
+      toast('已保存修改。');
+      if (state.user) taskDetail(task.id);
+      return false;
+    }
 
     try {
       if (isPlanning) {
