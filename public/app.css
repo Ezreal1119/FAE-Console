@@ -275,6 +275,29 @@ td:first-child { min-width: 105px; }
   accent-color: var(--brand);
 }
 .task-display-options small { display: inline; font-weight: 400; }
+.auto-plan-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.auto-plan-toggle input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--brand);
+}
+.auto-plan-toggle span { display: flex; flex-direction: column; gap: 3px; font-weight: 400; }
+.auto-plan-field.is-dimmed { opacity: .6; }
+.demand-return-btn { padding: 5px 10px; min-height: 30px; font-size: .83rem; white-space: nowrap; }
+.demand-task-current { margin-left: 6px; vertical-align: middle; }
 tr:last-child td { border-bottom: 0; }
 .row-actions { display: flex; gap: 11px; white-space: nowrap; }
 .number { color: var(--muted); font-size: .79rem; margin-left: 5px; }

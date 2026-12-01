@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { attachmentKind, bindAttachments } from './attachments.mjs';
-import { isAdmin, isDemandApprover, isPrimaryAdmin, now, optionalText } from './accounts.mjs';
+import { isAdmin, isDemandApprover, isPrimaryAdmin, now, optionalText, publicAutoPlan } from './accounts.mjs';
 import {
   allProjectTemplateRows, changeProjectRequirement, changeProjectTemplateRequirement, DEFAULT_PROJECT_TYPE,
   ensureProjectRequirementTemplates, initializeProjectRequirements, PROJECT_TYPES, projectRequirementRows,
@@ -26,6 +26,8 @@ const fields = {
 const sequence = { profiles: 'profile', tasks: 'task', demands: 'demand' };
 const blockedTaskStatus = '等待前置';
 const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', blockedTaskStatus];
+const autoPlanMaxDefaultHours = 8;
+const autoPlanExcludedMemberStatuses = new Set(['已离职', '请假']);
 const defaultPriority = '中';
 const defaultProjectStage = '立项';
 const demandCodePrefix = 'REQ';
@@ -1084,7 +1086,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
   const { id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end,
     start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
-    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id } = task;
+    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned } = task;
   const demand = index.demands.get(demand_id);
   const files = taskAttachments(db, task, index);
   const dispatcherId = creator_id ?? owner_id;
@@ -1095,7 +1097,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
     id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end, start_time, end_time,
     created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
-    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id,
+    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned: Boolean(auto_planned),
     proj, project_stage, owner_name, demand_code, exception_active, version: task.revision ?? 0,
     demand_proposer: demand?.proposer ?? null,
     demand_creator_name: demand ? personName(demand.creator_id ?? demand.owner_id) || demand.owner_name || null : null,
@@ -1600,8 +1602,121 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
   migrateTaskOverdue(store);
   migrateDevelopmentTasksToPlanning(store);
   migrateTaskDeliveryDuration(store);
+  if (!store.read().autoPlanRolloutAt) {
+    store.update(db => {
+      db.autoPlanRolloutAt ??= now();
+    });
+  }
+
+  function autoPlanCandidate(db, task, atMs) {
+    if (task.status !== '待规划' || !validId(task.assignee_id)) return null;
+    const rolloutMs = Date.parse(db.autoPlanRolloutAt ?? '');
+    const createdMs = Date.parse(task.created_at ?? '');
+    if (!Number.isFinite(rolloutMs) || !Number.isFinite(createdMs) || createdMs < rolloutMs) return null;
+    const dueMs = Date.parse(task.response_due_at ?? '');
+    if (!Number.isFinite(dueMs) || dueMs > atMs) return null;
+    const account = db.users.find(item => item.id === task.assignee_id);
+    const config = account?.auto_plan;
+    if (!config || config.enabled !== true) return null;
+    const enabledMs = Date.parse(config.enabled_at ?? '');
+    if (Number.isFinite(enabledMs) && dueMs < enabledMs) return null;
+    const profile = db.profiles.find(item => item.owner_id === task.assignee_id);
+    if (profile && autoPlanExcludedMemberStatuses.has(profile.status)) return null;
+    const hasEstimate = typeof task.estimated_hours === 'number' && Number.isFinite(task.estimated_hours) && task.estimated_hours >= 0.01;
+    const defaultHours = typeof config.default_hours === 'number' && Number.isFinite(config.default_hours) &&
+      config.default_hours >= 0.01 && config.default_hours <= autoPlanMaxDefaultHours
+      ? config.default_hours
+      : null;
+    const plannedHours = hasEstimate ? task.estimated_hours : defaultHours;
+    if (plannedHours == null) return null;
+    const startedAt = new Date(dueMs).toISOString();
+    const plannedDue = plannedCompletion(startedAt, plannedHours);
+    if (!plannedDue) return null;
+    return { account, plannedHours, fromEstimate: hasEstimate, startedAt, plannedDue };
+  }
 
   return {
+    updateAutoPlan(user, { enabled, default_hours: rawHours } = {}) {
+      const nextEnabled = Boolean(enabled);
+      let defaultHours = null;
+      if (rawHours !== undefined && rawHours !== null && rawHours !== '') {
+        const hours = Number(rawHours);
+        if (!Number.isFinite(hours) || hours < 0.01 || hours > autoPlanMaxDefaultHours ||
+            hours !== Number(hours.toFixed(2))) {
+          throw new RequestError(400, `默认工时须在 0.01 到 ${autoPlanMaxDefaultHours} 小时之间，最多两位小数。`);
+        }
+        defaultHours = hours;
+      }
+      const autoPlan = store.update(db => {
+        const account = db.users.find(item => item.id === user.id);
+        if (!account) throw new RequestError(404, '未找到当前账号。');
+        const wasEnabled = account.auto_plan?.enabled === true;
+        const timestamp = now();
+        account.auto_plan = {
+          enabled: nextEnabled,
+          default_hours: defaultHours,
+          enabled_at: nextEnabled
+            ? (wasEnabled && account.auto_plan?.enabled_at ? account.auto_plan.enabled_at : timestamp)
+            : null,
+          updated_at: timestamp
+        };
+        return publicAutoPlan(account);
+      });
+      return { auto_plan: autoPlan };
+    },
+
+    processAutoPlans(at = Date.now()) {
+      const snapshot = store.read();
+      if (!snapshot.tasks.some(task => autoPlanCandidate(snapshot, task, at))) return [];
+      return store.update(db => {
+        const started = [];
+        for (const task of db.tasks) {
+          const match = autoPlanCandidate(db, task, at);
+          if (!match) continue;
+          const result = applyPatch(db, match.account, 'tasks', task, {
+            status: '开发中',
+            started_at: match.startedAt,
+            planned_hours: match.plannedHours,
+            planned_due_at: match.plannedDue,
+            original_planned_due_at: match.plannedDue,
+            planning_confirmed_at: match.startedAt,
+            auto_planned: true
+          }, recordTaskChange);
+          const sourceText = match.fromEstimate
+            ? `按派发人预计工时 ${match.plannedHours}h`
+            : `按个人默认工时 ${match.plannedHours}h`;
+          const dueText = formatPlanningTime(match.plannedDue, at);
+          appendTaskHistory(db, { id: null, name: '系统' }, result.row.id,
+            `系统自动规划（状态：待规划 → 开发中，${sourceText}自动开始，计划完成时间：${dueText}）`);
+          const projPart = result.row.proj ? `（${result.row.proj}）` : '';
+          notifyUsers(db, [result.row.assignee_id], {
+            category: 'task_notice',
+            event: 'auto_planned',
+            title: `任务已自动开始规划：${result.row.code}`,
+            body: `任务「${result.row.code}」${projPart}已到达响应截止时间，系统已${sourceText}自动进入开发中，计划完成时间 ${dueText}，请及时处理。`,
+            actor_name: '系统',
+            target_type: 'task',
+            target_id: result.row.id
+          });
+          const dispatcherId = result.row.creator_id ?? result.row.owner_id;
+          if (validId(dispatcherId) && dispatcherId !== result.row.assignee_id) {
+            const ownerName = taskOwnerName(db, result.row) || match.account.name || '负责人';
+            notifyUsers(db, [dispatcherId], {
+              category: 'task_notice',
+              event: 'auto_planned',
+              title: `任务已自动开始规划：${result.row.code}`,
+              body: `${ownerName} 负责的任务「${result.row.code}」${projPart}已到达响应截止时间，系统已${sourceText}自动进入开发中，计划完成时间 ${dueText}。`,
+              actor_name: '系统',
+              target_type: 'task',
+              target_id: result.row.id
+            });
+          }
+          started.push(result.row.id);
+        }
+        return started;
+      });
+    },
+
     taskList(user, params = {}) {
       const db = store.read();
       const index = readIndex(db);

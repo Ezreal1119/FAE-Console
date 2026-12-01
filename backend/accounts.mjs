@@ -53,12 +53,23 @@ function verify(password, user) {
   return timingSafeEqual(hash, Buffer.from(user.hash, 'hex'));
 }
 
+export function publicAutoPlan(user) {
+  const config = user?.auto_plan;
+  return {
+    enabled: config?.enabled === true,
+    default_hours: typeof config?.default_hours === 'number' && Number.isFinite(config.default_hours)
+      ? config.default_hours
+      : null
+  };
+}
+
 function publicAccount(user, db) {
   const { id, account, name, role, must_change_pwd, created_at } = user;
   return {
     id, account, name, role, must_change_pwd, created_at,
     is_primary_admin: isPrimaryAdmin(user),
-    can_approve_demands: isDemandApprover(user, db)
+    can_approve_demands: isDemandApprover(user, db),
+    auto_plan: publicAutoPlan(user)
   };
 }
 

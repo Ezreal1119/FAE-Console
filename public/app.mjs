@@ -892,6 +892,50 @@ function taskDisplayOptions() {
   }, { submit: '应用' });
 }
 
+function taskAutoPlanDialog() {
+  const current = state.user?.auto_plan ?? { enabled: false, default_hours: null };
+  const fields = `<div class="stack">
+    <label class="auto-plan-toggle">
+      <input type="checkbox" name="enabled"${current.enabled ? ' checked' : ''}>
+      <span><strong>开启自动规划</strong><small class="muted">响应截止时间结束时若仍未手动开始规划，自动进入开发中</small></span>
+    </label>
+    <div class="field auto-plan-field" data-auto-plan-field>
+      <label for="auto-plan-default-hours">未设定预计工时时的默认工时（小时，选填，上限 8 小时）</label>
+      <input id="auto-plan-default-hours" name="default_hours" type="number" min="0.01" max="8" step="0.01" inputmode="decimal" value="${current.default_hours ?? ''}" placeholder="留空则仅对派发人已设定预计工时的任务生效">
+      <p class="muted text-small" style="margin:4px 0 0;">若派发人已设定预计工时，将优先按派发人设定的预计工时自动开始（不受 8 小时上限限制）；若派发人未设定，填写此处后将按默认工时自动开始，留空则不自动规划。</p>
+    </div>
+    <div class="detail-item">
+      <strong>生效说明</strong>
+      <p class="muted text-small">个人开关，默认关闭，保存后下次登录自动保留；仅对功能上线后新建、且在开启后到达响应截止时间的待规划任务生效。低优先级任务不限响应时间不会触发，请假/已离职状态不触发；自动开始后会记录系统日志并发送通知。</p>
+    </div>
+  </div>`;
+  const form = modalForm('自动规划', '响应截止前未手动规划时由系统自动进入开发中', fields, async values => {
+    const enabled = Object.hasOwn(values, 'enabled');
+    const rawHours = String(form.elements.default_hours.value ?? '').trim();
+    let defaultHours = null;
+    if (rawHours !== '') {
+      defaultHours = Number(rawHours);
+      if (!Number.isFinite(defaultHours) || defaultHours < 0.01 || defaultHours > 8 ||
+          defaultHours !== Number(defaultHours.toFixed(2))) {
+        throw new Error('默认工时须在 0.01 到 8 小时之间，最多两位小数。');
+      }
+    }
+    const result = await post('/api/tasks/auto-plan', { enabled, default_hours: defaultHours });
+    state.user = { ...state.user, auto_plan: result.auto_plan };
+    render();
+    toast(enabled ? '已开启自动规划。' : '已关闭自动规划。');
+  }, { submit: '保存设置' });
+  const enabledBox = form.elements.enabled;
+  const defaultInput = form.elements.default_hours;
+  const defaultWrap = form.querySelector('[data-auto-plan-field]');
+  const syncState = () => {
+    defaultInput.disabled = !enabledBox.checked;
+    defaultWrap?.classList.toggle('is-dimmed', !enabledBox.checked);
+  };
+  enabledBox.addEventListener('change', syncState);
+  syncState();
+}
+
 function attachmentUrl(taskId, fileId) {
   return '/api/attachments/' + encodeURIComponent(taskId) + '/' + encodeURIComponent(fileId);
 }
@@ -1056,7 +1100,9 @@ function tasksPage() {
   const team = admin() ? filterSelect('taskTeam', '按负责人团队筛选', unique([...(state.taskList?.teams ?? []), state.filters.taskTeam]), '全部团队') : '';
   const placeholder = admin() ? '搜索任务编号、需求编号、描述、项目、设备类型、负责人或工号' : '搜索任务编号、描述、项目或设备类型';
   const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${priority}${stage}${team}${scope}</div>`;
-  return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options')
+  const autoPlanEnabled = state.user?.auto_plan?.enabled === true;
+  const autoPlanBtn = `<button type="button" class="button${autoPlanEnabled ? ' primary' : ''}" data-action="task-auto-plan">${autoPlanEnabled ? '自动规划 · 已开启' : '自动规划'}</button>`;
+  return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options') + autoPlanBtn
     /* + action('导出本周任务', 'export-week') + action('＋ 新建任务', 'task-new', '', 'button primary') */) +
     pagedListPanel('tasks', toolbar);
 }
@@ -1918,7 +1964,7 @@ function updateProjectRequirementTables(requirements, isTemplate) {
   }
 }
 
-async function openLinkedDemand(id) {
+async function openLinkedDemand(id, returnTask = null) {
   const session = state.user;
   const page = state.page;
   const heading = dialog.firstElementChild;
@@ -1929,7 +1975,7 @@ async function openLinkedDemand(id) {
     const row = result.data[0];
     if (!row) throw new Error('找不到该需求，或你没有权限查看。');
     demandDetailsCache.set(String(id), row);
-    demandDetail(row.id);
+    demandDetail(row.id, returnTask);
   } catch (error) {
     if (state.user === session && state.page === page) toast(error.message);
   }
@@ -2914,7 +2960,12 @@ function taskDemandSection(task, source, inDialog) {
   if (!source && !task.demand_code && !Object.hasOwn(task, 'dispatched_at')) return '';
   const demandId = source?.id ?? task.demand_id;
   const demandCode = source?.code ?? task.demand_code;
-  const code = demandId != null && demandCode ? action(demandCode, 'project-req-demand', demandId, 'link') : text(demandCode);
+  const returnAttrs = inDialog && task.id != null
+    ? ` data-return-task="${text(task.id)}" data-return-task-code="${text(task.code || '')}"`
+    : '';
+  const code = demandId != null && demandCode
+    ? `<button type="button" class="link" data-action="project-req-demand" data-id="${text(demandId)}"${returnAttrs}>${text(demandCode)}</button>`
+    : text(demandCode);
   const meta = details([
     ['派发人', task.dispatched_by_name],
     ['需求提出方', source?.proposer ?? task.demand_proposer],
@@ -4684,7 +4735,7 @@ function rejectDemand(id, onCancel) {
     }, { danger: true, submit: '确认驳回', onCancel });
 }
 
-function demandDetail(id) {
+function demandDetail(id, returnTask = null) {
   const demand = getRow('demands', id);
   const tasks = demand.linked_tasks || [];
   const task = tasks[0];
@@ -4693,9 +4744,13 @@ function demandDetail(id) {
   const canDispatch = Boolean(demand.can_dispatch) && !tasks.length;
   const canResubmit = Boolean(demand.can_resubmit) && !tasks.length;
   const canReview = demandApprover() && demand.approval_status === 'pending';
-  const items = tasks.map(row => `<div class="detail-item demand-task-item">
-    <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}
-    <p class="muted text-small">${shown(row.owner_name)}</p></div>${statusBadge(row.status)}</div>`).join('');
+  const items = tasks.map(row => {
+    const isSource = returnTask && row.id != null && same(row.id, returnTask.id);
+    const currentBadge = isSource ? '<span class="tag start demand-task-current">当前</span>' : '';
+    return `<div class="detail-item demand-task-item">
+    <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}${currentBadge}
+    <p class="muted text-small">${shown(row.owner_name)}</p></div>${statusBadge(row.status)}</div>`;
+  }).join('');
   const initialReceivers = [...new Set(tasks.map(row => row.initial_receiver_name).filter(Boolean))];
   const initialReceiverLabel = initialReceivers.length > 1
     ? `${initialReceivers[0]} 等 ${initialReceivers.length} 人`
@@ -4730,8 +4785,14 @@ function demandDetail(id) {
   const dispatchBtn = canDispatch ? '<button type="button" class="button primary" data-demand-dialog-action="dispatch">派发任务</button>' : '';
   const resubmitBtn = canResubmit ? '<button type="button" class="button primary" data-demand-dialog-action="resubmit">修改重提</button>' : '';
   const footer = (leading || reviewBtns || dispatchBtn || resubmitBtn) ? `<div class="dialog-actions">${leading}${reviewBtns}${dispatchBtn}${resubmitBtn}</div>` : '';
+  const returnButton = returnTask?.id
+    ? `<button type="button" class="button demand-return-btn" data-demand-return-task="${text(returnTask.id)}"${returnTask.code ? ` title="返回 ${text(returnTask.code)}"` : ''}>← 返回任务</button>`
+    : '';
   const body = `<form id="dialog-form"><div class="stack">${info}${descriptionBlock}${linkedBlock}${filesSection}</div><p class="form-error" role="alert" hidden></p>${footer}</form>`;
-  modal(demand.code, demand.title, body, false, '', true, codeCopyButton(demand.code, '需求'));
+  modal(demand.code, demand.title, body, false, returnButton, true, codeCopyButton(demand.code, '需求'));
+  dialog.querySelector('[data-demand-return-task]')?.addEventListener('click', () => {
+    void openLinkedTask(returnTask.id);
+  });
   const form = dialog.querySelector('form');
   form.addEventListener('submit', event => event.preventDefault());
   const formMessage = form.querySelector('.form-error');
@@ -4803,13 +4864,13 @@ function demandDetail(id) {
       formError(formMessage, '该需求已关联任务，无法删除。');
       return;
     }
-    confirmDeleteDemand(current, () => demandDetail(demand.id));
+    confirmDeleteDemand(current, () => demandDetail(demand.id, returnTask));
   });
   form.querySelector('[data-demand-dialog-action="approve"]')?.addEventListener('click', () => {
-    approveDemand(demand.id, () => demandDetail(demand.id));
+    approveDemand(demand.id, () => demandDetail(demand.id, returnTask));
   });
   form.querySelector('[data-demand-dialog-action="reject"]')?.addEventListener('click', () => {
-    rejectDemand(demand.id, () => demandDetail(demand.id));
+    rejectDemand(demand.id, () => demandDetail(demand.id, returnTask));
   });
   form.querySelector('[data-demand-dialog-action="dispatch"]')?.addEventListener('click', () => {
     const current = getRow('demands', demand.id);
@@ -5168,6 +5229,7 @@ const actions = {
   'task-new': () => taskForm(), 'task-detail': openLinkedTask, 'task-upload-history': openTaskUploadHistory, 'task-req-files': openTaskRequirementFiles, 'task-history': openTaskHistory, 'task-list': () => navigate('tasks'),
   'task-exception-history': openTaskExceptionHistory,
   'task-display-options': taskDisplayOptions,
+  'task-auto-plan': taskAutoPlanDialog,
   'task-status-toggle': toggleTaskStatus,
   'task-quick-filter': id => {
     const next = state.filters.taskQuick === id ? '' : id;
@@ -5212,7 +5274,12 @@ const actions = {
   'message-read': id => markMessageRead(id),
   'messages-read-all': () => markAllMessagesRead(),
   'demand-task': openLinkedTask,
-  'project-req-demand': openLinkedDemand,
+  'project-req-demand': (id, button) => {
+    const returnTask = button?.dataset.returnTask
+      ? { id: button.dataset.returnTask, code: button.dataset.returnTaskCode || '' }
+      : null;
+    return openLinkedDemand(id, returnTask);
+  },
   'project-load': loadProjects,
   'project-detail-load': loadProjectDetail,
   'project-template-load': loadProjectTemplate,
@@ -5477,7 +5544,7 @@ document.addEventListener('click', async event => {
   const handle = button.hasAttribute('data-copy-code') ? () => copyRecordCode(button) : actions[button.dataset.action];
   if (!handle || !state.user) return;
   button.disabled = true;
-  try { await handle(button.dataset.id); }
+  try { await handle(button.dataset.id, button); }
   catch (error) { toast(error.message); }
   finally { button.disabled = false; }
 });

@@ -54,6 +54,11 @@ const records = openRecords(store, {
   ...openWecomNotifications(store, process.env.WECOM_GROUP_WEBHOOK_URL), cleanupAttachments: attachments.cleanup,
   enqueueDirectMessage: direct?.enqueue
 });
+records.processAutoPlans();
+setInterval(() => {
+  try { records.processAutoPlans(); }
+  catch (error) { console.error('自动规划巡检失败：', error.message); }
+}, 30_000).unref();
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -98,7 +103,7 @@ const apiRoutes = new Map([
   ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/people/workload', 'GET'],
   ['/api/tasks/list', 'GET'], ['/api/tasks/board', 'GET'], ['/api/tasks/export', 'GET'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
-  ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'],
+  ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
   ['/api/tasks/exceptions', 'POST'], ['/api/tasks/exceptions/change', 'POST'],
   ['/api/db', 'POST'], ['/api/upload', 'POST'], ['/api/upload/discard', 'POST']
@@ -294,6 +299,7 @@ function privateApi(url, session, body) {
     case '/api/tasks/exceptions/change': return records.changeTaskException(session.user, body);
     case '/api/tasks/transfer': return records.transferTask(session.user, body);
     case '/api/tasks/extend': return records.extendTask(session.user, body);
+    case '/api/tasks/auto-plan': return records.updateAutoPlan(session.user, body);
     case '/api/tasks/comments': return records.listTaskComments(session.user, body);
     case '/api/tasks/comments/change': return records.changeTaskComment(session.user, body);
     case '/api/admin/add-member': return accounts.addMember(body);
