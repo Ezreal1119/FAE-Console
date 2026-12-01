@@ -99,7 +99,13 @@ function buildTaskLines(db, task, at, message) {
   const peopleParts = [`**负责人**：${escapeMd(ownerName, 30)}`];
   if (dispatcherName) peopleParts.push(`**派发人**：${escapeMd(dispatcherName, 30)}`);
   lines.push(`> ${peopleParts.join('　｜　')}`);
-  if (task.status === '待规划') {
+  if (task.status === '等待前置') {
+    if (task.estimated_hours != null) {
+      lines.push(`> **预计工时**：${task.estimated_hours}h（前置完成后激活）`);
+    } else {
+      lines.push('> **阶段进度**：等待前置任务完成后激活');
+    }
+  } else if (task.status === '待规划') {
     if (task.response_due_at) {
       lines.push(`> **响应截止**：${escapeMd(formatPlanningTime(task.response_due_at, at), 40)}`);
     }
@@ -108,7 +114,7 @@ function buildTaskLines(db, task, at, message) {
     }
   } else {
     const timeParts = [];
-    if (task.planned_hours != null) timeParts.push(`**计划工时**：${task.planned_hours}h`);
+    if (task.planned_hours != null) timeParts.push(`**计划工时**：${task.planned_hours}h${task.auto_planned ? '（自动规划）' : ''}`);
     const due = effectiveTaskDeadline({ ...task, exception_active: activeException }, at);
     if (due) timeParts.push(`**${activeException ? '预计交期' : '计划完成'}**：${escapeMd(formatPlanningTime(due, at), 40)}`);
     if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);

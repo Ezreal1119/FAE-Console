@@ -702,7 +702,20 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
   const overdue = task.status === '已完成'
     ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms }
     : calculateTaskOverdue({ ...task, exception_active: activeException });
+  const predecessorTasks = Array.isArray(task.workflow_predecessors) && task.workflow_predecessors.length
+    ? task.workflow_predecessors
+        .map(predId => db.tasks.find(item => item.id === predId))
+        .filter(Boolean)
+        .sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id)
+        .map(pred => ({
+          code: pred.code,
+          status: pred.status,
+          owner_name: taskOwnerName(db, pred),
+          ...(readableTask(db, user, pred) ? { id: pred.id } : {})
+        }))
+    : [];
   return { ...row, ...taskTimingFields(db, task), ...overdue, owner_name: taskOwnerName(db, task), version: revision ?? 0,
+    workflow_predecessor_tasks: predecessorTasks,
     attachments: files.map(({ id, kind, name, size, created_at }) => ({ id, kind, name, size, created_at: created_at ?? null })),
     canAppendRequirement: canAppendAttachment(user, task, 'requirement'),
     canAppendDelivery: canAppendAttachment(user, task, 'delivery'),
@@ -1742,7 +1755,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         at: taskDeadlineMs({ ...task, ...taskDateFields(task, at), exception_active: activeTaskException(db, task.id) }, at) ?? Infinity
       }));
       const todo = deadlines.sort((a, b) => a.at - b.at).slice(0, 8).map(({ task }) => taskListRow(db, index, task));
-      const handled = db.tasks.map(task => ({ task, at: taskHandledAt(user, task) }))
+      const handled = db.tasks
+        .filter(task => task.status !== blockedTaskStatus || task.transfer_history?.some(entry => entry.from_id === user.id))
+        .map(task => ({ task, at: taskHandledAt(user, task) }))
         .filter(row => row.at !== null)
         .sort((a, b) => b.at.localeCompare(a.at) || b.task.id - a.task.id);
       const page = pageOf(handled, handledPage);
@@ -1780,12 +1795,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const active = tasks.filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus);
       const project = task => index.demands.has(task.demand_id) ? index.demands.get(task.demand_id).proj : task.proj;
       const hours = task => Number(task.hours) || 0;
+      const activeHours = task => Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0;
       return {
         total: tasks.length, done: done.length, due: due.length, onTime: due.filter(task => task.endDate <= task.dueDate).length,
         hours: roundHours(tasks.reduce((sum, task) => sum + hours(task), 0)),
         withAttachments: tasks.filter(task => index.taskFiles.has(task.id) || (task.attach && /^(?:[a-z]:[\\/]|[\\/])/i.test(task.attachPath))).length,
         projectHours: summedGroups(tasks, task => project(task) || '未分类', hours),
-        workload: summedGroups(active, task => indexedTaskFields(db, index, task).owner_name || '未指定', hours),
+        workload: summedGroups(active, task => indexedTaskFields(db, index, task).owner_name || '未指定', activeHours),
         statuses: statuses.map(status => tasks.filter(task => task.status === status).length),
         recent: done.slice(0, 12).map(task => ({ id: task.id, code: task.code, endDate: taskDateFields(task).endDate, result: task.result }))
       };
@@ -1800,7 +1816,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (profile.owner_id !== user.id && (!isAdmin(user) || index.users.get(profile.owner_id)?.primary_admin)) continue;
         const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
           .filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus && visibleTask(user, task));
-        workload[profile.id] = { count: active.length, hours: roundHours(active.reduce((sum, task) => sum + (Number(task.hours) || 0), 0)) };
+        workload[profile.id] = {
+          count: active.length,
+          hours: roundHours(active.reduce((sum, task) => sum + (Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0), 0))
+        };
       }
       return { workload };
     },
@@ -1975,6 +1994,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             const diffs = taskFieldDiffs(taskBefore, { ...updated.row, pri: normalizeTaskPriority(updated.row.pri) });
             if (diffs.length) appendTaskHistory(db, user, updated.row.id, diffs.join('；'));
             if ((taskBefore.desc ?? null) !== (updated.row.desc ?? null) &&
+                updated.row.status !== blockedTaskStatus &&
                 validId(updated.row.assignee_id) && updated.row.assignee_id !== user.id) {
               const actorName = displayName(db, user);
               notifyUsers(db, [updated.row.assignee_id], {
@@ -1988,6 +2008,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               });
             }
             if ((taskBefore.estimated_hours ?? null) !== (updated.row.estimated_hours ?? null) &&
+                updated.row.status !== blockedTaskStatus &&
                 validId(updated.row.assignee_id) && updated.row.assignee_id !== user.id) {
               const actorName = displayName(db, user);
               const nextEst = updated.row.estimated_hours;

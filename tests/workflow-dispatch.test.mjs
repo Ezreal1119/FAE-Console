@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { openRecords } from '../backend/records.mjs';
 import { openStore } from '../backend/store.mjs';
 import { openWecomNotifications } from '../backend/wecom-notifications.mjs';
+import { taskTimings } from '../public/task-planning.mjs';
 
 const time = local => Date.parse(local + '+08:00');
 const dispatcher = { id: 1, role: '管理员', primary_admin: true, can_approve_demands: true, name: '派发人' };
@@ -288,4 +289,35 @@ test('workflow dispatch validates hour upper bound, notifies approver, and exclu
   assert.equal(list.counts.high_priority, 0);
   assert.equal(list.items[0].status, '待规划');
   assert.equal(list.items[1].status, '等待前置');
+});
+
+test('blocked tasks hide timings, skip premature edit notices and workspace handled rows, expose predecessors, and workload counts estimates', t => {
+  const { records, store } = fixture(t);
+  const shape = template(records, [node('n1', '收样', [], 3), node('n2', '维修', ['n1'], 5)]);
+  const source = demand(records);
+  const [first, second] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+
+  // Timings on a blocked task are all null (including exception_ms).
+  assert.deepEqual(taskTimings(second), {
+    response_ms: null, execution_ms: null, delivery_ms: null, exception_ms: null
+  });
+
+  // Predecessor summaries are exposed on the waiting step.
+  assert.equal(second.workflow_predecessor_tasks.length, 1);
+  assert.equal(second.workflow_predecessor_tasks[0].code, first.code);
+  assert.equal(second.workflow_predecessor_tasks[0].status, '待规划');
+
+  // Bob's workspace handled list does not show untouched waiting tasks yet.
+  assert.equal(records.workspace(bob).handled.total, 0);
+
+  // Editing description or estimate on a blocked step does not prematurely notify its assignee.
+  records.query(dispatcher, { table: 'tasks', op: 'update', eq: ['id', second.id], payload: { desc: '更新说明', estimated_hours: 6 } });
+  const prematureNotices = (store.read().messages ?? []).filter(msg => msg.recipient_id === bob.id);
+  assert.equal(prematureNotices.length, 0);
+
+  // Active workload counts planned/estimated hours on active tasks while excluding blocked tasks.
+  assert.deepEqual(records.peopleWorkload(dispatcher).workload[alice.id], { count: 1, hours: 3 });
+  assert.deepEqual(records.peopleWorkload(dispatcher).workload[bob.id], { count: 0, hours: 0 });
 });

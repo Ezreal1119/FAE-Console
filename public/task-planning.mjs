@@ -117,6 +117,9 @@ export function formatWorkingDuration(ms) {
 }
 
 export function taskTimings(task, at = Date.now()) {
+  if (task.status === '等待前置') {
+    return { response_ms: null, execution_ms: null, delivery_ms: null, exception_ms: null };
+  }
   const completed = task.status === '已完成';
   const pending = task.status === '待规划';
   const end = completed ? Date.parse(task.completed_at) : at;

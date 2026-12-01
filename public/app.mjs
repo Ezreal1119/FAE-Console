@@ -2611,7 +2611,7 @@ function boardPage() {
     stats([['任务总数', board.total], ['完成率', board.total ? Math.round(board.done / board.total * 100) + '%' : '0%', board.done + ' 项已完成'],
       ['历史手填工时', board.hours + 'h', board.withAttachments + ' 项含附件'],
       ['按时交付率', board.due ? Math.round(board.onTime / board.due * 100) + '%' : '—', board.due ? Math.round(board.onTime) + ' / ' + board.due + ' 项' : '暂无可统计交付日期']]) +
-    `<div class="grid-two">${panel('项目手填工时分布', chart(board.projectHours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中手填工时 ÷ 40h</span>')}
+    `<div class="grid-two">${panel('项目手填工时分布', chart(board.projectHours, '暂无工时记录。', 'h'))}${panel('团队负载', chart(load, '暂无进行中的任务。'), '<span class="muted text-small">进行中计划/预计工时 ÷ 40h</span>')}
     ${panel('任务状态分布', chart(distribution, '', ' 项'))}${panel('近期完成结果', completed ? '<div class="details-list">' + completed + '</div>' : '<p class="empty">暂无已完成的任务。</p>')}</div>`;
 }
 
@@ -2897,6 +2897,8 @@ function confirmDeleteTask(row, onCancel) {
     await removeRow('tasks', row, '任务已删除。');
     if (state.user) {
       if (row.demand_id != null) {
+        resourceCache.delete('demandDetail:' + row.demand_id);
+        demandDetailsCache.delete(String(row.demand_id));
         state.demands = state.demands.map(demand => same(demand.id, row.demand_id)
           ? { ...demand, linked_tasks: (demand.linked_tasks ?? []).filter(task => !same(task.id, row.id)) }
           : demand);
@@ -2922,6 +2924,10 @@ function rememberTask(row) {
 function updateRow(key, row) {
   if (key === 'tasks') {
     rememberTask(row);
+    if (row.demand_id != null) {
+      resourceCache.delete('demandDetail:' + row.demand_id);
+      demandDetailsCache.delete(String(row.demand_id));
+    }
     const update = items => items.map(item => same(item.id, row.id)
       ? { ...item, ...row,
           has_requirement_files: row.attachments.some(file => file.kind === 'requirement'),
@@ -2989,19 +2995,45 @@ function taskResponseDeadlineField(task) {
     <small class="muted${overdue ? ' text-red' : ''}" data-task-response-due="${due}">（${text(label)}）</small>`;
   return ['响应截止', value, true, priority];
 }
+function workflowPredecessorsMarkup(task) {
+  const preds = task.workflow_predecessor_tasks ?? [];
+  if (!preds.length) return null;
+  return `<div class="stack" style="gap:4px;">${preds.map(pred => {
+    const codePart = pred.id != null
+      ? `<button type="button" class="link" data-action="demand-task" data-id="${text(pred.id)}" data-return-from-task="${text(task.id)}">${text(pred.code)}</button>`
+      : `<strong>${text(pred.code || '前置任务')}</strong>`;
+    const ownerPart = pred.owner_name ? ` <span class="muted text-small">· ${text(pred.owner_name)}</span>` : '';
+    return `<div>${codePart} ${statusBadge(pred.status)}${ownerPart}</div>`;
+  }).join('')}</div>`;
+}
 function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false } = {}) {
   const source = state.demands.find(row => same(row.id, task.demand_id));
   const isCompleted = task.status === '已完成';
   const isPlanning = task.status === '待规划';
+  const isBlocked = blocked(task);
   const showDeliveryCountdown = inDialog && ACTIVE_TASK_STATUSES.includes(task.status);
-  const schedule = isPlanning
-    ? [taskResponseDeadlineField(task)]
-    : [
-        ['计划投入工时', withHours(task.planned_hours)],
-        ['开始时间', task.startTime],
-        [task.exception_active ? '预计交期' : '计划完成时间',
-          `<div data-task-deadline="${text(task.id)}"${showDeliveryCountdown ? ' data-task-delivery-countdown' : ''}>${taskDeadlineMarkup(task, Date.now(), showDeliveryCountdown)}</div>`, true]
-      ];
+  const predsMarkup = workflowPredecessorsMarkup(task);
+  const startDisplay = task.startTime && task.auto_planned
+    ? `${text(task.startTime)} <span class="tag" style="margin-left:6px;vertical-align:middle;">自动规划</span>`
+    : task.startTime;
+  const schedule = isBlocked
+    ? [
+        ['优先级', priorityBadge(task.pri), true],
+        ['预计工时', withHours(task.estimated_hours)],
+        ...(predsMarkup ? [['前置任务', predsMarkup, true]] : [])
+      ]
+    : isPlanning
+      ? [
+          taskResponseDeadlineField(task),
+          ...(predsMarkup ? [['前置任务', predsMarkup, true]] : [])
+        ]
+      : [
+          ['计划投入工时', withHours(task.planned_hours)],
+          ['开始时间', startDisplay, Boolean(task.startTime && task.auto_planned)],
+          [task.exception_active ? '预计交期' : '计划完成时间',
+            `<div data-task-deadline="${text(task.id)}"${showDeliveryCountdown ? ' data-task-delivery-countdown' : ''}>${taskDeadlineMarkup(task, Date.now(), showDeliveryCountdown)}</div>`, true],
+          ...(predsMarkup ? [['前置任务', predsMarkup, true]] : [])
+        ];
   if (isCompleted && inDialog) {
     const { delivery_ms, exception_ms } = taskTimings(task);
     schedule.push(
@@ -3124,14 +3156,11 @@ function taskDetail(id) {
     (canUploadDelivery ? taskFileField('delivery') + uploadProgress : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
-  const canEditWaiting = blocked(task) && (canEditDetails || canEditEstimate);
-  const submitOptions = blocked(task)
-    ? (canEditWaiting ? { submit: '保存修改' } : { hideSubmit: true })
-    : !isAssignee
-      ? { hideSubmit: true }
-      : isPlanning
-        ? { submit: '开始规划', submitClass: 'primary' }
-        : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
+  const submitOptions = blocked(task) || !isAssignee
+    ? { hideSubmit: true }
+    : isPlanning
+      ? { submit: '开始规划', submitClass: 'primary' }
+      : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
   const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...submitOptions };
   let project, loadChoices, completionDraft, planDraftHours;
   let saveQueue = Promise.resolve();
@@ -3156,15 +3185,8 @@ function taskDetail(id) {
     const formUser = state.user;
     await saveQueue;
     if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
+    if (blocked(getRow('tasks', task.id))) return false;
     const patch = collectPendingPatch(values);
-    if (blocked(getRow('tasks', task.id))) {
-      // A waiting step can only have its details corrected; it cannot be started or finished yet.
-      if (!Object.keys(patch).length) { toast('没有需要保存的修改。'); return false; }
-      await applySavedTask(await saveRow('tasks', patch, task.id));
-      toast('已保存修改。');
-      if (state.user) taskDetail(task.id);
-      return false;
-    }
 
     try {
       if (isPlanning) {
@@ -3194,6 +3216,10 @@ function taskDetail(id) {
         changes: { ...patch, result: completion.result }
       });
       await applySavedTask(result.task);
+      if (result.task.workflow_batch_id && state.user) {
+        void loadBadges(true);
+        void loadPageData({ force: true, partial: state.page === 'tasks' });
+      }
       toast('任务已完成。');
     } catch (error) {
       if (error.status === 409 && loadChoices) await loadChoices().catch(() => {});
@@ -4202,11 +4228,12 @@ async function workflowDispatchForm(demand) {
     return;
   }
   const dispatchKey = crypto.randomUUID();
+  const sortedPeople = peopleChoices(people);
   const fields = `<div class="dispatch-mode"><span class="tag start">标准工作流</span>${action('改用普通派发', 'dispatch-normal', demand.id)}</div>
     <label>标准工作流（必填）<select name="template_id" required>${workflows.map(row =>
       option(row.id, workflows[0].id, `${row.name}（${row.node_count} 个任务 · ${row.duration_hours}h）`)).join('')}</select></label>
     <div class="wf-dispatch-wrap"><table class="wf-dispatch"><thead><tr>
-      <th scope="col">步骤</th><th scope="col">任务</th><th scope="col">负责人</th><th scope="col">优先级</th><th scope="col">工时</th><th scope="col">描述</th>
+      <th scope="col">步骤</th><th scope="col">任务</th><th scope="col">负责人 <button type="button" class="link text-small" data-wf-copy-assignee style="font-weight:500;margin-left:4px;" hidden>同首步</button></th><th scope="col">优先级</th><th scope="col">工时</th><th scope="col">描述</th>
     </tr></thead><tbody data-wf-rows></tbody></table></div>
     <p class="muted text-small">只有没有前置的任务会在派发后立即开始计时；其余任务在前置全部完成后才转入待规划。任务类型固定为工作任务，项目和设备类型取自需求。</p>`;
   const form = modalForm('派发任务', description, fields, async values => {
@@ -4250,21 +4277,41 @@ async function workflowDispatchForm(demand) {
   }, { submit: '派发任务' });
   const templateSelect = form.querySelector('[name="template_id"]');
   const rowsHost = form.querySelector('[data-wf-rows]');
+  const copyAssigneeBtn = form.querySelector('[data-wf-copy-assignee]');
   const renderRows = () => {
+    const prevAssignees = [...rowsHost.querySelectorAll('[data-wf-assignee]')].map(sel => sel.value);
     const template = workflows.find(row => String(row.id) === templateSelect.value) ?? workflows[0];
     const byKey = new Map(template.nodes.map(node => [node.key, node]));
     const ordered = template.nodes.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
-    rowsHost.innerHTML = ordered.map(node => `<tr data-wf-row="${text(node.key)}">
+    if (copyAssigneeBtn) copyAssigneeBtn.hidden = ordered.length < 2;
+    rowsHost.innerHTML = ordered.map((node, index) => {
+      const selectedAssignee = prevAssignees[index] || '';
+      return `<tr data-wf-row="${text(node.key)}">
       <td class="wf-step">${text(node.letter)}</td>
       <td><strong>${text(node.title)}</strong><div class="muted text-small">${node.predecessors.length
         ? '等待 ' + node.predecessors.map(key => byKey.get(key)?.letter ?? '?').join('、')
         : '起点'}</div></td>
-      <td><select data-wf-assignee>${option('', '', '请选择')}${people.map(person => option(person.id, '', person.name)).join('')}</select></td>
+      <td><select data-wf-assignee>${option('', selectedAssignee, '请选择')}${sortedPeople.map(person => option(String(person.id), selectedAssignee, person.label)).join('')}</select></td>
       <td><select data-wf-pri>${PRIORITY.map(item => option(item, node.pri)).join('')}</select></td>
       <td><input data-wf-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></td>
       <td><textarea data-wf-desc rows="2" maxlength="2000">${text(node.desc)}</textarea></td>
-    </tr>`).join('');
+    </tr>`;
+    }).join('');
   };
+  copyAssigneeBtn?.addEventListener('click', () => {
+    const selects = [...rowsHost.querySelectorAll('[data-wf-assignee]')];
+    const firstVal = selects[0]?.value;
+    if (!firstVal) {
+      toast('请先选择第 1 步的负责人。');
+      selects[0]?.focus();
+      return;
+    }
+    const rest = selects.slice(1);
+    const hasEmpty = rest.some(sel => !sel.value);
+    for (const sel of rest) {
+      if (!hasEmpty || !sel.value) sel.value = firstVal;
+    }
+  });
   templateSelect.addEventListener('change', renderRows);
   renderRows();
 }
