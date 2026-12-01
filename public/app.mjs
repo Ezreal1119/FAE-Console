@@ -25,10 +25,10 @@ const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', 
 const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '工作流配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
-const catalogTabs = [...Object.entries(catalogLabels), ['workflow', '标准工作流']];
+const catalogTabs = [...Object.entries(catalogLabels), ['workflow', '任务模板配置']];
 const PROJECT_TYPES = ['标准项目', 'SKD', 'CKD'];
 const PROJECT_TYPE_CONFIG_LABELS = { 标准项目: '标准项目配置', SKD: 'SKD项目配置', CKD: 'CKD项目配置' };
 const projectPages = ['projects', 'projectDetail', 'projectConfig'];
@@ -54,7 +54,7 @@ const state = {
   hiddenTaskFields: new Set(),
   catalog: { teams: [], roles: [] },
   demandCatalog: null, demandCatalogError: '', demandCatalogKind: 'proposer',
-  workflows: null, workflowError: '', workflowDraft: null, workflowSelected: null,
+  workflows: null, workflowError: '', workflowDraft: null, workflowSelected: null, workflowPeople: [],
   projectCatalog: null, projectCatalogError: '', projectDetail: null, projectDetailError: '', projectStageTab: null,
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
@@ -1442,11 +1442,11 @@ function toggleTaskSort(button) {
 
 function demandCatalogPage() {
   const kind = state.demandCatalogKind;
-  const label = kind === 'workflow' ? '标准工作流' : catalogLabels[kind];
+  const label = kind === 'workflow' ? '任务模板配置' : catalogLabels[kind];
   const tabs = catalogTabs.map(([key, title]) =>
     `<button type="button" class="button" data-action="demand-catalog-tab" data-id="${key}" aria-pressed="${key === kind}">${title}</button>`).join('');
   const header = heading(PAGE_TITLES.demandCatalog, kind === 'workflow'
-    ? '编排常用任务的先后与并行关系，派发需求时可以直接套用。'
+    ? '配置常用的并行任务模板（可预设默认负责人和预计工时），派发需求时可以直接套用。'
     : '维护任务与需求表单中的下拉选项。') +
     `<div class="catalog-tabs" role="group" aria-label="配置类别">${tabs}</div>`;
   if (kind === 'workflow') return header + workflowPanel();
@@ -1491,20 +1491,20 @@ async function changeDemandOption(kind, operation, name) {
 
 function workflowPanel() {
   if (state.workflows === null) {
-    return panel('标准工作流', state.workflowError
+    return panel('任务模板', state.workflowError
       ? `<p class="form-error" role="alert">${text(state.workflowError)}</p>` + action('重新加载', 'workflow-load', '', 'link')
-      : '<p class="empty" role="status">正在加载标准工作流…</p>');
+      : '<p class="empty" role="status">正在加载任务模板…</p>');
   }
   const rows = state.workflows.map(row => `<tr>
     <td><button type="button" class="link" data-action="workflow-edit" data-id="${row.id}">${text(row.name)}</button></td>
     <td>${row.node_count} 个任务</td>
-    <td>${row.duration_hours}h</td>
+    <td>${row.default_pri ? priorityBadge(row.default_pri) : '<span class="muted">不预设</span>'}</td>
     <td>${row.enabled ? '<span class="tag done">启用</span>' : '<span class="tag">已停用</span>'}</td>
     <td>${row.updated_at ? text(dispatchTimeFormat.format(new Date(row.updated_at))) : '—'}</td>
     <td><div class="row-actions">${action('编辑', 'workflow-edit', row.id, 'link')}${action(row.enabled ? '停用' : '启用', 'workflow-toggle', row.id, 'link')}${action('删除', 'workflow-delete', row.id, 'link danger')}</div></td>
   </tr>`).join('');
-  return panel('标准工作流', table(['工作流名称', '任务数', '预计时长', '状态', '更新时间', '操作'], rows, '还没有标准工作流。'),
-    action('＋ 新建工作流', 'workflow-new', '', 'button primary'));
+  return panel('任务模板', table(['模板名称', '任务数', '默认优先级', '状态', '更新时间', '操作'], rows, '还没有任务模板。'),
+    action('＋ 新建模板', 'workflow-new', '', 'button primary'));
 }
 
 let workflowLoad;
@@ -1524,8 +1524,20 @@ async function loadWorkflows(force = false) {
   if (workflowLoad === pending && session === state.user && state.page === 'demandCatalog' && state.demandCatalogKind === 'workflow') render();
 }
 
+async function loadWorkflowPeople() {
+  if (!admin()) return;
+  const session = state.user;
+  try {
+    const choices = await request('/api/demand-options');
+    if (session !== state.user) return;
+    state.workflowPeople = peopleChoices(choices.people ?? []);
+    if (state.page === 'workflowEditor') render();
+  } catch { /* Keep editor usable even if people list fails to load. */ }
+}
+
 const workflowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+/* === Legacy canvas workflow editor (commented out, kept for reference) ===
 function workflowOrderClient(nodes) {
   const index = new Map(nodes.map((node, position) => [node.key, position]));
   const pending = new Map(nodes.map(node => [node.key, 0]));
@@ -1577,83 +1589,57 @@ function workflowHours(nodes) {
   return Math.round(Math.max(0, ...finish.values()) * 100) / 100;
 }
 
-function workflowNodeCard(node, letter, lettersByKey) {
-  const selected = node.key === state.workflowSelected;
-  const parents = node.predecessors.map(key => lettersByKey.get(key) ?? '?').join('、');
-  return `<button type="button" class="wf-node${selected ? ' selected' : ''}" data-action="workflow-node-select" data-id="${text(node.key)}" aria-pressed="${selected}">
-    <span class="wf-node-head"><span class="wf-letter">${text(letter)}</span><span class="wf-node-title" data-wf-card-title="${text(node.key)}">${text(node.title || '未命名任务')}</span></span>
-    <span class="wf-node-desc" data-wf-card-desc="${text(node.key)}">${text(node.desc || '还没有描述')}</span>
-    <span class="wf-node-meta"><span class="tag" data-wf-card-pri="${text(node.key)}">${text(node.pri)}</span><span class="tag" data-wf-card-hours="${text(node.key)}">${Number(node.estimated_hours) || 0}h</span>${parents ? `<span class="tag">等待 ${text(parents)}</span>` : '<span class="tag done">起点</span>'}</span>
-  </button>`;
-}
-
-function workflowNodeInspector(node, lettersByKey, draft) {
-  const letter = lettersByKey.get(node.key) ?? '';
-  const parents = node.predecessors.map(key => lettersByKey.get(key) ?? '?').join('、') || '无（起点）';
-  const children = draft.nodes.filter(item => item.predecessors.includes(node.key))
-    .map(item => lettersByKey.get(item.key) ?? '?').join('、') || '无（终点）';
-  return `<h2>任务 ${text(letter)}</h2>
-    <label>标题<input data-wf-field="title" data-wf-node="${text(node.key)}" maxlength="60" value="${text(node.title)}" placeholder="这一步做什么"></label>
-    <label>任务描述<textarea data-wf-field="desc" data-wf-node="${text(node.key)}" rows="4" maxlength="2000" placeholder="写清楚要交付什么">${text(node.desc)}</textarea></label>
-    <label>优先级<select data-wf-field="pri" data-wf-node="${text(node.key)}">${PRIORITY.map(item => {
-      const hours = PRIORITY_RESPONSE_HOURS[item];
-      return option(item, node.pri, hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
-    }).join('')}</select></label>
-    <label>预计工时（小时）<input data-wf-field="estimated_hours" data-wf-node="${text(node.key)}" type="number" min="0.01" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></label>
-    <dl class="wf-facts">
-      <div><dt>前置任务</dt><dd>${text(parents)}</dd></div>
-      <div><dt>后继任务</dt><dd>${text(children)}</dd></div>
-    </dl>
-    <p class="muted text-small">优先级表示激活后多久内必须开始规划，工时是这一步预计要干多久。</p>
-    ${action('删除这个任务', 'workflow-node-delete', node.key, 'button danger')}`;
-}
-
-function workflowTemplateInspector(draft, total) {
-  return `<h2>工作流</h2>
-    <dl class="wf-facts">
-      <div><dt>任务数</dt><dd>${draft.nodes.length} / 26</dd></div>
-      <div><dt>预计总时长</dt><dd>${total} 小时</dd></div>
-      <div><dt>派发后编号</dt><dd>STD-派发日期-当日序号 + A…Z</dd></div>
-    </dl>
-    <p class="muted text-small">点击画布上的任务来编辑它。选中后可以用上面的按钮在它后面追加，或与它同时开始。</p>`;
-}
+function workflowNodeCard(node, letter, lettersByKey) { ... }
+function workflowNodeInspector(node, lettersByKey, draft) { ... }
+function workflowTemplateInspector(draft, total) { ... }
+=== End legacy canvas workflow editor === */
 
 function workflowEditorPage() {
   const draft = state.workflowDraft;
   if (!draft) {
     return heading(PAGE_TITLES.workflowEditor, '') +
-      panel('工作流配置', '<p class="empty">没有正在编辑的工作流。</p>' + action('返回标准工作流', 'workflow-back'));
+      panel('任务模板配置', '<p class="empty">没有正在编辑的任务模板。</p>' + action('返回任务模板配置', 'workflow-back'));
   }
-  const order = workflowOrderClient(draft.nodes);
-  const depth = workflowDepths(draft.nodes);
-  const lettersByKey = new Map(order.map((key, index) => [key, workflowLetters[index] ?? '']));
-  const levels = [...new Set(depth.values())].sort((a, b) => a - b);
-  const flow = levels.map((level, index) => `${index ? '<div class="wf-link" aria-hidden="true"></div>' : ''}
-    <div class="wf-layer">${draft.nodes.filter(node => depth.get(node.key) === level)
-      .map(node => workflowNodeCard(node, lettersByKey.get(node.key), lettersByKey)).join('')}</div>`).join('');
-  const selected = draft.nodes.find(node => node.key === state.workflowSelected) ?? null;
-  const total = workflowHours(draft.nodes);
-  return heading(PAGE_TITLES.workflowEditor, '点击任务编辑属性。串行追加在这一阶段之后，会等待同一阶段的全部任务完成；并行追加与它同时开始。',
-    action('返回', 'workflow-back') + action('保存工作流', 'workflow-save', '', 'button primary')) +
+  const people = state.workflowPeople ?? [];
+  const priOptions = option('', draft.default_pri || '', '不预设（派发时选择）') + PRIORITY.map(item => {
+    const hours = PRIORITY_RESPONSE_HOURS[item];
+    return option(item, draft.default_pri || '', hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
+  }).join('');
+  const cards = draft.nodes.map((node, index) => {
+    const letter = workflowLetters[index] ?? '';
+    const selectedAssignee = node.assignee_id != null ? String(node.assignee_id) : '';
+    const missingAssignee = selectedAssignee && !people.some(person => String(person.id) === selectedAssignee);
+    const assigneeOptions = option('', selectedAssignee, '不指定（派发时选择）') +
+      (missingAssignee ? option(selectedAssignee, selectedAssignee, (node.assignee_name || '原默认负责人') + '（已不可选）') : '') +
+      people.map(person => option(String(person.id), selectedAssignee, person.label)).join('');
+    const removeBtn = draft.nodes.length > 1 ? action('删除', 'workflow-node-delete', node.key, 'link danger') : '';
+    return `<div class="tpl-card" data-tpl-node="${text(node.key)}">
+      <div class="tpl-card-head">
+        <span class="tpl-card-title"><span class="wf-letter">${text(letter)}</span><span>任务 ${index + 1}</span></span>
+        <div class="row-actions">${removeBtn}</div>
+      </div>
+      <div class="tpl-row-3">
+        <label>任务标题（必填）<input data-wf-field="title" data-wf-node="${text(node.key)}" maxlength="60" value="${text(node.title)}" placeholder="例如：样机拆机改造"></label>
+        <label>默认负责人（选填）<select data-wf-field="assignee_id" data-wf-node="${text(node.key)}">${assigneeOptions}</select></label>
+        <label>预计工时（小时，选填）<input data-wf-field="estimated_hours" data-wf-node="${text(node.key)}" type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}" placeholder="留空不预设"></label>
+      </div>
+      <label>任务描述（必填）<textarea data-wf-field="desc" data-wf-node="${text(node.key)}" rows="2" maxlength="2000" placeholder="写清楚要交付什么">${text(node.desc)}</textarea></label>
+    </div>`;
+  }).join('');
+  return heading(PAGE_TITLES.workflowEditor, '按条配置并行任务模板（可预设默认负责人和预计工时），派发需求时套用后将同时并行派发。',
+    action('返回', 'workflow-back') + action('保存模板', 'workflow-save', '', 'button primary')) +
     `<section class="panel wf-panel">
-      <div class="wf-meta">
-        <label>工作流名称<input data-wf-field="name" maxlength="60" value="${text(draft.name)}" placeholder="例如：POS 内存更换标准流程"></label>
-        <label>说明（选填）<input data-wf-field="description" maxlength="500" value="${text(draft.description)}" placeholder="这套流程适用于什么场景"></label>
+      <div class="tpl-meta">
+        <label>模板名称（必填）<input data-wf-field="name" maxlength="60" value="${text(draft.name)}" placeholder="例如：POS 样机改造测试模板"></label>
+        <label>默认优先级（选填）<select data-wf-field="default_pri">${priOptions}</select></label>
+        <label>说明（选填）<input data-wf-field="description" maxlength="500" value="${text(draft.description)}" placeholder="这套模板适用于什么场景"></label>
       </div>
-      <div class="wf-body">
-        <div class="wf-canvas">
-          <div class="wf-toolbar">
-            ${action('串行追加 · 在所在阶段之后', 'workflow-node-add-serial')}
-            ${action('并行追加 · 与选中任务同时开始', 'workflow-node-add-parallel')}
-          </div>
-          <div class="wf-flow">${flow}</div>
-        </div>
-        <aside class="wf-inspector">${selected ? workflowNodeInspector(selected, lettersByKey, draft) : workflowTemplateInspector(draft, total)}</aside>
-      </div>
+      <p class="muted text-small" style="margin:0 0 14px;">多人任务共用同一优先级与响应时限，设置优先级时请考虑到后面人员的响应时间。</p>
+      <div class="tpl-items">${cards}</div>
       <footer class="wf-footer">
-        <span>共 <b data-wf-count>${draft.nodes.length}</b> 个任务</span>
-        <span>预计总时长 <b data-wf-total>${total}</b> 小时</span>
-        <span class="muted">一个人同时承担两个并行任务时，实际并不会并行。</span>
+        ${action('＋ 添加任务', 'workflow-node-add-parallel')}
+        <span>共 <b data-wf-count>${draft.nodes.length}</b> / 26 个任务</span>
+        <span class="muted">派发后编号：WS-日期序号 + A…Z（全部并行进入待规划）</span>
       </footer>
     </section>`;
 }
@@ -1664,33 +1650,15 @@ function updateWorkflowField(input) {
   const field = input.dataset.wfField;
   if (field === 'name') { draft.name = input.value; return; }
   if (field === 'description') { draft.description = input.value; return; }
+  if (field === 'default_pri') { draft.default_pri = input.value || null; return; }
   const key = input.dataset.wfNode;
   const node = draft.nodes.find(item => item.key === key);
   if (!node) return;
-  if (field === 'title') {
-    node.title = input.value;
-    const card = content.querySelector(`[data-wf-card-title="${key}"]`);
-    if (card) card.textContent = node.title || '未命名任务';
-    return;
-  }
-  if (field === 'desc') {
-    node.desc = input.value;
-    const card = content.querySelector(`[data-wf-card-desc="${key}"]`);
-    if (card) card.textContent = node.desc || '还没有描述';
-    return;
-  }
-  if (field === 'pri') {
-    node.pri = input.value;
-    const card = content.querySelector(`[data-wf-card-pri="${key}"]`);
-    if (card) card.textContent = node.pri;
-    return;
-  }
+  if (field === 'title') { node.title = input.value; return; }
+  if (field === 'desc') { node.desc = input.value; return; }
+  if (field === 'assignee_id') { node.assignee_id = input.value ? Number(input.value) : null; return; }
   if (field === 'estimated_hours') {
-    node.estimated_hours = input.value === '' ? null : Number(input.value);
-    const card = content.querySelector(`[data-wf-card-hours="${key}"]`);
-    if (card) card.textContent = (Number(node.estimated_hours) || 0) + 'h';
-    const total = content.querySelector('[data-wf-total]');
-    if (total) total.textContent = workflowHours(draft.nodes);
+    node.estimated_hours = input.value.trim() === '' ? null : Number(input.value);
   }
 }
 
@@ -1701,32 +1669,20 @@ function nextWorkflowKey(nodes) {
   return 'n' + index;
 }
 
-function addWorkflowNode(mode) {
+function addWorkflowNode() {
   const draft = state.workflowDraft;
   if (!draft) return;
-  if (draft.nodes.length >= 26) { toast('一个工作流最多 26 个任务。'); return; }
-  const selected = draft.nodes.find(node => node.key === state.workflowSelected) ?? null;
+  if (draft.nodes.length >= 26) { toast('一个模板最多 26 个任务。'); return; }
   const key = nextWorkflowKey(draft.nodes);
-  let predecessors = [];
-  if (selected) {
-    if (mode === 'serial') {
-      // Serial append closes the whole stage, so parallel branches meet again at the next task.
-      const depth = workflowDepths(draft.nodes);
-      const level = depth.get(selected.key) ?? 0;
-      predecessors = draft.nodes.filter(node => depth.get(node.key) === level).map(node => node.key);
-    } else {
-      predecessors = [...selected.predecessors];
-    }
-  }
-  const node = {
+  draft.nodes.push({
     key,
     title: '',
     desc: '',
-    pri: '中',
-    estimated_hours: 1,
-    predecessors
-  };
-  draft.nodes.splice(selected ? draft.nodes.indexOf(selected) + 1 : draft.nodes.length, 0, node);
+    pri: draft.default_pri || '中',
+    estimated_hours: null,
+    assignee_id: null,
+    predecessors: []
+  });
   state.workflowSelected = key;
   render();
   content.querySelector(`[data-wf-field="title"][data-wf-node="${key}"]`)?.focus();
@@ -1736,12 +1692,8 @@ function deleteWorkflowNode(key) {
   const draft = state.workflowDraft;
   const node = draft?.nodes.find(item => item.key === key);
   if (!node) return;
-  if (draft.nodes.length === 1) { toast('工作流至少需要一个任务。'); return; }
+  if (draft.nodes.length === 1) { toast('模板至少需要一个任务。'); return; }
   draft.nodes = draft.nodes.filter(item => item.key !== key);
-  for (const item of draft.nodes) {
-    if (!item.predecessors.includes(key)) continue;
-    item.predecessors = [...new Set([...item.predecessors.filter(parent => parent !== key), ...node.predecessors])];
-  }
   if (state.workflowSelected === key) state.workflowSelected = draft.nodes[0]?.key ?? null;
   render();
 }
@@ -1750,27 +1702,41 @@ async function saveWorkflowDraft() {
   const draft = state.workflowDraft;
   if (!draft) return;
   const name = trimmed(draft.name);
-  if (!name) throw new Error('请填写工作流名称。');
+  if (!name) throw new Error('请填写模板名称。');
   const nodes = draft.nodes.map(node => {
     const title = trimmed(node.title);
     if (!title) throw new Error('每个任务都需要填写标题。');
     const desc = trimmed(node.desc);
     if (!desc) throw new Error(`任务「${title}」需要填写描述。`);
-    const hours = Number(node.estimated_hours);
-    if (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 || hours !== Number(hours.toFixed(2))) {
-      throw new Error(`任务「${title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
+    let hours = null;
+    if (node.estimated_hours !== null && node.estimated_hours !== undefined && node.estimated_hours !== '') {
+      hours = Number(node.estimated_hours);
+      if (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 || hours !== Number(hours.toFixed(2))) {
+        throw new Error(`任务「${title}」的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
+      }
     }
-    return { key: node.key, title, desc, pri: node.pri, estimated_hours: hours, predecessors: [...node.predecessors] };
+    const assigneeId = node.assignee_id != null && Number.isSafeInteger(Number(node.assignee_id)) && Number(node.assignee_id) > 0
+      ? Number(node.assignee_id)
+      : null;
+    return {
+      key: node.key,
+      title,
+      desc,
+      pri: draft.default_pri || '中',
+      estimated_hours: hours,
+      assignee_id: assigneeId,
+      predecessors: []
+    };
   });
   const result = await post('/api/admin/workflows/change', {
     action: draft.id ? 'update' : 'add', id: draft.id, revision: draft.revision,
-    name, description: trimmed(draft.description), nodes
+    name, description: trimmed(draft.description), default_pri: draft.default_pri || null, nodes
   });
   resourceCache.delete('workflows');
   state.workflows = result.workflows;
   state.workflowDraft = null;
   state.workflowSelected = null;
-  toast(draft.id ? '工作流已保存。' : '工作流已创建。');
+  toast(draft.id ? '任务模板已保存。' : '任务模板已创建。');
   navigate('demandCatalog');
 }
 
@@ -4094,238 +4060,264 @@ function bindPlanHours(input, preview) {
   }
 }
 
-function taskForm(demand) {
-  const isDispatch = Boolean(demand);
-  const isProjectDemand = isDispatch && isProjectDemandRow(demand);
+function dispatchDemandForm(demand) {
+  const isProjectDemand = isProjectDemandRow(demand);
   const defaultKind = isProjectDemand ? 'P' : '';
   const lockedDeviceType = isProjectDemand && demand.project_device_type ? demand.project_device_type : null;
   const defaultEstimatedHours = isProjectDemand && demand.planned_hours > 0
     ? String(Number(Number(demand.planned_hours).toFixed(2))) : '';
   const priority = taskPriority();
-  const dispatchKey = demand && crypto.randomUUID();
-  const ownerField = choiceField('负责人', 'assignee_id', { required: isDispatch });
-  const identityFields = isDispatch
-    ? ownerField
-    : `<div class="form-grid">${choiceField('项目', 'proj', { allowCustom: true })}${ownerField}</div>`;
+  const dispatchKey = crypto.randomUUID();
   const kindField = `<label>任务类型（必填）<select name="task_kind" required>
     <option value=""${defaultKind ? '' : ' selected'} disabled>请选择任务类型</option>
     ${Object.entries(TASK_KINDS).map(([value, label]) => option(value, defaultKind, label)).join('')}</select></label>`;
-  const priorityField = isDispatch
-    ? `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => {
-      const hours = PRIORITY_RESPONSE_HOURS[item];
-      return option(item, priority, hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
-    }).join('')}</select></label>`
-    : selectField('优先级', 'pri', PRIORITY, priority);
-  const defaultDeviceType = isDispatch ? (demand.project_device_type ?? null) : null;
+  const priorityField = `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => {
+    const hours = PRIORITY_RESPONSE_HOURS[item];
+    return option(item, priority, hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
+  }).join('')}</select></label>`;
+  const defaultDeviceType = demand.project_device_type ?? null;
   const deviceTypeField = lockedDeviceType
     ? `<label>设备类型<input type="text" value="${text(lockedDeviceType)}" readonly disabled></label>`
-    : taskOptionField('device_type', isDispatch);
-  const estimatedHoursField = isDispatch
-    ? field('预计工时（小时，选填）', 'estimated_hours', defaultEstimatedHours, 'type="number" min="0.01" step="0.01" inputmode="decimal"')
-    : '';
-  const modeSwitch = isDispatch
-    ? `<div class="dispatch-mode"><span class="tag start">普通派发</span>${action('改用标准工作流', 'dispatch-workflow', demand.id)}</div>`
-    : '';
-  const fields = modeSwitch + identityFields +
-    `<div class="form-grid">${kindField}${priorityField}${deviceTypeField}${estimatedHoursField}</div>` +
-    (isDispatch ? '<p class="muted text-small" data-dispatch-estimate-note style="margin:-4px 0 0;"></p>' : '') +
-    area(isDispatch ? '任务描述' : '任务描述（必填）', 'desc', demand?.descr, !isDispatch) +
+    : taskOptionField('device_type', true);
+  const templateField = `<label>套用任务模板（选填）<select name="template_id"><option value="">不使用模板（手动派发）</option></select></label>`;
+  const fields = `<div class="form-grid">${templateField}${kindField}${priorityField}${deviceTypeField}</div>
+    <p class="muted text-small" style="margin:-4px 0 0;">多人任务共用此优先级与响应时限，设置优先级时请考虑到后面人员的响应时间。预计工时选填，留空由负责人开始任务时自行填写，填写后将锁定。</p>
+    <div class="dispatch-tasks" data-dispatch-items></div>
+    <div><button type="button" class="button" data-dispatch-add>＋ 添加负责人</button></div>` +
     choiceStatus;
-  let project, owner, loadChoices;
+  let loadChoices;
+  let ownerOptions = [];
+  let loadedTemplates = [];
   let defaultOwnerApplied = false;
-  const form = modalForm(demand ? '派发任务' : '新建任务', demand ? recordCodeText(demand.code, '需求') : '', fields, async values => {
+  let rowUid = 0;
+  const rowsState = [];
+
+  const form = modalForm('派发任务', recordCodeText(demand.code, '需求'), fields, async values => {
     const formUser = state.user;
     const selectedDeviceType = lockedDeviceType ?? taskOptions.value('device_type');
-    const patch = selectedDeviceType ? { device_type: selectedDeviceType } : {};
-    if (!isDispatch) {
-      const proj = project.value();
-      if (proj !== null) patch.proj = proj;
+    if (!Object.hasOwn(TASK_KINDS, values.task_kind)) throw new Error('请选择有效的任务类型。');
+    if (!selectedDeviceType) throw new Error('请填写设备类型。');
+    if (!rowsState.length) throw new Error('请至少添加一位负责人。');
+    const items = rowsState.map((entry, index) => {
+      const label = rowsState.length > 1 ? `任务 ${workflowLetters[index] ?? index + 1}` : '任务';
+      const assigneeId = entry.owner.value();
+      if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
+        throw new Error(`请为${label}选择负责人。`);
+      }
+      const rawHours = entry.hoursInput.value.trim();
+      let estimatedHours = null;
+      if (rawHours !== '') {
+        estimatedHours = Number(rawHours);
+        if (!Number.isFinite(estimatedHours) || estimatedHours < 0.01 || estimatedHours > 9999 ||
+            estimatedHours !== Number(estimatedHours.toFixed(2))) {
+          throw new Error(`${label}的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
+        }
+      }
+      const desc = optional(entry.descInput.value);
+      if (!desc) throw new Error(`请填写${label}的任务描述。`);
+      return { assignee_id: assigneeId, estimated_hours: estimatedHours, desc };
+    });
+    const templateId = values.template_id ? Number(values.template_id) : null;
+    if (state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
+    try {
+      if (items.length === 1 && !templateId) {
+        const [first] = items;
+        const patch = {
+          device_type: selectedDeviceType,
+          pri: values.pri,
+          task_kind: values.task_kind,
+          assignee_id: first.assignee_id
+        };
+        if (first.desc !== optional(demand.descr)) patch.desc = first.desc;
+        const result = await post('/api/demands/dispatch', {
+          demandId: demand.id, dispatchKey, files: [], task: patch, estimatedHours: first.estimated_hours
+        });
+        updateRow('tasks', normalizeTask(result.task));
+        updateRow('demands', result.demand);
+      } else {
+        const result = await post('/api/demands/dispatch', {
+          demandId: demand.id,
+          dispatchKey,
+          files: [],
+          batch: {
+            task_kind: values.task_kind,
+            pri: values.pri,
+            device_type: selectedDeviceType,
+            template_id: templateId,
+            items
+          }
+        });
+        for (const task of result.tasks ?? []) updateRow('tasks', normalizeTask(task));
+        if (result.demand) updateRow('demands', result.demand);
+      }
+    } catch (error) {
+      if (error.status === 409 && loadChoices) await loadChoices().catch(() => {});
+      if (error.status === 409 && state.user) await refresh();
+      throw error;
     }
+    toast('任务已派发。');
+  }, { submit: '派发任务' });
+
+  const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, { device_type: defaultDeviceType }, ['device_type']);
+  const itemsHost = form.querySelector('[data-dispatch-items]');
+  const templateSelect = form.elements.template_id;
+  const addBtn = form.querySelector('[data-dispatch-add]');
+
+  function refreshRowHeaders() {
+    const multi = rowsState.length > 1;
+    rowsState.forEach((entry, index) => {
+      entry.titleEl.textContent = multi ? `任务 ${workflowLetters[index] ?? index + 1}` : '任务分配';
+      entry.removeBtn.hidden = !multi;
+    });
+    if (addBtn) addBtn.disabled = rowsState.length >= 26;
+  }
+
+  function addDispatchRow({ assigneeId = null, estimatedHours = '', desc = '' } = {}) {
+    if (rowsState.length >= 26) { toast('一次最多派发 26 条任务。'); return; }
+    const key = 'dispatch_owner_' + (++rowUid);
+    const card = document.createElement('div');
+    card.className = 'dispatch-task-card';
+    card.dataset.dispatchItem = key;
+    card.innerHTML = `<div class="dispatch-task-head">
+      <span data-dispatch-title>任务分配</span>
+      <button type="button" class="link danger text-small" data-dispatch-remove hidden>移除</button>
+    </div>
+    <div class="form-grid">
+      ${choiceField('负责人', key, { required: true })}
+      <label>预计工时（小时，选填）<input data-dispatch-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${text(estimatedHours ?? '')}" placeholder="留空由负责人开始任务时填写"></label>
+    </div>
+    <label>任务描述（必填）<textarea data-dispatch-desc rows="2" maxlength="10000" placeholder="写清楚这位负责人要交付什么">${text(desc ?? '')}</textarea></label>`;
+    itemsHost.appendChild(card);
+    const matched = assigneeId != null ? ownerOptions.find(opt => same(opt.value, assigneeId)) : null;
+    const owner = bindChoice(card.querySelector(`[data-choice="${key}"]`), {
+      value: matched ? matched.value : null,
+      label: matched ? matched.label : ''
+    }, { clearable: false });
+    owner.setOptions(ownerOptions);
+    const entry = {
+      card,
+      owner,
+      pendingAssigneeId: matched ? null : assigneeId,
+      hoursInput: card.querySelector('[data-dispatch-hours]'),
+      descInput: card.querySelector('[data-dispatch-desc]'),
+      titleEl: card.querySelector('[data-dispatch-title]'),
+      removeBtn: card.querySelector('[data-dispatch-remove]')
+    };
+    entry.removeBtn.addEventListener('click', () => {
+      if (rowsState.length <= 1) return;
+      const idx = rowsState.indexOf(entry);
+      if (idx !== -1) rowsState.splice(idx, 1);
+      card.remove();
+      refreshRowHeaders();
+    });
+    rowsState.push(entry);
+    refreshRowHeaders();
+    return entry;
+  }
+
+  function replaceRows(list) {
+    rowsState.length = 0;
+    itemsHost.replaceChildren();
+    for (const item of list) addDispatchRow(item);
+  }
+
+  addDispatchRow({ estimatedHours: defaultEstimatedHours, desc: demand.descr ?? '' });
+  addBtn?.addEventListener('click', () => {
+    const entry = addDispatchRow();
+    entry?.card.querySelector('input[role="combobox"]')?.focus();
+  });
+
+  templateSelect?.addEventListener('change', () => {
+    const selectedId = templateSelect.value;
+    if (!selectedId) return;
+    const tpl = loadedTemplates.find(row => String(row.id) === selectedId);
+    if (!tpl) return;
+    if (tpl.default_pri && form.elements.pri) form.elements.pri.value = tpl.default_pri;
+    replaceRows(tpl.nodes.map(node => ({
+      assigneeId: node.assignee_id ?? null,
+      estimatedHours: node.estimated_hours ?? '',
+      desc: node.title ? `${node.title}\n\n${node.desc}` : node.desc
+    })));
+  });
+
+  loadChoices = prepareFormChoices(form, ({ people, options }) => {
+    taskOptions?.setOptions(options);
+    ownerOptions = peopleChoices(people).map(({ id, label, search }) => ({ value: id, label, search }));
+    for (const entry of rowsState) {
+      entry.owner.setOptions(ownerOptions);
+      if (entry.pendingAssigneeId != null) {
+        const match = ownerOptions.find(opt => same(opt.value, entry.pendingAssigneeId));
+        if (match) entry.owner.setValue(match.value);
+        entry.pendingAssigneeId = null;
+      }
+    }
+    if (isProjectDemand && !defaultOwnerApplied && rowsState.length === 1 && rowsState[0].owner.value() === null && demand.project_npi_manager_id != null) {
+      defaultOwnerApplied = true;
+      const match = ownerOptions.find(opt => same(opt.value, demand.project_npi_manager_id));
+      if (match) rowsState[0].owner.setValue(match.value);
+    }
+  });
+
+  void request('/api/workflows').then(list => {
+    if (!dialog.open || !dialog.contains(form)) return;
+    loadedTemplates = (list.workflows ?? []).filter(row => row.enabled !== false);
+    if (!templateSelect) return;
+    templateSelect.innerHTML = option('', '', '不使用模板（手动派发）') +
+      loadedTemplates.map(row => option(String(row.id), '', `${row.name}（${row.node_count} 个任务）`)).join('');
+  }).catch(() => {});
+}
+
+function taskForm(demand) {
+  if (demand) return dispatchDemandForm(demand);
+  const priority = taskPriority();
+  const ownerField = choiceField('负责人', 'assignee_id', { required: false });
+  const identityFields = `<div class="form-grid">${choiceField('项目', 'proj', { allowCustom: true })}${ownerField}</div>`;
+  const kindField = `<label>任务类型（必填）<select name="task_kind" required>
+    <option value="" selected disabled>请选择任务类型</option>
+    ${Object.entries(TASK_KINDS).map(([value, label]) => option(value, '', label)).join('')}</select></label>`;
+  const priorityField = selectField('优先级', 'pri', PRIORITY, priority);
+  const deviceTypeField = taskOptionField('device_type', false);
+  const fields = identityFields +
+    `<div class="form-grid">${kindField}${priorityField}${deviceTypeField}</div>` +
+    area('任务描述（必填）', 'desc', '', true) +
+    choiceStatus;
+  let project, owner, loadChoices;
+  const form = modalForm('新建任务', '', fields, async values => {
+    const selectedDeviceType = taskOptions.value('device_type');
+    const patch = selectedDeviceType ? { device_type: selectedDeviceType } : {};
+    const proj = project.value();
+    if (proj !== null) patch.proj = proj;
     const desc = optional(values.desc);
-    if (!isDispatch && !desc) throw new Error('请填写任务描述。');
-    if (desc !== optional(demand?.descr)) patch.desc = desc;
+    if (!desc) throw new Error('请填写任务描述。');
+    patch.desc = desc;
     patch.pri = values.pri;
     if (!Object.hasOwn(TASK_KINDS, values.task_kind)) throw new Error('请选择有效的任务类型。');
     patch.task_kind = values.task_kind;
     const assignee = owner.value();
     if (!Number.isSafeInteger(assignee)) throw new Error('请选择负责人。');
     patch.assignee_id = assignee;
-    if (isDispatch && !patch.device_type) throw new Error('请填写设备类型。');
     try {
-      if (demand) {
-        if (state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
-        const estimatedHours = values.estimated_hours ? Number(values.estimated_hours) : null;
-        const result = await post('/api/demands/dispatch', { demandId: demand.id, dispatchKey, files: [], task: patch, estimatedHours });
-        updateRow('tasks', normalizeTask(result.task));
-        updateRow('demands', result.demand);
-      } else {
-        await applySavedTask(await saveRow('tasks', patch));
-      }
+      await applySavedTask(await saveRow('tasks', patch));
     } catch (error) {
       if (error.status === 409 && loadChoices) await loadChoices().catch(() => {});
-      if (demand && error.status === 409 && state.user) await refresh();
       throw error;
     }
-    toast(demand ? '任务已派发。' : '任务已创建。');
-  }, { submit: demand ? '派发任务' : '保存' });
-  const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, { device_type: defaultDeviceType }, ['device_type']);
-  if (isDispatch) {
-    const estInput = form.elements.estimated_hours;
-    const priSelect = form.elements.pri;
-    const noteEl = form.querySelector('[data-dispatch-estimate-note]');
-    const updateDispatchEstimateNote = () => {
-      if (!noteEl) return;
-      const raw = estInput?.value?.trim() || '';
-      if (!raw) {
-        noteEl.textContent = '预计工时选填：留空由负责人开始规划时自行填写；填写后负责人开始规划时将锁定不可修改，在负责人规划前可在任务详情中修改或留空。';
-        return;
-      }
-      const hours = Number(raw);
-      if (!Number.isFinite(hours) || hours < 0.01 || hours !== Number(hours.toFixed(2))) {
-        noteEl.textContent = '请输入有效的预计工时（最小 0.01 小时，最多两位小数）。';
-        return;
-      }
-      const now = new Date().toISOString();
-      const responseDue = taskResponseDeadline(now, priSelect?.value || priority);
-      const due = plannedCompletion(responseDue ?? now, hours);
-      noteEl.textContent = due
-        ? `${responseDue ? '如果负责人在响应截止时开始规划' : '如果负责人在派发后立即开始规划'}，预计完成时间为 ${formatPlanningTime(due)}。预计工时在开始规划后锁定。`
-        : '预计工时超出可计算范围。';
-    };
-    estInput?.addEventListener('input', updateDispatchEstimateNote);
-    priSelect?.addEventListener('change', updateDispatchEstimateNote);
-    updateDispatchEstimateNote();
-  }
-  if (!isDispatch) {
-    project = bindChoice(form.querySelector('[data-choice=proj]'), { value: null, label: '' }, { allowCustom: true });
-  }
-  owner = bindChoice(form.querySelector('[data-choice=assignee_id]'), {
-    value: demand ? null : state.user.id, label: demand ? '' : myName()
-  }, { clearable: false });
+    toast('任务已创建。');
+  }, { submit: '保存' });
+  const taskOptions = bindTaskOptions(form, { device_type: null }, ['device_type']);
+  project = bindChoice(form.querySelector('[data-choice=proj]'), { value: null, label: '' }, { allowCustom: true });
+  owner = bindChoice(form.querySelector('[data-choice=assignee_id]'), { value: state.user.id, label: myName() }, { clearable: false });
   loadChoices = prepareFormChoices(form, ({ people, options }) => {
     project?.setOptions(catalogChoiceEntries(options.proj));
     taskOptions?.setOptions(options);
     const choices = peopleChoices(people);
     owner.setOptions(choices.map(({ id, label, search }) => ({ value: id, label, search })));
-    if (isProjectDemand && !defaultOwnerApplied && owner.value() === null && demand.project_npi_manager_id != null) {
-      defaultOwnerApplied = true;
-      const match = people.find(person => same(person.id, demand.project_npi_manager_id));
-      if (match) owner.setValue(match.id);
-    }
   });
 }
 
-async function workflowDispatchForm(demand) {
-  if (!admin()) return;
-  const description = recordCodeText(demand.code, '需求');
-  modal('派发任务', description, '<p class="empty">正在加载标准工作流…</p>');
-  let workflows = [];
-  let people = [];
-  try {
-    const [list, choices] = await Promise.all([request('/api/workflows'), request('/api/demand-options')]);
-    workflows = (list.workflows ?? []).filter(row => row.enabled !== false);
-    people = choices.people ?? [];
-  } catch (error) {
-    if (dialog.open) {
-      modal('派发任务', description, `<p class="form-error" role="alert">${text(error.message)}</p>
-        <div class="dialog-actions">${action('改用普通派发', 'dispatch-normal', demand.id)}</div>`);
-    }
-    return;
-  }
-  if (!dialog.open) return;
-  if (!workflows.length) {
-    modal('派发任务', description, `<p class="empty">还没有可用的标准工作流。</p>
-      <div class="dialog-actions">${action('改用普通派发', 'dispatch-normal', demand.id)}</div>`);
-    return;
-  }
-  const dispatchKey = crypto.randomUUID();
-  const sortedPeople = peopleChoices(people);
-  const fields = `<div class="dispatch-mode"><span class="tag start">标准工作流</span>${action('改用普通派发', 'dispatch-normal', demand.id)}</div>
-    <label>标准工作流（必填）<select name="template_id" required>${workflows.map(row =>
-      option(row.id, workflows[0].id, `${row.name}（${row.node_count} 个任务 · ${row.duration_hours}h）`)).join('')}</select></label>
-    <div class="wf-dispatch-wrap"><table class="wf-dispatch"><thead><tr>
-      <th scope="col">步骤</th><th scope="col">任务</th><th scope="col">负责人 <button type="button" class="link text-small" data-wf-copy-assignee style="font-weight:500;margin-left:4px;" hidden>同首步</button></th><th scope="col">优先级</th><th scope="col">工时</th><th scope="col">描述</th>
-    </tr></thead><tbody data-wf-rows></tbody></table></div>
-    <p class="muted text-small">只有没有前置的任务会在派发后立即开始计时；其余任务在前置全部完成后才转入待规划。任务类型固定为工作任务，项目和设备类型取自需求。</p>`;
-  const form = modalForm('派发任务', description, fields, async values => {
-    const session = state.user;
-    const rows = [...form.querySelectorAll('[data-wf-row]')];
-    const nodes = rows.map(row => {
-      const rawAssignee = row.querySelector('[data-wf-assignee]').value;
-      const rawHours = row.querySelector('[data-wf-hours]').value.trim();
-      return {
-        key: row.dataset.wfRow,
-        assignee_id: rawAssignee ? Number(rawAssignee) : NaN,
-        pri: row.querySelector('[data-wf-pri]').value,
-        estimated_hours: rawHours === '' ? null : Number(rawHours),
-        desc: row.querySelector('[data-wf-desc]').value
-      };
-    });
-    if (nodes.some(node => !Number.isSafeInteger(node.assignee_id) || node.assignee_id < 1)) {
-      throw new Error('请为每个任务选择负责人。');
-    }
-    if (nodes.some(node => node.estimated_hours != null && (!Number.isFinite(node.estimated_hours) ||
-        node.estimated_hours < 0.01 || node.estimated_hours > 9999 ||
-        node.estimated_hours !== Number(node.estimated_hours.toFixed(2))))) {
-      throw new Error('请填写有效的预计工时（0.01–9999 小时，最多两位小数）。');
-    }
-    if (nodes.some(node => !trimmed(node.desc))) throw new Error('请为每个任务填写描述。');
-    if (state.user !== session || !dialog.open || !dialog.contains(form)) return false;
-    try {
-      const result = await post('/api/demands/dispatch', {
-        demandId: demand.id, dispatchKey, files: [], workflow: { template_id: Number(values.template_id), nodes }
-      });
-      for (const task of result.tasks ?? []) updateRow('tasks', normalizeTask(task));
-      if (result.demand) updateRow('demands', result.demand);
-      toast('任务已派发。');
-    } catch (error) {
-      if (error.status === 409) {
-        resourceCache.delete('workflows');
-        if (state.user) await refresh();
-      }
-      throw error;
-    }
-  }, { submit: '派发任务' });
-  const templateSelect = form.querySelector('[name="template_id"]');
-  const rowsHost = form.querySelector('[data-wf-rows]');
-  const copyAssigneeBtn = form.querySelector('[data-wf-copy-assignee]');
-  const renderRows = () => {
-    const prevAssignees = [...rowsHost.querySelectorAll('[data-wf-assignee]')].map(sel => sel.value);
-    const template = workflows.find(row => String(row.id) === templateSelect.value) ?? workflows[0];
-    const byKey = new Map(template.nodes.map(node => [node.key, node]));
-    const ordered = template.nodes.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
-    if (copyAssigneeBtn) copyAssigneeBtn.hidden = ordered.length < 2;
-    rowsHost.innerHTML = ordered.map((node, index) => {
-      const selectedAssignee = prevAssignees[index] || '';
-      return `<tr data-wf-row="${text(node.key)}">
-      <td class="wf-step">${text(node.letter)}</td>
-      <td><strong>${text(node.title)}</strong><div class="muted text-small">${node.predecessors.length
-        ? '等待 ' + node.predecessors.map(key => byKey.get(key)?.letter ?? '?').join('、')
-        : '起点'}</div></td>
-      <td><select data-wf-assignee>${option('', selectedAssignee, '请选择')}${sortedPeople.map(person => option(String(person.id), selectedAssignee, person.label)).join('')}</select></td>
-      <td><select data-wf-pri>${PRIORITY.map(item => option(item, node.pri)).join('')}</select></td>
-      <td><input data-wf-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></td>
-      <td><textarea data-wf-desc rows="2" maxlength="2000">${text(node.desc)}</textarea></td>
-    </tr>`;
-    }).join('');
-  };
-  copyAssigneeBtn?.addEventListener('click', () => {
-    const selects = [...rowsHost.querySelectorAll('[data-wf-assignee]')];
-    const firstVal = selects[0]?.value;
-    if (!firstVal) {
-      toast('请先选择第 1 步的负责人。');
-      selects[0]?.focus();
-      return;
-    }
-    const rest = selects.slice(1);
-    const hasEmpty = rest.some(sel => !sel.value);
-    for (const sel of rest) {
-      if (!hasEmpty || !sel.value) sel.value = firstVal;
-    }
-  });
-  templateSelect.addEventListener('change', renderRows);
-  renderRows();
-}
+/* === Legacy separate workflow dispatch modal (commented out, replaced by unified dispatchDemandForm) ===
+async function workflowDispatchForm(demand) { ... }
+=== End legacy workflow dispatch modal === */
 
 function inlineChoiceControl(label, key, { allowCustom = true } = {}) {
   const list = `<ul id="choices-${key}" class="choice-list" role="listbox" aria-label="${label}" hidden></ul>`;
@@ -5303,10 +5295,12 @@ const actions = {
   },
   'task-transfer': taskDetailLoader(task => taskTransferForm(task.id)),
   'demand-new': () => demandForm(), 'demand-detail': demandDetail,
+  /* Legacy separate workflow dispatch action (commented out)
   'dispatch-workflow': id => {
     const demand = getRow('demands', id);
     if (demand) void workflowDispatchForm(demand);
   },
+  */
   'dispatch-normal': id => {
     const demand = getRow('demands', id);
     if (demand) taskForm(demand);
@@ -5363,22 +5357,25 @@ const actions = {
   'workflow-new': () => {
     if (!admin()) return;
     state.workflowDraft = {
-      id: null, revision: null, name: '', description: '',
-      nodes: [{ key: 'n1', title: '', desc: '', pri: '中', estimated_hours: 1, predecessors: [] }]
+      id: null, revision: null, name: '', description: '', default_pri: null,
+      nodes: [{ key: 'n1', title: '', desc: '', pri: '中', estimated_hours: null, assignee_id: null, predecessors: [] }]
     };
     state.workflowSelected = 'n1';
     navigate('workflowEditor');
+    void loadWorkflowPeople();
   },
   'workflow-edit': id => {
     const row = (state.workflows ?? []).find(item => same(item.id, id));
     if (!row) return;
     state.workflowDraft = {
-      id: row.id, revision: row.revision, name: row.name, description: row.description ?? '',
+      id: row.id, revision: row.revision, name: row.name, description: row.description ?? '', default_pri: row.default_pri ?? null,
       nodes: row.nodes.map(node => ({ key: node.key, title: node.title, desc: node.desc, pri: node.pri,
-        estimated_hours: node.estimated_hours, predecessors: [...node.predecessors] }))
+        estimated_hours: node.estimated_hours ?? null, assignee_id: node.assignee_id ?? null, assignee_name: node.assignee_name ?? null,
+        predecessors: [] }))
     };
     state.workflowSelected = row.nodes[0]?.key ?? null;
     navigate('workflowEditor');
+    void loadWorkflowPeople();
   },
   'workflow-toggle': async id => {
     const row = (state.workflows ?? []).find(item => same(item.id, id));
@@ -5387,17 +5384,17 @@ const actions = {
     resourceCache.delete('workflows');
     state.workflows = result.workflows;
     render();
-    toast(row.enabled ? '工作流已停用。' : '工作流已启用。');
+    toast(row.enabled ? '任务模板已停用。' : '任务模板已启用。');
   },
   'workflow-delete': id => {
     const row = (state.workflows ?? []).find(item => same(item.id, id));
     if (!row) return;
-    confirmDelete('删除工作流', '确定删除「' + row.name + '」？已经派发出去的任务不受影响。', async () => {
+    confirmDelete('删除任务模板', '确定删除「' + row.name + '」？已经派发出去的任务不受影响。', async () => {
       const result = await post('/api/admin/workflows/change', { action: 'remove', id: row.id });
       resourceCache.delete('workflows');
       state.workflows = result.workflows;
       render();
-      toast('工作流已删除。');
+      toast('任务模板已删除。');
     });
   },
   'workflow-back': () => navigate('demandCatalog'),
@@ -5475,6 +5472,7 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.workflowError = '';
   state.workflowDraft = null;
   state.workflowSelected = null;
+  state.workflowPeople = [];
   state.projectCatalog = null;
   state.projectCatalogError = '';
   state.projectDetail = null;

@@ -454,3 +454,64 @@ test('workflow batch members have read-only access to sibling tasks and delivery
   assert.deepEqual(records.query(outsider, { table: 'tasks', op: 'select', eq: ['id', first.id] }).data, []);
   assert.throws(() => records.attachmentForDownload(outsider, first.id, deliveryFileId), /没有这份可下载的文件/);
 });
+
+test('parallel batch dispatch creates WS-coded tasks all in 待规划 with shared priority and optional estimates', t => {
+  const { records } = fixture(t);
+  const tpl = records.changeWorkflowTemplate(dispatcher, {
+    action: 'add',
+    name: '样机并行模板',
+    description: '',
+    default_pri: '高',
+    nodes: [
+      { key: 'n1', title: '改造', desc: '改造说明', estimated_hours: 4, assignee_id: alice.id, predecessors: [] },
+      { key: 'n2', title: '测试', desc: '测试说明', estimated_hours: null, assignee_id: bob.id, predecessors: [] }
+    ]
+  }).workflow;
+  const source = demand(records);
+  const key = randomUUID();
+  const dispatched = records.dispatchDemand(dispatcher, {
+    demandId: source.id,
+    dispatchKey: key,
+    files: [],
+    batch: {
+      task_kind: 'W',
+      pri: '高',
+      device_type: 'POS',
+      template_id: tpl.id,
+      items: [
+        { assignee_id: alice.id, estimated_hours: 4, desc: '改造\n\n改造说明' },
+        { assignee_id: bob.id, estimated_hours: null, desc: '测试\n\n测试说明' }
+      ]
+    }
+  });
+
+  assert.equal(dispatched.tasks.length, 2);
+  assert.deepEqual(dispatched.tasks.map(row => row.code), ['WS-20261201001A', 'WS-20261201001B']);
+  assert.deepEqual(dispatched.tasks.map(row => row.status), ['待规划', '待规划']);
+  assert.deepEqual(dispatched.tasks.map(row => row.pri), ['高', '高']);
+  assert.deepEqual(dispatched.tasks.map(row => row.estimated_hours), [4, null]);
+  assert.equal(dispatched.tasks[0].workflow_batch_id, dispatched.tasks[1].workflow_batch_id);
+  assert.ok(dispatched.tasks[0].response_due_at);
+  assert.ok(dispatched.tasks[1].response_due_at);
+
+  // Idempotent retry returns the same tasks in order.
+  const retry = records.dispatchDemand(dispatcher, {
+    demandId: source.id,
+    dispatchKey: key,
+    files: [],
+    batch: {
+      task_kind: 'W',
+      pri: '高',
+      device_type: 'POS',
+      template_id: tpl.id,
+      items: [
+        { assignee_id: alice.id, estimated_hours: 4, desc: '改造\n\n改造说明' },
+        { assignee_id: bob.id, estimated_hours: null, desc: '测试\n\n测试说明' }
+      ]
+    }
+  });
+  assert.deepEqual(retry.tasks.map(row => row.id), dispatched.tasks.map(row => row.id));
+
+  // Sibling read-only access works across the WS batch.
+  assert.equal(records.query(bob, { table: 'tasks', op: 'select', eq: ['id', dispatched.tasks[0].id] }).data[0].code, 'WS-20261201001A');
+});

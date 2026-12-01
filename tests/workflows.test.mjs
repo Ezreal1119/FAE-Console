@@ -80,3 +80,27 @@ test('creates, updates, toggles and soft deletes a workflow with revision checks
   changeWorkflow(db, user, { action: 'remove', id: toggled.id });
   assert.equal(listWorkflows(db).length, 0);
 });
+
+test('allows optional estimated_hours, default assignee, and template default priority', () => {
+  const db = {
+    workflowTemplates: [],
+    seq: { workflow: 1 },
+    profiles: [{ owner_id: 2, display_name: '张三', status: '在职' }]
+  };
+  const created = changeWorkflow(db, user, {
+    action: 'add',
+    name: '并行模板',
+    description: '多任务模板',
+    default_pri: '高',
+    nodes: [
+      { key: 'n1', title: '步骤1', desc: '说明1', estimated_hours: null, assignee_id: 2, predecessors: [] },
+      { key: 'n2', title: '步骤2', desc: '说明2', estimated_hours: 3.5, assignee_id: null, predecessors: [] }
+    ]
+  });
+  assert.equal(created.default_pri, '高');
+  assert.equal(created.nodes[0].estimated_hours, null);
+  assert.equal(created.nodes[0].assignee_id, 2);
+  assert.equal(created.nodes[1].estimated_hours, 3.5);
+  assert.equal(created.nodes[1].assignee_id, null);
+  assert.equal(listWorkflows(db)[0].nodes[0].assignee_name, '张三');
+});

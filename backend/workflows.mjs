@@ -23,6 +23,7 @@ function optionalText(value, limit) {
 }
 
 function cleanHours(value, message) {
+  if (value === null || value === undefined || value === '') return null;
   const hours = Number(value);
   if (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 || hours !== Number(hours.toFixed(2))) {
     throw new RequestError(400, message);
@@ -30,22 +31,32 @@ function cleanHours(value, message) {
   return hours;
 }
 
+function cleanAssigneeId(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id < 1) throw new RequestError(400, '默认负责人编号无效。');
+  return id;
+}
+
 function cleanNode(node) {
   if (!node || typeof node !== 'object' || Array.isArray(node)) {
-    throw new RequestError(400, '工作流任务格式无效。');
+    throw new RequestError(400, '任务模板条目格式无效。');
   }
   const key = typeof node.key === 'string' ? node.key.trim() : '';
-  if (!nodeKeyPattern.test(key)) throw new RequestError(400, '工作流任务编号无效，请重新打开后再保存。');
+  if (!nodeKeyPattern.test(key)) throw new RequestError(400, '任务模板条目编号无效，请重新打开后再保存。');
   const title = requiredText(node.title, nodeTitleLimit, '请为每个任务填写标题，最多 60 字。');
   const description = requiredText(node.desc, nodeDescriptionLimit, `任务「${title}」需要填写描述，最多 2000 字。`);
-  if (!TASK_PRIORITIES.includes(node.pri)) throw new RequestError(400, `请为任务「${title}」选择优先级。`);
+  const pri = node.pri == null || node.pri === '' ? '中' : node.pri;
+  if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, `请为任务「${title}」选择优先级。`);
   const hours = cleanHours(node.estimated_hours, `任务「${title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
+  const assigneeId = cleanAssigneeId(node.assignee_id);
   return {
     key,
     title,
     desc: description,
-    pri: node.pri,
+    pri,
     estimated_hours: hours,
+    assignee_id: assigneeId,
     predecessors: Array.isArray(node.predecessors) ? node.predecessors.map(String) : []
   };
 }
@@ -115,36 +126,49 @@ export function workflowCriticalHours(nodes) {
 }
 
 export function normalizeWorkflow(input) {
-  const name = requiredText(input?.name, nameLimit, '请填写工作流名称，最多 60 字。');
+  const name = requiredText(input?.name, nameLimit, '请填写模板名称，最多 60 字。');
   const description = optionalText(input?.description, descriptionLimit);
+  const rawPri = input?.default_pri;
+  let defaultPri = null;
+  if (rawPri !== undefined && rawPri !== null && rawPri !== '') {
+    if (!TASK_PRIORITIES.includes(rawPri)) throw new RequestError(400, '请选择有效的默认优先级。');
+    defaultPri = rawPri;
+  }
   const source = input?.nodes;
-  if (!Array.isArray(source) || !source.length) throw new RequestError(400, '工作流至少需要一个任务。');
+  if (!Array.isArray(source) || !source.length) throw new RequestError(400, '模板至少需要一个任务。');
   if (source.length > MAX_WORKFLOW_NODES) {
-    throw new RequestError(400, `一个工作流最多 ${MAX_WORKFLOW_NODES} 个任务，编号字母只到 Z。`);
+    throw new RequestError(400, `一个模板最多 ${MAX_WORKFLOW_NODES} 个任务，编号字母只到 Z。`);
   }
   const nodes = source.map(cleanNode);
   validateDependencies(nodes);
   if (workflowOrder(nodes).length !== nodes.length) {
     throw new RequestError(400, '工作流存在循环依赖，请重新调整任务顺序。');
   }
-  return { name, description, nodes };
+  return { name, description, default_pri: defaultPri, nodes };
 }
 
-export function publicWorkflow(row) {
+export function publicWorkflow(row, db = null) {
   const nodes = row.nodes ?? [];
   const order = workflowOrder(nodes);
   const marks = new Map(order.map((key, position) => [key, letters[position] ?? '']));
+  const names = db ? new Map((db.profiles ?? []).map(p => [p.owner_id, p.status === '已离职' ? null : p.display_name])) : null;
   return {
     id: row.id,
     name: row.name,
     description: row.description ?? '',
+    default_pri: row.default_pri ?? null,
     enabled: row.enabled !== false,
     revision: row.revision,
     created_at: row.created_at,
     updated_at: row.updated_at,
     node_count: nodes.length,
     duration_hours: workflowCriticalHours(nodes),
-    nodes: nodes.map(node => ({ ...node, letter: marks.get(node.key) ?? '' }))
+    nodes: nodes.map(node => ({
+      ...node,
+      assignee_id: node.assignee_id ?? null,
+      assignee_name: node.assignee_id != null && names ? (names.get(node.assignee_id) ?? null) : null,
+      letter: marks.get(node.key) ?? ''
+    }))
   };
 }
 
@@ -153,7 +177,7 @@ export function listWorkflows(db) {
     .filter(row => !row.deleted_at)
     .slice()
     .sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')) || b.id - a.id)
-    .map(publicWorkflow);
+    .map(row => publicWorkflow(row, db));
 }
 
 export function changeWorkflow(db, user, input = {}) {

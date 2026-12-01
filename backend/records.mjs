@@ -152,17 +152,19 @@ function assignCode(sequences, record, prefix, fallback) {
   record.code = `${prefix}-${date}${String(next).padStart(3, '0')}`;
 }
 
-// One standard workflow batch shares a STD- base code; each node appends its letter.
+// One multi-task batch shares a base code (WS- for parallel task batches, STD- for legacy workflows);
+// each task appends its A–Z letter.
 const workflowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-function nextWorkflowCode(db) {
+function nextWorkflowCode(db, prefix = 'STD') {
   const parts = recordCodeDate.formatToParts(Date.now());
   const part = type => parts.find(item => item.type === type)?.value ?? '';
   const date = part('year') + part('month') + part('day');
+  const key = prefix === 'STD' ? date : `${prefix}:${date}`;
   db.workflowCodeSequences ??= {};
-  const next = (db.workflowCodeSequences[date] ?? 0) + 1;
-  db.workflowCodeSequences[date] = next;
-  return `STD-${date}${String(next).padStart(3, '0')}`;
+  const next = (db.workflowCodeSequences[key] ?? 0) + 1;
+  db.workflowCodeSequences[key] = next;
+  return `${prefix}-${date}${String(next).padStart(3, '0')}`;
 }
 
 function taskKind(payload) {
@@ -1472,6 +1474,115 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     return { tasks: created };
   }
 
+  function dispatchTaskBatch(db, user, demandId, dispatchKey, input) {
+    const source = db.demands.find(row => row.id === demandId);
+    if (!source) throw new RequestError(404, '未找到此需求。');
+    if (demandApprovalStatus(source) !== 'approved') throw new RequestError(409, '该需求尚未审批通过，暂不能派发。');
+    if (!canDispatchDemand(db, user, source)) throw new RequestError(403, '只有委托派发人或审批管理员可以派发此需求。');
+    const existing = db.tasks.filter(row => row.demand_id === demandId);
+    if (existing.length) {
+      if (existing.every(row => row.creator_id === user.id && row.dispatch_key === dispatchKey)) {
+        return {
+          tasks: existing.slice().sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id)
+        };
+      }
+      throw new RequestError(409, '这条需求已经派发。');
+    }
+    if (!input || typeof input !== 'object') throw new RequestError(400, '派发内容无效。');
+    const kind = taskKind(input);
+    const pri = normalizeTaskPriority(optionalText(input.pri, fields.tasks.pri));
+    if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, '请选择优先级。');
+    const project = resolveProjectForRecord(db, source.project_id ?? source.source_project_id, source.proj);
+    const deviceType = optionalText(input.device_type, fields.tasks.device_type) ?? project?.device_type ?? source.device_type ?? null;
+    if (!deviceType) throw new RequestError(400, '请填写设备类型。');
+    const rawItems = Array.isArray(input.items) ? input.items : [];
+    if (!rawItems.length) throw new RequestError(400, '请至少添加一位负责人。');
+    if (rawItems.length > workflowLetters.length) {
+      throw new RequestError(400, `一次最多派发 ${workflowLetters.length} 条任务。`);
+    }
+    const items = rawItems.map((item, index) => {
+      const label = `第 ${index + 1} 条任务`;
+      const assigneeId = Number(item?.assignee_id);
+      if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
+        throw new RequestError(400, `请为${label}选择负责人。`);
+      }
+      const hours = item?.estimated_hours;
+      if (hours != null && (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 ||
+          hours !== Number(hours.toFixed(2)) || !plannedCompletion(now(), hours))) {
+        throw new RequestError(400, `${label}的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
+      }
+      const desc = optionalText(item?.desc, 10000);
+      if (!desc) throw new RequestError(400, `请填写${label}的任务描述。`);
+      return { assignee_id: assigneeId, estimated_hours: hours ?? null, desc };
+    });
+    const templateId = Number(input.template_id);
+    const template = Number.isSafeInteger(templateId) && templateId > 0
+      ? (db.workflowTemplates ?? []).find(row => row.id === templateId && !row.deleted_at) ?? null
+      : null;
+    const baseCode = nextWorkflowCode(db, 'WS');
+    const batchId = randomUUID();
+    const created = [];
+    items.forEach((item, index) => {
+      const patch = newTaskPatch(cleanFields('tasks', {
+        assignee_id: item.assignee_id,
+        proj: source.proj ?? null,
+        device_type: deviceType,
+        pri,
+        desc: item.desc,
+        estimated_hours: item.estimated_hours
+      }));
+      const row = insertRecord(db, user, 'tasks', patch, recordTaskChange, {
+        code: baseCode + workflowLetters[index],
+        demand_id: demandId,
+        project_id: source.project_id ?? source.source_project_id ?? null,
+        project_type: source.project_type ?? null,
+        task_kind: kind,
+        requirement_owner_id: source.creator_id ?? source.owner_id,
+        dispatch_key: dispatchKey,
+        workflow_batch_id: batchId,
+        workflow_template_id: template?.id ?? null,
+        workflow_node_key: 'n' + (index + 1),
+        workflow_predecessors: []
+      }).row;
+      row.initial_receiver_id = row.assignee_id;
+      row.initial_receiver_name = row.owner_name;
+      created.push(row);
+    });
+    const actorName = displayName(db, user);
+    const templatePart = template ? `按任务模板「${template.name}」` : '';
+    created.forEach((row, index) => {
+      appendTaskHistory(db, user, row.id,
+        `从需求${templatePart}派发任务（${row.code}，第 ${index + 1}/${created.length} 项，负责人：${row.owner_name || '未分配'}）`);
+      if (!validId(row.assignee_id) || row.assignee_id === user.id) return;
+      notifyUsers(db, [row.assignee_id], {
+        category: 'task_notice',
+        event: 'assigned',
+        title: `收到新任务：${row.code}`,
+        body: `${actorName} 将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}${templatePart}派发给你，任务编号：${row.code}。${taskResponseNotice(row)}`,
+        actor_name: actorName,
+        target_type: 'task',
+        target_id: row.id
+      });
+    });
+    const approverId = demandApproverId(db, source);
+    if (validId(approverId) && approverId !== user.id &&
+        !(created.length === 1 && created[0].assignee_id === approverId)) {
+      const codeLabel = created.length > 1
+        ? `${baseCode}A–${workflowLetters[created.length - 1]}（共 ${created.length} 个任务）`
+        : created[0].code;
+      notifyUsers(db, [approverId], {
+        category: 'task_notice',
+        event: 'dispatched',
+        title: `委托需求已派发：${source.code}`,
+        body: `${actorName} 已将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}${templatePart}派发，任务编号：${codeLabel}。`,
+        actor_name: actorName,
+        target_type: 'demand',
+        target_id: source.id
+      });
+    }
+    return { tasks: created };
+  }
+
   function activateWorkflowSuccessors(db, batchId, actorName) {
     if (!batchId) return [];
     const batch = db.tasks.filter(task => task.workflow_batch_id === batchId);
@@ -2340,9 +2451,18 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { task: publicTask(store.read(), user, row) };
     },
 
-    dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours, workflow }) {
+    dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours, workflow, batch }) {
       const id = recordId(demandId);
       if (typeof dispatchKey !== 'string' || !/^[a-f0-9-]{36}$/.test(dispatchKey)) throw new RequestError(400, '派发编号无效。');
+      if (batch) {
+        const { tasks } = store.update(db => dispatchTaskBatch(db, user, id, dispatchKey, batch));
+        const db = store.read();
+        const demand = db.demands.find(row => row.id === id);
+        return {
+          tasks: tasks.map(row => publicTask(db, user, row, demand)),
+          demand: publicRecord(db, user, 'demands', demand)
+        };
+      }
       if (workflow) {
         const { tasks } = store.update(db => dispatchWorkflowBatch(db, user, id, dispatchKey, workflow));
         const db = store.read();
