@@ -1511,9 +1511,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           hours !== Number(hours.toFixed(2)) || !plannedCompletion(now(), hours))) {
         throw new RequestError(400, `${label}的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
       }
+      const title = optionalText(item?.title, 60);
       const desc = optionalText(item?.desc, 10000);
       if (!desc) throw new RequestError(400, `请填写${label}的任务描述。`);
-      return { assignee_id: assigneeId, estimated_hours: hours ?? null, desc };
+      return { assignee_id: assigneeId, estimated_hours: hours ?? null, desc: title ? `【${title}】${desc}` : desc };
     });
     const templateId = Number(input.template_id);
     const template = Number.isSafeInteger(templateId) && templateId > 0

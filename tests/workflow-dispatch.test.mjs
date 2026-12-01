@@ -479,8 +479,8 @@ test('parallel batch dispatch creates WS-coded tasks all in 待规划 with share
       device_type: 'POS',
       template_id: tpl.id,
       items: [
-        { assignee_id: alice.id, estimated_hours: 4, desc: '改造\n\n改造说明' },
-        { assignee_id: bob.id, estimated_hours: null, desc: '测试\n\n测试说明' }
+        { title: '改造', assignee_id: alice.id, estimated_hours: 4, desc: '改造说明' },
+        { title: '测试', assignee_id: bob.id, estimated_hours: null, desc: '测试说明' }
       ]
     }
   });
@@ -490,6 +490,7 @@ test('parallel batch dispatch creates WS-coded tasks all in 待规划 with share
   assert.deepEqual(dispatched.tasks.map(row => row.status), ['待规划', '待规划']);
   assert.deepEqual(dispatched.tasks.map(row => row.pri), ['高', '高']);
   assert.deepEqual(dispatched.tasks.map(row => row.estimated_hours), [4, null]);
+  assert.deepEqual(dispatched.tasks.map(row => row.desc), ['【改造】改造说明', '【测试】测试说明']);
   assert.equal(dispatched.tasks[0].workflow_batch_id, dispatched.tasks[1].workflow_batch_id);
   assert.ok(dispatched.tasks[0].response_due_at);
   assert.ok(dispatched.tasks[1].response_due_at);

@@ -4115,7 +4115,7 @@ function dispatchDemandForm(demand) {
       }
       const desc = optional(entry.descInput.value);
       if (!desc) throw new Error(`请填写${label}的任务描述。`);
-      return { assignee_id: assigneeId, estimated_hours: estimatedHours, desc };
+      return { title: entry.title || null, assignee_id: assigneeId, estimated_hours: estimatedHours, desc };
     });
     const templateId = values.template_id ? Number(values.template_id) : null;
     if (state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
@@ -4165,14 +4165,18 @@ function dispatchDemandForm(demand) {
 
   function refreshRowHeaders() {
     const multi = rowsState.length > 1;
+    const atLimit = rowsState.length >= 26;
     rowsState.forEach((entry, index) => {
-      entry.titleEl.textContent = multi ? `任务 ${workflowLetters[index] ?? index + 1}` : '任务分配';
+      const letter = workflowLetters[index] ?? String(index + 1);
+      const base = multi || entry.title ? `任务 ${letter}` : '任务分配';
+      entry.titleEl.textContent = entry.title ? `${base}：${entry.title}` : base;
       entry.removeBtn.hidden = !multi;
+      entry.copyBtn.disabled = atLimit;
     });
-    if (addBtn) addBtn.disabled = rowsState.length >= 26;
+    if (addBtn) addBtn.disabled = atLimit;
   }
 
-  function addDispatchRow({ assigneeId = null, estimatedHours = '', desc = '' } = {}) {
+  function addDispatchRow({ title = '', assigneeId = null, estimatedHours = '', desc = '' } = {}, insertAfter = null) {
     if (rowsState.length >= 26) { toast('一次最多派发 26 条任务。'); return; }
     const key = 'dispatch_owner_' + (++rowUid);
     const card = document.createElement('div');
@@ -4180,14 +4184,18 @@ function dispatchDemandForm(demand) {
     card.dataset.dispatchItem = key;
     card.innerHTML = `<div class="dispatch-task-head">
       <span data-dispatch-title>任务分配</span>
-      <button type="button" class="link danger text-small" data-dispatch-remove hidden>移除</button>
+      <div class="row-actions">
+        <button type="button" class="link text-small" data-dispatch-copy>复制</button>
+        <button type="button" class="link danger text-small" data-dispatch-remove hidden>移除</button>
+      </div>
     </div>
     <div class="form-grid">
       ${choiceField('负责人', key, { required: true })}
       <label>预计工时（小时，选填）<input data-dispatch-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${text(estimatedHours ?? '')}" placeholder="留空由负责人开始任务时填写"></label>
     </div>
     <label>任务描述（必填）<textarea data-dispatch-desc rows="2" maxlength="10000" placeholder="写清楚这位负责人要交付什么">${text(desc ?? '')}</textarea></label>`;
-    itemsHost.appendChild(card);
+    if (insertAfter) insertAfter.card.after(card);
+    else itemsHost.appendChild(card);
     const matched = assigneeId != null ? ownerOptions.find(opt => same(opt.value, assigneeId)) : null;
     const owner = bindChoice(card.querySelector(`[data-choice="${key}"]`), {
       value: matched ? matched.value : null,
@@ -4196,13 +4204,24 @@ function dispatchDemandForm(demand) {
     owner.setOptions(ownerOptions);
     const entry = {
       card,
+      title: title || '',
       owner,
       pendingAssigneeId: matched ? null : assigneeId,
       hoursInput: card.querySelector('[data-dispatch-hours]'),
       descInput: card.querySelector('[data-dispatch-desc]'),
       titleEl: card.querySelector('[data-dispatch-title]'),
+      copyBtn: card.querySelector('[data-dispatch-copy]'),
       removeBtn: card.querySelector('[data-dispatch-remove]')
     };
+    entry.copyBtn.addEventListener('click', () => {
+      const copied = addDispatchRow({
+        title: entry.title,
+        assigneeId: null,
+        estimatedHours: entry.hoursInput.value.trim(),
+        desc: entry.descInput.value
+      }, entry);
+      copied?.card.querySelector('input[role="combobox"]')?.focus();
+    });
     entry.removeBtn.addEventListener('click', () => {
       if (rowsState.length <= 1) return;
       const idx = rowsState.indexOf(entry);
@@ -4210,7 +4229,12 @@ function dispatchDemandForm(demand) {
       card.remove();
       refreshRowHeaders();
     });
-    rowsState.push(entry);
+    if (insertAfter) {
+      const idx = rowsState.indexOf(insertAfter);
+      rowsState.splice(idx === -1 ? rowsState.length : idx + 1, 0, entry);
+    } else {
+      rowsState.push(entry);
+    }
     refreshRowHeaders();
     return entry;
   }
@@ -4234,9 +4258,10 @@ function dispatchDemandForm(demand) {
     if (!tpl) return;
     if (tpl.default_pri && form.elements.pri) form.elements.pri.value = tpl.default_pri;
     replaceRows(tpl.nodes.map(node => ({
+      title: node.title ?? '',
       assigneeId: node.assignee_id ?? null,
       estimatedHours: node.estimated_hours ?? '',
-      desc: node.title ? `${node.title}\n\n${node.desc}` : node.desc
+      desc: node.desc ?? ''
     })));
   });
 
