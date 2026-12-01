@@ -1072,7 +1072,7 @@ function approvalStatusBadge(status) {
 function demandProgressLabel(demand) {
   if (demand.approval_status === 'pending') return '待审批';
   if (demand.approval_status === 'rejected') return '已驳回';
-  const tasks = (demand.linked_tasks ?? []).filter(task => task.id != null);
+  const tasks = demand.linked_tasks ?? [];
   if (!tasks.length) return '待派发';
   if (tasks.every(task => task.status === '已完成')) return '已完成';
   const active = tasks.find(task => ACTIVE_TASK_STATUSES.includes(task.status));
@@ -1083,20 +1083,20 @@ function demandProgressLabel(demand) {
 function demandProgressBadge(demand) {
   if (demand.approval_status === 'pending') return '<span class="tag test">待审批</span>';
   if (demand.approval_status === 'rejected') return '<span class="tag danger">已驳回</span>';
-  const tasks = (demand.linked_tasks ?? []).filter(task => task.id != null);
+  const tasks = demand.linked_tasks ?? [];
   if (!tasks.length) return statusBadge('待派发');
   const done = tasks.filter(task => task.status === '已完成').length;
   const badge = statusBadge(demandProgressLabel(demand));
   return tasks.length > 1 ? `${badge}<span class="muted text-small"> ${done}/${tasks.length}</span>` : badge;
 }
 function demandOwner(taskOrTasks) {
-  const list = (Array.isArray(taskOrTasks) ? taskOrTasks : taskOrTasks ? [taskOrTasks] : []).filter(task => task?.id);
+  const list = (Array.isArray(taskOrTasks) ? taskOrTasks : taskOrTasks ? [taskOrTasks] : []).filter(Boolean);
   if (!list.length) return shown(null);
   const names = [...new Set(list.map(task => task.owner_name).filter(Boolean))];
   const label = names.length > 1 ? `${names[0]} 等 ${names.length} 人` : (names[0] || '');
   if (list.length > 1) return shown(label);
   const first = list[0];
-  return canTransferTask(first) ? action(label || '设置负责人', 'task-transfer', first.id, 'link') : shown(label);
+  return first.id && canTransferTask(first) ? action(label || '设置负责人', 'task-transfer', first.id, 'link') : shown(label);
 }
 const isProjectDemandRow = row => Boolean(row?.is_project_demand) || row?.proposer === '项目';
 function filteredDemands() {
@@ -1119,7 +1119,7 @@ function demandDispatcher(demand) {
 }
 function demandRows(demands) {
   return demands.map(demand => {
-    const tasks = (demand.linked_tasks ?? []).filter(task => task.id != null);
+    const tasks = demand.linked_tasks ?? [];
     return `<tr>
     <td>${action(demand.code, 'demand-detail', demand.id, 'link')}</td><td>${shown(demand.proj)}</td>
     <td>${shown(demand.project_stage)}</td>
@@ -1480,10 +1480,11 @@ async function loadWorkflows(force = false) {
 const workflowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function workflowOrderClient(nodes) {
+  const index = new Map(nodes.map((node, position) => [node.key, position]));
   const pending = new Map(nodes.map(node => [node.key, 0]));
   const children = new Map(nodes.map(node => [node.key, []]));
   for (const node of nodes) {
-    for (const key of node.predecessors) {
+    for (const key of new Set(node.predecessors)) {
       if (!children.has(key)) continue;
       children.get(key).push(node.key);
       pending.set(node.key, (pending.get(node.key) ?? 0) + 1);
@@ -1497,7 +1498,10 @@ function workflowOrderClient(nodes) {
     for (const child of children.get(key) ?? []) {
       const left = pending.get(child) - 1;
       pending.set(child, left);
-      if (!left) ready.push(child);
+      if (left) continue;
+      const position = ready.findIndex(candidate => index.get(candidate) > index.get(child));
+      if (position === -1) ready.push(child);
+      else ready.splice(position, 0, child);
     }
   }
   return order;
@@ -1532,7 +1536,7 @@ function workflowNodeCard(node, letter, lettersByKey) {
   return `<button type="button" class="wf-node${selected ? ' selected' : ''}" data-action="workflow-node-select" data-id="${text(node.key)}" aria-pressed="${selected}">
     <span class="wf-node-head"><span class="wf-letter">${text(letter)}</span><span class="wf-node-title" data-wf-card-title="${text(node.key)}">${text(node.title || '未命名任务')}</span></span>
     <span class="wf-node-desc" data-wf-card-desc="${text(node.key)}">${text(node.desc || '还没有描述')}</span>
-    <span class="wf-node-meta"><span class="tag">${text(node.pri)}</span><span class="tag" data-wf-card-hours="${text(node.key)}">${Number(node.estimated_hours) || 0}h</span>${parents ? `<span class="tag">等待 ${text(parents)}</span>` : '<span class="tag done">起点</span>'}</span>
+    <span class="wf-node-meta"><span class="tag" data-wf-card-pri="${text(node.key)}">${text(node.pri)}</span><span class="tag" data-wf-card-hours="${text(node.key)}">${Number(node.estimated_hours) || 0}h</span>${parents ? `<span class="tag">等待 ${text(parents)}</span>` : '<span class="tag done">起点</span>'}</span>
   </button>`;
 }
 
@@ -1628,7 +1632,12 @@ function updateWorkflowField(input) {
     if (card) card.textContent = node.desc || '还没有描述';
     return;
   }
-  if (field === 'pri') { node.pri = input.value; return; }
+  if (field === 'pri') {
+    node.pri = input.value;
+    const card = content.querySelector(`[data-wf-card-pri="${key}"]`);
+    if (card) card.textContent = node.pri;
+    return;
+  }
   if (field === 'estimated_hours') {
     node.estimated_hours = input.value === '' ? null : Number(input.value);
     const card = content.querySelector(`[data-wf-card-hours="${key}"]`);
@@ -4156,21 +4165,41 @@ async function workflowDispatchForm(demand) {
   const form = modalForm('派发任务', description, fields, async values => {
     const session = state.user;
     const rows = [...form.querySelectorAll('[data-wf-row]')];
-    const nodes = rows.map(row => ({
-      key: row.dataset.wfRow,
-      assignee_id: Number(row.querySelector('[data-wf-assignee]').value),
-      pri: row.querySelector('[data-wf-pri]').value,
-      estimated_hours: row.querySelector('[data-wf-hours]').value === '' ? null : Number(row.querySelector('[data-wf-hours]').value),
-      desc: row.querySelector('[data-wf-desc]').value
-    }));
-    if (nodes.some(node => !Number.isSafeInteger(node.assignee_id))) throw new Error('请为每个任务选择负责人。');
-    if (state.user !== session || !dialog.open || !dialog.contains(form)) return false;
-    const result = await post('/api/demands/dispatch', {
-      demandId: demand.id, dispatchKey, files: [], workflow: { template_id: Number(values.template_id), nodes }
+    const nodes = rows.map(row => {
+      const rawAssignee = row.querySelector('[data-wf-assignee]').value;
+      const rawHours = row.querySelector('[data-wf-hours]').value.trim();
+      return {
+        key: row.dataset.wfRow,
+        assignee_id: rawAssignee ? Number(rawAssignee) : NaN,
+        pri: row.querySelector('[data-wf-pri]').value,
+        estimated_hours: rawHours === '' ? null : Number(rawHours),
+        desc: row.querySelector('[data-wf-desc]').value
+      };
     });
-    for (const task of result.tasks ?? []) updateRow('tasks', normalizeTask(task));
-    if (result.demand) updateRow('demands', result.demand);
-    toast('任务已派发。');
+    if (nodes.some(node => !Number.isSafeInteger(node.assignee_id) || node.assignee_id < 1)) {
+      throw new Error('请为每个任务选择负责人。');
+    }
+    if (nodes.some(node => node.estimated_hours != null && (!Number.isFinite(node.estimated_hours) ||
+        node.estimated_hours < 0.01 || node.estimated_hours > 9999 ||
+        node.estimated_hours !== Number(node.estimated_hours.toFixed(2))))) {
+      throw new Error('请填写有效的预计工时（0.01–9999 小时，最多两位小数）。');
+    }
+    if (nodes.some(node => !trimmed(node.desc))) throw new Error('请为每个任务填写描述。');
+    if (state.user !== session || !dialog.open || !dialog.contains(form)) return false;
+    try {
+      const result = await post('/api/demands/dispatch', {
+        demandId: demand.id, dispatchKey, files: [], workflow: { template_id: Number(values.template_id), nodes }
+      });
+      for (const task of result.tasks ?? []) updateRow('tasks', normalizeTask(task));
+      if (result.demand) updateRow('demands', result.demand);
+      toast('任务已派发。');
+    } catch (error) {
+      if (error.status === 409) {
+        resourceCache.delete('workflows');
+        if (state.user) await refresh();
+      }
+      throw error;
+    }
   }, { submit: '派发任务' });
   const templateSelect = form.querySelector('[name="template_id"]');
   const rowsHost = form.querySelector('[data-wf-rows]');
@@ -4185,7 +4214,7 @@ async function workflowDispatchForm(demand) {
         : '起点'}</div></td>
       <td><select data-wf-assignee>${option('', '', '请选择')}${people.map(person => option(person.id, '', person.name)).join('')}</select></td>
       <td><select data-wf-pri>${PRIORITY.map(item => option(item, node.pri)).join('')}</select></td>
-      <td><input data-wf-hours type="number" min="0.01" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></td>
+      <td><input data-wf-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></td>
       <td><textarea data-wf-desc rows="2" maxlength="2000">${text(node.desc)}</textarea></td>
     </tr>`).join('');
   };
@@ -4667,6 +4696,10 @@ function demandDetail(id) {
   const items = tasks.map(row => `<div class="detail-item demand-task-item">
     <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}
     <p class="muted text-small">${shown(row.owner_name)}</p></div>${statusBadge(row.status)}</div>`).join('');
+  const initialReceivers = [...new Set(tasks.map(row => row.initial_receiver_name).filter(Boolean))];
+  const initialReceiverLabel = initialReceivers.length > 1
+    ? `${initialReceivers[0]} 等 ${initialReceivers.length} 人`
+    : (initialReceivers[0] ?? null);
   const info = details([
     ['项目', demand.proj],
     ['项目阶段', `<span data-demand-project-stage>${shown(demand.project_stage)}</span>`, true],
@@ -4678,8 +4711,8 @@ function demandDetail(id) {
     ['派发时间', task?.dispatched_at ? attachmentUploadTime(task.dispatched_at) : null],
     ...(demand.approved_by_name ? [['审批人', demand.approved_by_name]] : []),
     ...(demand.approved_at ? [['审批时间', attachmentUploadTime(demand.approved_at)]] : []),
-    ['初始接收人', task?.initial_receiver_name],
-    ['当前负责人', demandOwner(task), true]
+    ['初始接收人', initialReceiverLabel],
+    ['当前负责人', demandOwner(tasks), true]
   ]);
   const rejectBlock = demand.approval_status === 'rejected' && demand.reject_reason
     ? `<div class="detail-item"><strong>驳回原因</strong><p class="text-red">${shown(demand.reject_reason)}</p></div>` : '';
@@ -5155,11 +5188,11 @@ const actions = {
   'task-transfer': taskDetailLoader(task => taskTransferForm(task.id)),
   'demand-new': () => demandForm(), 'demand-detail': demandDetail,
   'dispatch-workflow': id => {
-    const demand = state.demands.find(row => same(row.id, id));
+    const demand = getRow('demands', id);
     if (demand) void workflowDispatchForm(demand);
   },
   'dispatch-normal': id => {
-    const demand = state.demands.find(row => same(row.id, id));
+    const demand = getRow('demands', id);
     if (demand) taskForm(demand);
   },
   'demand-approve': id => approveDemand(id),
@@ -5477,6 +5510,8 @@ content.addEventListener('input', event => {
 });
 content.addEventListener('compositionend', event => {
   if (event.target.matches('[data-filter=taskQuery]')) updateFilter(event);
+  const field = event.target.closest('[data-wf-field]');
+  if (field) updateWorkflowField(field);
 });
 content.addEventListener('input', event => {
   const field = event.target.closest('[data-wf-field]');

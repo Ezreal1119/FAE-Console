@@ -21,8 +21,10 @@ export function openWecomNotifications(store, webhook) {
   }
 
   function recordTaskChange(db, task, before) {
-    if (task.assignee_id == null || (before.creating ? task.demand_id == null : task.assignee_id === before.owner)) return;
-    const kind = before.creating ? 'dispatch' : 'owner';
+    if (task.assignee_id == null || task.status === '等待前置') return;
+    const activated = before.status === '等待前置';
+    if (before.creating ? task.demand_id == null : !activated && task.assignee_id === before.owner) return;
+    const kind = before.creating || activated ? 'dispatch' : 'owner';
     const timestamp = Date.now();
     const pending = db.wecomNotifications ??= [];
     pending.push({ id: randomUUID(), taskId: task.id, kind, owner: task.assignee_id, attempts: 0,

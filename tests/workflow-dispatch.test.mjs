@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { openRecords } from '../backend/records.mjs';
 import { openStore } from '../backend/store.mjs';
+import { openWecomNotifications } from '../backend/wecom-notifications.mjs';
 
 const time = local => Date.parse(local + '+08:00');
 const dispatcher = { id: 1, role: '管理员', primary_admin: true, can_approve_demands: true, name: '派发人' };
@@ -150,12 +151,141 @@ test('deleting a step reconnects its successors instead of stranding them', t =>
 
 test('dispatch is idempotent per key and refuses a second, different batch', t => {
   const { records } = fixture(t);
-  const shape = template(records, [node('n1', '收样')]);
+  const shape = template(records, [node('n1', '收样'), node('n2', '维修', ['n1']), node('n3', '测试', ['n2'])]);
   const source = demand(records);
   const key = randomUUID();
-  const first = dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice]) }, key);
-  const retry = dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice]) }, key);
+  const first = dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice, bob, carol]) }, key);
+  const retry = dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice, bob, carol]) }, key);
 
   assert.deepEqual(retry.tasks.map(task => task.id), first.tasks.map(task => task.id));
-  assert.throws(() => dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice]) }), /已经派发/);
+  assert.deepEqual(first.demand.linked_tasks.map(task => task.code), first.tasks.map(task => task.code));
+  assert.throws(() => dispatch(records, source, { template_id: shape.id, nodes: nodesFor(shape, [alice, bob, carol]) }), /已经派发/);
+});
+
+test('wecom group notifications skip blocked nodes at dispatch and transfer, then queue on activation', t => {
+  const { store } = fixture(t);
+  const wecom = openWecomNotifications(store, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-key');
+  const records = openRecords(store, { recordTaskChange: wecom.recordTaskChange });
+  const shape = template(records, [node('n1', '收样'), node('n2', '维修', ['n1'])]);
+  const source = demand(records);
+  const [first, second] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+
+  // Only the root step is queued at dispatch time; the blocked successor stays quiet.
+  assert.deepEqual((store.read().wecomNotifications ?? []).map(item => [item.taskId, item.kind]), [[first.id, 'dispatch']]);
+
+  // Transferring a waiting task must not start its clock or send a group mention.
+  records.transferTask(dispatcher, { taskId: second.id, assignee_id: carol.id, expectedVersion: second.version });
+  const transferred = store.read().tasks.find(task => task.id === second.id);
+  assert.equal(transferred.assignee_id, carol.id);
+  assert.equal(transferred.first_assigned_at, null);
+  assert.equal(transferred.response_due_at, null);
+  assert.deepEqual((store.read().wecomNotifications ?? []).map(item => [item.taskId, item.kind]), [[first.id, 'dispatch']]);
+
+  // Completing the predecessor activates the next step and queues its group dispatch notice.
+  startAndComplete(records, store, alice, first.id);
+  assert.deepEqual(
+    (store.read().wecomNotifications ?? []).map(item => [item.taskId, item.kind, item.owner]),
+    [[first.id, 'dispatch', alice.id], [second.id, 'dispatch', carol.id]]
+  );
+});
+
+test('demand-level requirement attachments are visible and downloadable from every workflow step', t => {
+  const { records, store } = fixture(t);
+  const shape = template(records, [node('n1', '收样'), node('n2', '维修', ['n1'])]);
+  const source = demand(records);
+  store.update(db => {
+    db.attachments.push({
+      id: 'req-file-1',
+      demand_id: source.id,
+      task_id: null,
+      kind: 'requirement',
+      state: 'bound',
+      name: '需求说明.pdf',
+      size: 1024,
+      created_at: '2026-12-01T01:00:00.000Z'
+    });
+  });
+
+  const [first, second] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+
+  assert.equal(first.attachments.some(file => file.id === 'req-file-1'), true);
+  assert.equal(second.attachments.some(file => file.id === 'req-file-1'), true);
+  assert.equal(records.taskList(bob).items.find(item => item.id === second.id).has_requirement_files, true);
+  assert.equal(records.attachmentForDownload(bob, second.id, 'req-file-1').name, '需求说明.pdf');
+
+  // Appending another file to the dispatched demand shares it without binding to only one step,
+  // and only notifies active (non-blocked) assignees.
+  const secondFileId = randomUUID();
+  store.update(db => {
+    db.attachments.push({
+      id: secondFileId,
+      uploaded_by: dispatcher.id,
+      state: 'pending',
+      kind: 'requirement',
+      name: '补充规格.pdf',
+      size: 2048,
+      created_at: Date.now()
+    });
+  });
+  records.appendDemandAttachments(dispatcher, { demandId: source.id, files: [{ id: secondFileId, name: '补充规格.pdf' }] });
+  const secondAfter = records.query(bob, { table: 'tasks', op: 'select', eq: ['id', second.id] }).data[0];
+  assert.equal(secondAfter.attachments.some(file => file.id === secondFileId), true);
+  assert.equal(store.read().attachments.find(file => file.id === secondFileId).task_id ?? null, null);
+  const fileNotices = (store.read().messages ?? []).filter(msg => msg.event === 'demand_files_added');
+  assert.deepEqual(fileNotices.map(msg => msg.recipient_id), [alice.id]);
+
+  // Deleting a demand-level requirement file removes it from all workflow steps.
+  records.deleteDemandAttachment(dispatcher, { demandId: source.id, fileId: secondFileId });
+  const secondDeleted = records.query(bob, { table: 'tasks', op: 'select', eq: ['id', second.id] }).data[0];
+  assert.equal(secondDeleted.attachments.some(file => file.id === secondFileId), false);
+});
+
+test('workflow dispatch validates hour upper bound, notifies approver, and excludes blocked tasks from high-priority quick count', t => {
+  const { records, store } = fixture(t);
+  const subAdmin = { id: 5, role: '管理员', name: '委托派发管理员' };
+  store.update(db => {
+    db.users.push(subAdmin);
+    db.profiles.push({ id: subAdmin.id, owner_id: subAdmin.id, display_name: subAdmin.name, status: '在职' });
+  });
+  const shape = template(records, [
+    node('n1', '收样', [], 2, '中'),
+    node('n2', '紧急维修', ['n1'], 2, '高')
+  ]);
+  const source = records.query(dispatcher, {
+    table: 'demands',
+    op: 'insert',
+    payload: { proj: 'SQ68', proposer: '客户', descr: '整机维修', dispatcher_id: subAdmin.id }
+  }).data[0];
+
+  assert.throws(() => records.dispatchDemand(subAdmin, {
+    demandId: source.id,
+    dispatchKey: randomUUID(),
+    files: [],
+    workflow: {
+      template_id: shape.id,
+      nodes: nodesFor(shape, [alice, bob]).map((item, idx) => idx === 0 ? { ...item, estimated_hours: 10000 } : item)
+    }
+  }), /最大 9999 小时/);
+
+  const dispatched = records.dispatchDemand(subAdmin, {
+    demandId: source.id,
+    dispatchKey: randomUUID(),
+    files: [],
+    workflow: { template_id: shape.id, nodes: nodesFor(shape, [alice, bob]) }
+  });
+  assert.equal(dispatched.tasks.length, 2);
+
+  const approverNotices = (store.read().messages ?? []).filter(msg => msg.recipient_id === dispatcher.id && msg.event === 'dispatched');
+  assert.equal(approverNotices.length, 1);
+  assert.equal(approverNotices[0].target_type, 'demand');
+  assert.equal(approverNotices[0].target_id, source.id);
+
+  const list = records.taskList(dispatcher, { scope: 'all' });
+  assert.equal(list.counts.high_priority, 0);
+  assert.equal(list.items[0].status, '待规划');
+  assert.equal(list.items[1].status, '等待前置');
 });

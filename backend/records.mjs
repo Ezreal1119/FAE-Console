@@ -659,8 +659,20 @@ function requireUnfrozenTask(db, task) {
   }
 }
 
+function taskAttachments(db, task, index = null) {
+  const direct = index
+    ? (index.taskFiles.get(task.id) ?? [])
+    : db.attachments.filter(file => file.task_id === task.id && file.state === 'bound');
+  if (task.demand_id == null) return direct;
+  const shared = index
+    ? (index.demandRequirementFiles.get(task.demand_id) ?? [])
+    : db.attachments.filter(file => file.demand_id === task.demand_id && file.task_id == null &&
+        file.kind === 'requirement' && file.state === 'bound');
+  return shared.length ? [...direct, ...shared] : direct;
+}
+
 function publicTask(db, user, task, demand = db.demands.find(row => row.id === task.demand_id),
-  files = db.attachments.filter(file => file.task_id === task.id && file.state === 'bound')) {
+  files = taskAttachments(db, task)) {
   const { title, dispatch_key, collaborators, transfer_history, revision, requirement_owner_id, category, deps,
     last_assigned_at, historical_import, ...row } = task;
   if (Object.hasOwn(row, 'pri')) row.pri = normalizeTaskPriority(row.pri);
@@ -933,7 +945,10 @@ function publicDemand(db, user, row, linkedTasks) {
     project_device_type: resolvedProject?.device_type ?? null,
     project_npi_manager_id: validId(resolvedProject?.npi_manager_id) ? resolvedProject.npi_manager_id : null,
     attachments: files.map(({ id, kind, name, size, created_at }) => ({ id, kind, name, size, created_at: created_at ?? null })),
-    linked_tasks: linkedTasks.map(task => {
+    linked_tasks: (linkedTasks.length > 1
+      ? linkedTasks.slice().sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id)
+      : linkedTasks
+    ).map(task => {
       const summary = {
         owner_name: taskOwnerName(db, task),
         initial_receiver_name: task.initial_receiver_name,
@@ -1025,6 +1040,7 @@ function readIndex(db) {
       users: byId(db.users),
       profiles: new Map(db.profiles.map(row => [row.owner_id, row])),
       taskFiles: groupByKey(files, file => file.task_id),
+      demandRequirementFiles: groupByKey(files.filter(file => file.kind === 'requirement' && file.task_id == null), file => file.demand_id),
       messagesByRecipient: groupByKey(db.messages ?? [], item => item.recipient_id)
     });
   }
@@ -1070,7 +1086,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
     start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
     workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id } = task;
   const demand = index.demands.get(demand_id);
-  const files = index.taskFiles.get(id) ?? [];
+  const files = taskAttachments(db, task, index);
   const dispatcherId = creator_id ?? owner_id;
   const personName = personId => index.profiles.get(personId)?.display_name || index.users.get(personId)?.name || null;
   const dispatched = task.dispatch_key || demand_id != null || Object.hasOwn(task, 'initial_receiver_id');
@@ -1114,10 +1130,11 @@ function queryTaskRows(db, user, params, at, sort = true) {
     if (!inScope && !(quick === 'dispatched' && dispatched)) continue;
     const facts = indexedTaskFields(db, index, task);
     const active = task.status !== '已完成';
+    const actionable = active && task.status !== blockedTaskStatus;
     const overdue = active ? calculateTaskOverdue({ ...task, exception_active: facts.exception_active }, at) : task;
     const flags = {
-      planning: task.status === '待规划', overdue: active && overdue.is_overdue === true, exception: Boolean(facts.exception_active),
-      high_priority: active && taskPriorityIndex(task) >= TASK_PRIORITIES.indexOf('高'), dispatched
+      planning: task.status === '待规划', overdue: actionable && overdue.is_overdue === true, exception: Boolean(facts.exception_active),
+      high_priority: actionable && taskPriorityIndex(task) >= TASK_PRIORITIES.indexOf('高'), dispatched
     };
     if (inScope) {
       if (facts.project_stage) stages.add(facts.project_stage);
@@ -1145,7 +1162,7 @@ function queryTaskRows(db, user, params, at, sort = true) {
       const deadline = needsDeadline ? taskDeadlineMs({ ...task, ...dates, exception_active: facts.exception_active }, at) : null;
       if (!key) {
         row.deadline = deadline ?? Infinity;
-        row.rank = task.status === '已完成' ? 3 : row.late ? 0 : deadline !== null ? 1 : 2;
+        row.rank = task.status === '已完成' ? 4 : task.status === blockedTaskStatus ? 3 : row.late ? 0 : deadline !== null ? 1 : 2;
         row.created = Date.parse(task.created_at) || 0;
       } else if (timingSortFields.has(key)) {
         row.value = taskTimings({ ...task, ...taskTimingFields(db, task), exception_active: facts.exception_active }, at)[key];
@@ -1260,7 +1277,7 @@ function insertRecord(db, user, table, patch, recordTaskChange, extra = {}) {
   if (table !== 'profiles') row.creator_id = user.id;
   if (table === 'demands') assignCode(db.demandCodeSequences ??= {}, row, demandCodePrefix, Date.now());
   if (table === 'tasks') {
-    Object.assign(row, { owner_name: null, assignee_id: null, status: statuses[0], pri: defaultPriority });
+    Object.assign(row, { owner_name: null, assignee_id: null, status: row.status ?? statuses[0], pri: defaultPriority });
     // Workflow nodes carry their batch code; they must not consume the normal task sequence.
     if (!row.workflow_batch_id) assignCode(db.taskCodeSequences ??= {}, row, row.task_kind, Date.now());
   }
@@ -1319,8 +1336,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       }
       if (!TASK_PRIORITIES.includes(row.pri)) throw new RequestError(400, `请为「${node.title}」选择优先级。`);
       const hours = row.estimated_hours;
-      if (hours != null && (!Number.isFinite(hours) || hours < 0.01 || hours !== Number(hours.toFixed(2)))) {
-        throw new RequestError(400, `「${node.title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
+      if (hours != null && (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 ||
+          hours !== Number(hours.toFixed(2)) || !plannedCompletion(now(), hours))) {
+        throw new RequestError(400, `「${node.title}」的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
       }
       const desc = optionalText(row.desc, 10000);
       if (!desc) throw new RequestError(400, `请填写「${node.title}」的任务描述。`);
@@ -1336,7 +1354,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     if (!canDispatchDemand(db, user, source)) throw new RequestError(403, '只有委托派发人或审批管理员可以派发此需求。');
     const existing = db.tasks.filter(row => row.demand_id === demandId);
     if (existing.length) {
-      if (existing.every(row => row.dispatch_key === dispatchKey)) return { tasks: existing };
+      if (existing.every(row => row.creator_id === user.id && row.dispatch_key === dispatchKey)) {
+        return {
+          tasks: existing.slice().sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id)
+        };
+      }
       throw new RequestError(409, '这条需求已经派发。');
     }
     const { template, nodes } = cleanWorkflowDispatch(db, input);
@@ -1356,14 +1378,14 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const patch = newTaskPatch(cleanFields('tasks', {
         assignee_id: node.assignee_id,
         proj: source.proj ?? null,
-        device_type: source.device_type ?? null,
+        device_type: deviceType,
         pri: node.pri,
         desc: `${node.title}\n\n${node.desc}`,
-        estimated_hours: node.estimated_hours,
-        device_type: deviceType
+        estimated_hours: node.estimated_hours
       }));
       const row = insertRecord(db, user, 'tasks', patch, recordTaskChange, {
         code: baseCode + workflowLetters[index],
+        status: root ? statuses[0] : blockedTaskStatus,
         demand_id: demandId,
         project_id: source.project_id ?? source.source_project_id ?? null,
         project_type: source.project_type ?? null,
@@ -1378,7 +1400,6 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       row.initial_receiver_id = row.assignee_id;
       row.initial_receiver_name = row.owner_name;
       if (!root) {
-        row.status = blockedTaskStatus;
         row.first_assigned_at = null;
         row.response_started_at = null;
         row.response_due_at = null;
@@ -1391,6 +1412,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       created.find(item => item.workflow_node_key === key).workflow_predecessors =
         node.predecessors.map(parent => idByKey.get(parent));
     }
+    const actorName = displayName(db, user);
     created.forEach((row, index) => {
       const node = byKey.get(order[index]);
       const waiting = node.predecessors.length
@@ -1398,7 +1420,6 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       appendTaskHistory(db, user, row.id,
         `从需求按标准工作流「${template.name}」派发（第 ${index + 1} 步 · ${row.code}，负责人：${row.owner_name || '未分配'}${waiting}）`);
       if (!validId(row.assignee_id) || row.assignee_id === user.id || row.status !== '待规划') return;
-      const actorName = displayName(db, user);
       notifyUsers(db, [row.assignee_id], {
         category: 'task_notice',
         event: 'assigned',
@@ -1409,6 +1430,22 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         target_id: row.id
       });
     });
+    const approverId = demandApproverId(db, source);
+    if (validId(approverId) && approverId !== user.id &&
+        !(created.length === 1 && created[0].assignee_id === approverId)) {
+      const codeLabel = created.length > 1
+        ? `${baseCode}A–${workflowLetters[created.length - 1]}（共 ${created.length} 个任务）`
+        : created[0].code;
+      notifyUsers(db, [approverId], {
+        category: 'task_notice',
+        event: 'dispatched',
+        title: `委托需求已派发：${source.code}`,
+        body: `${actorName} 已将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}按标准工作流「${template.name}」派发，任务编号：${codeLabel}。`,
+        actor_name: actorName,
+        target_type: 'demand',
+        target_id: source.id
+      });
+    }
     return { tasks: created };
   }
 
@@ -1428,6 +1465,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       task.updated_at = at;
       task.revision = (task.revision ?? 0) + 1;
       recordTaskOverdue(db, task, Date.parse(at));
+      recordTaskChange?.(db, task, { creating: false, owner: task.assignee_id, status: blockedTaskStatus });
       appendTaskHistory(db, { id: null, name: actorName }, task.id, '前置任务全部完成，自动激活');
       activated.push(task);
       if (validId(task.assignee_id)) {
@@ -1667,7 +1705,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           || ACTIVE_TASK_STATUSES.includes(task.status));
       }
       return { from, to, items: selected.map(({ task }) =>
-        publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, index.taskFiles.get(task.id) ?? [])) };
+        publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, taskAttachments(db, task, index))) };
     },
 
     query(user, { table, op, eq, payload }) {
@@ -1680,23 +1718,16 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           return { data: db.profiles.map(row => row.owner_id === user.id ? row : directoryProfile(row)) };
         }
         if (table === 'tasks') {
+          const index = readIndex(db);
           if (eq !== undefined) {
             const id = recordId(Array.isArray(eq) && eq[0] === 'id' ? eq[1] : null);
-            const index = readIndex(db);
             const task = index.tasks.get(id);
             return { data: task && readableTask(db, user, task)
-              ? [publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, index.taskFiles.get(id) ?? [])] : [] };
-          }
-          const demands = new Map(db.demands.map(demand => [demand.id, demand]));
-          const attachments = new Map();
-          for (const file of db.attachments) {
-            if (file.state !== 'bound') continue;
-            if (!attachments.has(file.task_id)) attachments.set(file.task_id, []);
-            attachments.get(file.task_id).push(file);
+              ? [publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, taskAttachments(db, task, index))] : [] };
           }
           return {
             data: db.tasks.filter(task => visibleTask(user, task))
-              .map(task => publicTask(db, user, task, demands.get(task.demand_id) ?? null, attachments.get(task.id) ?? []))
+              .map(task => publicTask(db, user, task, index.demands.get(task.demand_id) ?? null, taskAttachments(db, task, index)))
           };
         }
         if (table === 'demands') {
@@ -2227,11 +2258,16 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         appendTaskHistory(db, user, result.row.id, `转交负责人：${prevOwner} → ${nextOwner}`);
         const actorName = displayName(db, user);
         if (validId(assigneeId) && assigneeId !== user.id) {
+          const statusHint = result.row.status === '待规划'
+            ? taskResponseNotice(result.row)
+            : result.row.status === blockedTaskStatus
+              ? '该任务目前正在等待前置任务完成，前置完成后将自动激活。'
+              : '';
           notifyUsers(db, [assigneeId], {
             category: 'task_notice',
             event: 'transferred_in',
             title: `收到转交任务：${result.row.code}`,
-            body: `${actorName} 将任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}从 ${prevOwner} 转交给你负责。${result.row.status === '待规划' ? taskResponseNotice(result.row) : ''}`,
+            body: `${actorName} 将任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}从 ${prevOwner} 转交给你负责。${statusHint}`,
             actor_name: actorName,
             target_type: 'task',
             target_id: result.row.id
@@ -3394,25 +3430,48 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const row = db.demands.find(item => item.id === id);
         if (!row) throw new RequestError(404, '未找到此需求。');
         if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或审批管理员可以上传需求文件。');
-        const linkedTask = db.tasks.find(task => task.demand_id === id);
+        const linkedTasks = db.tasks.filter(task => task.demand_id === id);
+        const workflowBatch = linkedTasks.length > 1 || linkedTasks.some(task => task.workflow_batch_id);
+        const singleTask = !workflowBatch ? linkedTasks[0] ?? null : null;
         bindAttachments(db, user, row, 'requirement', files, {
           targetKey: 'demand_id',
-          extra: linkedTask ? { task_id: linkedTask.id } : {}
+          extra: singleTask ? { task_id: singleTask.id } : {}
         });
-        if (linkedTask) {
+        if (linkedTasks.length) {
           const names = files.map(file => file.name).join('、');
-          appendTaskHistory(db, user, linkedTask.id, `上传需求文件：${names}`);
-          if (validId(linkedTask.assignee_id) && linkedTask.assignee_id !== user.id) {
-            const actorName = displayName(db, user);
-            notifyUsers(db, [linkedTask.assignee_id], {
-              category: 'task_notice',
-              event: 'demand_files_added',
-              title: `需求补传了新文件：${row.code}`,
-              body: `${actorName} 为你负责的任务「${linkedTask.code}」关联需求「${row.code}」补传了文件：${names}。`,
-              actor_name: actorName,
-              target_type: 'task',
-              target_id: linkedTask.id
-            });
+          const actorName = displayName(db, user);
+          for (const linkedTask of linkedTasks) {
+            appendTaskHistory(db, user, linkedTask.id, `上传需求文件：${names}`);
+          }
+          if (singleTask) {
+            if (validId(singleTask.assignee_id) && singleTask.assignee_id !== user.id) {
+              notifyUsers(db, [singleTask.assignee_id], {
+                category: 'task_notice',
+                event: 'demand_files_added',
+                title: `需求补传了新文件：${row.code}`,
+                body: `${actorName} 为你负责的任务「${singleTask.code}」关联需求「${row.code}」补传了文件：${names}。`,
+                actor_name: actorName,
+                target_type: 'task',
+                target_id: singleTask.id
+              });
+            }
+          } else {
+            const notified = new Set();
+            const ordered = linkedTasks.slice().sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id);
+            for (const linkedTask of ordered) {
+              if (linkedTask.status === '已完成' || linkedTask.status === blockedTaskStatus) continue;
+              if (!validId(linkedTask.assignee_id) || linkedTask.assignee_id === user.id || notified.has(linkedTask.assignee_id)) continue;
+              notified.add(linkedTask.assignee_id);
+              notifyUsers(db, [linkedTask.assignee_id], {
+                category: 'task_notice',
+                event: 'demand_files_added',
+                title: `需求补传了新文件：${row.code}`,
+                body: `${actorName} 为你负责的任务「${linkedTask.code}」关联需求「${row.code}」补传了文件：${names}。`,
+                actor_name: actorName,
+                target_type: 'task',
+                target_id: linkedTask.id
+              });
+            }
           }
         }
         return row;
@@ -3434,7 +3493,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (!file) throw new RequestError(404, '未找到这份需求文件。');
         file.state = 'deleting';
         for (const task of linkedTasks) {
-          if (file.task_id === task.id) {
+          if (file.task_id === task.id || (file.task_id == null && file.demand_id === id)) {
             task.revision = (task.revision ?? 0) + 1;
             task.updated_at = now();
             appendTaskHistory(db, user, task.id, `删除需求文件：${file.name}`);
@@ -3461,8 +3520,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const id = recordId(taskId);
       const db = store.read();
       const task = db.tasks.find(row => row.id === id && readableTask(db, user, row));
-      const file = task && db.attachments.find(row => row.task_id === id && row.state === 'bound' &&
-        (fileId ? row.id === fileId : row.kind === 'legacy' && row.id === task.attachment_path));
+      const file = task && db.attachments.find(row => row.state === 'bound' && (
+        (row.task_id === id && (fileId ? row.id === fileId : row.kind === 'legacy' && row.id === task.attachment_path)) ||
+        (fileId && row.id === fileId && task.demand_id != null && row.demand_id === task.demand_id &&
+          row.task_id == null && row.kind === 'requirement')
+      ));
       if (!file) throw new RequestError(404, '这条任务没有这份可下载的文件。');
       return file;
     }
@@ -3471,7 +3533,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
 function applyPatch(db, user, table, row, patch, recordTaskChange, creating = false) {
   const before = table === 'tasks' ? {
-    creating, owner: row.assignee_id
+    creating, owner: row.assignee_id, status: row.status
   } : null;
   if (table === 'tasks') {
     applyTaskAssignee(db, row, patch);
@@ -3485,7 +3547,7 @@ function applyPatch(db, user, table, row, patch, recordTaskChange, creating = fa
   }
   if (before) {
     if (!statuses.includes(row.status)) throw new RequestError(400, '任务状态无效。');
-    if (row.assignee_id !== before.owner && validId(row.assignee_id)) {
+    if (row.assignee_id !== before.owner && validId(row.assignee_id) && row.status !== blockedTaskStatus) {
       row.first_assigned_at ??= firstTaskAssignment(row) ?? row.updated_at;
       if (row.status === '待规划' && !row.response_started_at) {
         setTaskResponseDeadline(row, row.first_assigned_at);
