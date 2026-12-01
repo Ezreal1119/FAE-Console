@@ -807,3 +807,12 @@ dialog::backdrop { background: #0f183677; }
   .wf-body { grid-template-columns: minmax(0, 1fr); }
   .wf-node { width: 100%; }
 }
+.tag.blocked { background: #eee8fb; color: #6a4bb5; }
+.dispatch-mode { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-dispatch-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.wf-dispatch { min-width: 660px; font-size: .85rem; }
+.wf-dispatch th { padding: 6px 8px; font-size: .75rem; }
+.wf-dispatch td { padding: 6px 8px; vertical-align: top; }
+.wf-dispatch select, .wf-dispatch input, .wf-dispatch textarea { width: 100%; min-width: 76px; }
+.wf-dispatch textarea { min-height: 46px; }
+.wf-step { font-weight: 700; color: var(--brand); }

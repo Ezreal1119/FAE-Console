@@ -212,6 +212,8 @@ function legacyDeliveryWasLate(task, at) {
 }
 
 export function calculateTaskOverdue(task, at = Date.now()) {
+  // A task waiting for its predecessors has no clock running yet.
+  if (task.status === '等待前置') return { is_overdue: null, overdue_ms: null };
   const pending = task.status === '待规划';
   const planningEnd = pending ? at : Date.parse(task.planning_confirmed_at ?? task.started_at);
   const planning = normalizeTaskPriority(task.pri) === '低' ? 0 : overdueDuringWork(task.response_due_at, planningEnd);

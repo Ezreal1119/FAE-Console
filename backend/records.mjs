@@ -7,7 +7,7 @@ import {
   projectRequirementStages, projectTemplateStages
 } from './project-requirements.mjs';
 import { RequestError } from './store.mjs';
-import { changeWorkflow, listWorkflows } from './workflows.mjs';
+import { changeWorkflow, listWorkflows, workflowOrder } from './workflows.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration,
   normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
@@ -24,7 +24,8 @@ const fields = {
   demands: { proj: 100, descr: 10000, proposer: 100, dispatcher_id: 0 }
 };
 const sequence = { profiles: 'profile', tasks: 'task', demands: 'demand' };
-const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成'];
+const blockedTaskStatus = '等待前置';
+const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', blockedTaskStatus];
 const defaultPriority = '中';
 const defaultProjectStage = '立项';
 const demandCodePrefix = 'REQ';
@@ -147,6 +148,19 @@ function assignCode(sequences, record, prefix, fallback) {
   const next = (sequences[date] ?? 0) + 1;
   sequences[date] = next;
   record.code = `${prefix}-${date}${String(next).padStart(3, '0')}`;
+}
+
+// One standard workflow batch shares a STD- base code; each node appends its letter.
+const workflowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function nextWorkflowCode(db) {
+  const parts = recordCodeDate.formatToParts(Date.now());
+  const part = type => parts.find(item => item.type === type)?.value ?? '';
+  const date = part('year') + part('month') + part('day');
+  db.workflowCodeSequences ??= {};
+  const next = (db.workflowCodeSequences[date] ?? 0) + 1;
+  db.workflowCodeSequences[date] = next;
+  return `STD-${date}${String(next).padStart(3, '0')}`;
 }
 
 function taskKind(payload) {
@@ -463,6 +477,8 @@ function taskHandledAt(user, task) {
 
 function firstTaskAssignment(task) {
   if (task.first_assigned_at) return task.first_assigned_at;
+  // A waiting node has no clock yet; the activation moment becomes its start.
+  if (task.status === blockedTaskStatus) return null;
   const firstTransfer = task.transfer_history?.[0];
   if (task.historical_import || firstTransfer?.from_id === null) return firstTransfer?.at ?? null;
   return validId(firstTransfer?.from_id ?? task.initial_receiver_id ?? task.assignee_id) ? task.created_at ?? null : null;
@@ -753,7 +769,7 @@ function appendMessages(db, recipientIds, { category, event, title, body, actor_
 }
 
 function canEditEstimatedHours(db, user, task) {
-  if (task.status !== '待规划') return false;
+  if (task.status !== '待规划' && task.status !== blockedTaskStatus) return false;
   if (isDemandApprover(user, db)) return true;
   if ((task.creator_id ?? task.owner_id) === user.id) return true;
   if (isAdmin(user)) {
@@ -1051,7 +1067,8 @@ function indexedTaskFields(db, index, task) {
 function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)) {
   const { id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end,
-    start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms } = task;
+    start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
+    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id } = task;
   const demand = index.demands.get(demand_id);
   const files = index.taskFiles.get(id) ?? [];
   const dispatcherId = creator_id ?? owner_id;
@@ -1062,6 +1079,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
     id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end, start_time, end_time,
     created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
+    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id,
     proj, project_stage, owner_name, demand_code, exception_active, version: task.revision ?? 0,
     demand_proposer: demand?.proposer ?? null,
     demand_creator_name: demand ? personName(demand.creator_id ?? demand.owner_id) || demand.owner_name || null : null,
@@ -1243,7 +1261,8 @@ function insertRecord(db, user, table, patch, recordTaskChange, extra = {}) {
   if (table === 'demands') assignCode(db.demandCodeSequences ??= {}, row, demandCodePrefix, Date.now());
   if (table === 'tasks') {
     Object.assign(row, { owner_name: null, assignee_id: null, status: statuses[0], pri: defaultPriority });
-    assignCode(db.taskCodeSequences ??= {}, row, row.task_kind, Date.now());
+    // Workflow nodes carry their batch code; they must not consume the normal task sequence.
+    if (!row.workflow_batch_id) assignCode(db.taskCodeSequences ??= {}, row, row.task_kind, Date.now());
   }
   const result = applyPatch(db, user, table, row, patch, recordTaskChange, true);
   db[table].unshift(row);
@@ -1273,6 +1292,168 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     if (task.assignee_id !== user.id) throw new RequestError(403, '只有当前任务负责人可以开始规划。');
     if (task.status !== '待规划') throw new RequestError(409, '任务已不在待规划状态，请刷新后查看。');
     return task;
+  }
+
+  function cleanWorkflowDispatch(db, input) {
+    if (!input || typeof input !== 'object') throw new RequestError(400, '请选择标准工作流。');
+    const templateId = Number(input.template_id);
+    const template = (db.workflowTemplates ?? []).find(row => row.id === templateId && !row.deleted_at);
+    if (!template) throw new RequestError(404, '未找到这个标准工作流。');
+    if (template.enabled === false) throw new RequestError(409, '这个标准工作流已停用，请重新选择。');
+    const supplied = Array.isArray(input.nodes) ? input.nodes : [];
+    const byKey = new Map();
+    for (const row of supplied) {
+      const key = String(row?.key ?? '');
+      if (!key || byKey.has(key)) throw new RequestError(400, '工作流任务信息无效，请刷新后重新选择。');
+      byKey.set(key, row);
+    }
+    const templateKeys = new Set(template.nodes.map(node => node.key));
+    if (byKey.size !== templateKeys.size || [...byKey.keys()].some(key => !templateKeys.has(key))) {
+      throw new RequestError(409, '这个工作流已被管理员修改，请刷新后重新选择。');
+    }
+    const nodes = template.nodes.map(node => {
+      const row = byKey.get(node.key) ?? {};
+      const assigneeId = Number(row.assignee_id);
+      if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
+        throw new RequestError(400, `请为「${node.title}」选择负责人。`);
+      }
+      if (!TASK_PRIORITIES.includes(row.pri)) throw new RequestError(400, `请为「${node.title}」选择优先级。`);
+      const hours = row.estimated_hours;
+      if (hours != null && (!Number.isFinite(hours) || hours < 0.01 || hours !== Number(hours.toFixed(2)))) {
+        throw new RequestError(400, `「${node.title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
+      }
+      const desc = optionalText(row.desc, 10000);
+      if (!desc) throw new RequestError(400, `请填写「${node.title}」的任务描述。`);
+      return { ...node, assignee_id: assigneeId, pri: row.pri, estimated_hours: hours ?? null, desc };
+    });
+    return { template, nodes };
+  }
+
+  function dispatchWorkflowBatch(db, user, demandId, dispatchKey, input) {
+    const source = db.demands.find(row => row.id === demandId);
+    if (!source) throw new RequestError(404, '未找到此需求。');
+    if (demandApprovalStatus(source) !== 'approved') throw new RequestError(409, '该需求尚未审批通过，暂不能派发。');
+    if (!canDispatchDemand(db, user, source)) throw new RequestError(403, '只有委托派发人或审批管理员可以派发此需求。');
+    const existing = db.tasks.filter(row => row.demand_id === demandId);
+    if (existing.length) {
+      if (existing.every(row => row.dispatch_key === dispatchKey)) return { tasks: existing };
+      throw new RequestError(409, '这条需求已经派发。');
+    }
+    const { template, nodes } = cleanWorkflowDispatch(db, input);
+    const order = workflowOrder(template.nodes);
+    if (order.length !== template.nodes.length) throw new RequestError(409, '这个标准工作流的结构无效，请让管理员检查。');
+    const baseCode = nextWorkflowCode(db);
+    const batchId = randomUUID();
+    const byKey = new Map(nodes.map(node => [node.key, node]));
+    const idByKey = new Map();
+    const created = [];
+    order.forEach((key, index) => {
+      const node = byKey.get(key);
+      const root = node.predecessors.length === 0;
+      const patch = newTaskPatch(cleanFields('tasks', {
+        assignee_id: node.assignee_id,
+        proj: source.proj ?? null,
+        device_type: source.device_type ?? null,
+        pri: node.pri,
+        desc: `${node.title}\n\n${node.desc}`,
+        estimated_hours: node.estimated_hours
+      }));
+      const row = insertRecord(db, user, 'tasks', patch, recordTaskChange, {
+        code: baseCode + workflowLetters[index],
+        demand_id: demandId,
+        project_id: source.project_id ?? source.source_project_id ?? null,
+        project_type: source.project_type ?? null,
+        task_kind: 'W',
+        requirement_owner_id: source.creator_id ?? source.owner_id,
+        dispatch_key: dispatchKey,
+        workflow_batch_id: batchId,
+        workflow_template_id: template.id,
+        workflow_node_key: key,
+        workflow_predecessors: []
+      }).row;
+      row.initial_receiver_id = row.assignee_id;
+      row.initial_receiver_name = row.owner_name;
+      if (!root) {
+        row.status = blockedTaskStatus;
+        row.first_assigned_at = null;
+        row.response_started_at = null;
+        row.response_due_at = null;
+      }
+      idByKey.set(key, row.id);
+      created.push(row);
+    });
+    for (const key of order) {
+      const node = byKey.get(key);
+      created.find(item => item.workflow_node_key === key).workflow_predecessors =
+        node.predecessors.map(parent => idByKey.get(parent));
+    }
+    created.forEach((row, index) => {
+      const node = byKey.get(order[index]);
+      const waiting = node.predecessors.length
+        ? `，等待 ${node.predecessors.map(parent => byKey.get(parent).title).join('、')}` : '';
+      appendTaskHistory(db, user, row.id,
+        `从需求按标准工作流「${template.name}」派发（第 ${index + 1} 步 · ${row.code}，负责人：${row.owner_name || '未分配'}${waiting}）`);
+      if (!validId(row.assignee_id) || row.assignee_id === user.id || row.status !== '待规划') return;
+      const actorName = displayName(db, user);
+      notifyUsers(db, [row.assignee_id], {
+        category: 'task_notice',
+        event: 'assigned',
+        title: `收到新任务：${row.code}`,
+        body: `${actorName} 将需求「${source.code}」${source.proj ? `（${source.proj}）` : ''}按标准工作流「${template.name}」派发给你，这是第 ${index + 1} 步。${taskResponseNotice(row)}`,
+        actor_name: actorName,
+        target_type: 'task',
+        target_id: row.id
+      });
+    });
+    return { tasks: created };
+  }
+
+  function activateWorkflowSuccessors(db, batchId, actorName) {
+    if (!batchId) return [];
+    const batch = db.tasks.filter(task => task.workflow_batch_id === batchId);
+    const activated = [];
+    for (const task of batch) {
+      if (task.status !== blockedTaskStatus) continue;
+      const predecessors = task.workflow_predecessors ?? [];
+      if (!predecessors.every(id => batch.find(row => row.id === id)?.status === '已完成')) continue;
+      const at = now();
+      task.status = '待规划';
+      task.first_assigned_at = at;
+      task.response_started_at = at;
+      setTaskResponseDeadline(task, at);
+      task.updated_at = at;
+      task.revision = (task.revision ?? 0) + 1;
+      recordTaskOverdue(db, task, Date.parse(at));
+      appendTaskHistory(db, { id: null, name: actorName }, task.id, '前置任务全部完成，自动激活');
+      activated.push(task);
+      if (validId(task.assignee_id)) {
+        notifyUsers(db, [task.assignee_id], {
+          category: 'task_notice',
+          event: 'assigned',
+          title: `前置任务已完成：${task.code}`,
+          body: `任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}的前置任务已完成，现在可以开始规划。${taskResponseNotice(task)}`,
+          actor_name: actorName,
+          target_type: 'task',
+          target_id: task.id
+        });
+      }
+    }
+    return activated;
+  }
+
+  function reconnectWorkflowDependents(db, removed) {
+    if (!removed?.workflow_batch_id) return;
+    const batch = db.tasks.filter(task => task.workflow_batch_id === removed.workflow_batch_id);
+    for (const task of batch) {
+      const predecessors = task.workflow_predecessors ?? [];
+      if (!predecessors.includes(removed.id)) continue;
+      task.workflow_predecessors = [...new Set([
+        ...predecessors.filter(id => id !== removed.id),
+        ...(removed.workflow_predecessors ?? [])
+      ])];
+      task.updated_at = now();
+    }
+    activateWorkflowSuccessors(db, removed.workflow_batch_id, '系统');
   }
 
   function planningSignature(user, task, minute) {
@@ -1393,7 +1574,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const at = Date.now();
       const [from, to] = taskWeekRange(at);
       const mine = index.tasksByAssignee.get(user.id) ?? [];
-      const active = mine.filter(task => task.status !== '已完成');
+      const active = mine.filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus);
       const weekly = mine.filter(task => {
         if (task.status !== '已完成') return false;
         const { endDate } = taskDateFields(task, at);
@@ -1439,7 +1620,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const tasks = db.tasks.filter(task => managesRecord(user, task) || task.assignee_id === user.id);
       const done = tasks.filter(task => task.status === '已完成');
       const due = done.map(task => taskDateFields(task)).filter(task => task.dueDate && task.endDate);
-      const active = tasks.filter(task => task.status !== '已完成');
+      const active = tasks.filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus);
       const project = task => index.demands.has(task.demand_id) ? index.demands.get(task.demand_id).proj : task.proj;
       const hours = task => Number(task.hours) || 0;
       return {
@@ -1461,7 +1642,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       for (const profile of db.profiles) {
         if (profile.owner_id !== user.id && (!isAdmin(user) || index.users.get(profile.owner_id)?.primary_admin)) continue;
         const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
-          .filter(task => task.status !== '已完成' && visibleTask(user, task));
+          .filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus && visibleTask(user, task));
         workload[profile.id] = { count: active.length, hours: roundHours(active.reduce((sum, task) => sum + (Number(task.hours) || 0), 0)) };
       }
       return { workload };
@@ -1609,6 +1790,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                   target_id: null
                 });
               }
+              reconnectWorkflowDependents(db, row);
             }
             return { row };
           }
@@ -1889,6 +2071,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         });
         Object.assign(patch, { status: '已完成', completed_at: completedAt, completion_timings: timings });
         const result = applyPatch(db, user, 'tasks', task, patch, recordTaskChange);
+        activateWorkflowSuccessors(db, result.row.workflow_batch_id, '系统');
         const deliveryLabel = timings.delivery_ms == null ? '' : `，交付总用时 ${formatWorkingDuration(timings.delivery_ms)}`;
         const diffs = taskFieldDiffs(before, { ...result.row, pri: normalizeTaskPriority(result.row.pri) }, ['proj', 'device_type', 'pri', 'desc']);
         const filePart = files?.length ? [`上传交付文件：${files.map(file => file.name).join('、')}`] : [];
@@ -1937,9 +2120,18 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { task: publicTask(store.read(), user, row) };
     },
 
-    dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours }) {
+    dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours, workflow }) {
       const id = recordId(demandId);
       if (typeof dispatchKey !== 'string' || !/^[a-f0-9-]{36}$/.test(dispatchKey)) throw new RequestError(400, '派发编号无效。');
+      if (workflow) {
+        const { tasks } = store.update(db => dispatchWorkflowBatch(db, user, id, dispatchKey, workflow));
+        const db = store.read();
+        const demand = db.demands.find(row => row.id === id);
+        return {
+          tasks: tasks.map(row => publicTask(db, user, row, demand)),
+          demand: publicRecord(db, user, 'demands', demand)
+        };
+      }
       const patch = newTaskPatch(cleanFields('tasks', task));
       checkTaskPeople(task, true);
       if (!patch.assignee_id) throw new RequestError(400, '派发任务需要选择负责人。');
