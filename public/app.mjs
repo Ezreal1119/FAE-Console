@@ -904,10 +904,6 @@ function taskAutoPlanDialog() {
       <input id="auto-plan-default-hours" name="default_hours" type="number" min="0.01" max="8" step="0.01" inputmode="decimal" value="${current.default_hours ?? ''}" placeholder="留空则仅对派发人已设定预计工时的任务生效">
       <p class="muted text-small" style="margin:4px 0 0;">若派发人已设定预计工时，将优先按派发人设定的预计工时自动开始（不受 8 小时上限限制）；若派发人未设定，填写此处后将按默认工时自动开始，留空则不自动规划。</p>
     </div>
-    <div class="detail-item">
-      <strong>生效说明</strong>
-      <p class="muted text-small">个人开关，默认关闭，保存后下次登录自动保留；仅对功能上线后新建、且在开启后到达响应截止时间的待规划任务生效。低优先级任务不限响应时间不会触发，请假/已离职状态不触发；自动开始后会记录系统日志并发送通知。</p>
-    </div>
   </div>`;
   const form = modalForm('自动规划', '响应截止前未手动规划时由系统自动进入开发中', fields, async values => {
     const enabled = Object.hasOwn(values, 'enabled');
