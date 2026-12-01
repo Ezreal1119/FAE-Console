@@ -11,7 +11,6 @@ const content = $('#content');
 const dialog = $('#dialog');
 const projectTemplateConfirmDialog = $('#project-template-confirm-dialog');
 const taskStartDialog = $('#task-start-dialog');
-const taskCompleteDialog = $('#task-complete-dialog');
 const taskUploadHistoryDialog = $('#task-upload-history-dialog');
 const taskHistoryDialog = $('#task-history-dialog');
 const taskExceptionDialog = $('#task-exception-dialog');
@@ -224,7 +223,6 @@ function showAuth(error = '') {
   document.title = '工程小管家';
   if (projectTemplateConfirmDialog.open) projectTemplateConfirmDialog.close('cancel');
   if (taskStartDialog.open) taskStartDialog.close('cancel');
-  if (taskCompleteDialog.open) taskCompleteDialog.close('cancel');
   if (taskUploadHistoryDialog.open) taskUploadHistoryDialog.close();
   if (taskHistoryDialog.open) taskHistoryDialog.close();
   if (taskExceptionDialog.open) taskExceptionDialog.close();
@@ -3034,10 +3032,18 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
             `<div data-task-deadline="${text(task.id)}"${showDeliveryCountdown ? ' data-task-delivery-countdown' : ''}>${taskDeadlineMarkup(task, Date.now(), showDeliveryCountdown)}</div>`, true],
           ...(predsMarkup ? [['前置任务', predsMarkup, true]] : [])
         ];
+  if (inDialog && ACTIVE_TASK_STATUSES.includes(task.status)) {
+    const timings = taskTimings(task);
+    for (const [key, label] of taskTimingFields) {
+      schedule.push([label, taskTimingValue(task, key, timings[key]), true]);
+    }
+  }
   if (isCompleted && inDialog) {
-    const { delivery_ms, exception_ms } = taskTimings(task);
+    const { response_ms, execution_ms, delivery_ms, exception_ms } = taskTimings(task);
     schedule.push(
       ['完成时间', task.endTime],
+      ['任务响应用时', formatTaskTimingValue('response_ms', response_ms)],
+      ['规划后用时', formatTaskTimingValue('execution_ms', execution_ms)],
       ['交付总用时', formatTaskTimingValue('delivery_ms', delivery_ms)],
       ['累计异常时间', formatTaskTimingValue('exception_ms', exception_ms)],
       ['累计逾期时间', formatTaskTimingValue('overdue_ms', task.overdue_ms)]
@@ -3142,6 +3148,7 @@ function taskDetail(id) {
   const canEditEstimate = (isPlanning || blocked(task)) && task.canEditEstimatedHours;
   const canEditProject = canEditDetails && task.demand_id == null;
   const canUploadDelivery = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
+  const canCompleteInline = canUploadDelivery;
   const optionKinds = [];
   const needsChoices = canEditProject;
   const estimateField = canEditEstimate
@@ -3154,6 +3161,7 @@ function taskDetail(id) {
     estimateField +
     (canEditDetails ? area('任务描述', 'desc', task.desc, false) : '') +
     (canUploadDelivery ? taskFileField('delivery') + uploadProgress : '') +
+    (canCompleteInline ? area('完成结果（必填）', 'result', task.result ?? '', false) : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
   const submitOptions = blocked(task) || !isAssignee
@@ -3162,7 +3170,7 @@ function taskDetail(id) {
       ? { submit: '开始规划', submitClass: 'primary' }
       : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
   const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...submitOptions };
-  let project, loadChoices, completionDraft, planDraftHours;
+  let project, loadChoices, planDraftHours;
   let saveQueue = Promise.resolve();
   function collectPendingPatch(values) {
     const latest = getRow('tasks', task.id);
@@ -3205,15 +3213,15 @@ function taskDetail(id) {
       }
       const latest = getRow('tasks', task.id);
       if (latest.exception_active) throw new Error('请先结束当前异常，再完成任务。');
-      const hasDeliveryFiles = latest.attachments.some(file => file.kind === 'delivery');
-      const completion = await confirmTaskCompletion(latest, completionDraft ?? latest, hasDeliveryFiles);
-      if (!completion) return false;
-      completionDraft = completion;
+      const resultText = trimmed(values.result);
+      if (!resultText) {
+        form.elements.result?.focus();
+        throw new Error('请填写完成结果。');
+      }
       if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
-      const current = getRow('tasks', task.id);
       const result = await post('/api/tasks/complete', {
-        taskId: task.id, expectedVersion: current.version, files: [],
-        changes: { ...patch, result: completion.result }
+        taskId: task.id, expectedVersion: latest.version, files: [],
+        changes: { ...patch, result: resultText }
       });
       await applySavedTask(result.task);
       if (result.task.workflow_batch_id && state.user) {
@@ -4043,24 +4051,6 @@ function confirmTaskStart(plan, task, draftHours) {
       resolve(taskStartDialog.returnValue === 'start' ? { plannedHours: hours } : null);
     }, { once: true });
     taskStartDialog.showModal();
-  });
-}
-
-function confirmTaskCompletion(task, draft, hasDeliveryFiles) {
-  const { result } = taskCompleteDialog.querySelector('form').elements;
-  result.value = draft.result ?? '';
-  result.setCustomValidity('');
-  const timings = taskTimings(task);
-  $('#task-complete-timings').innerHTML = details(taskTimingFields.map(([key, label]) =>
-    [label, taskTimingValue(task, key, timings[key]), true]), 'form-grid task-form-facts task-schedule-summary');
-  $('#task-complete-no-files').hidden = hasDeliveryFiles;
-  taskCompleteDialog.returnValue = 'cancel';
-  return new Promise(resolve => {
-    taskCompleteDialog.addEventListener('close', () => {
-      resolve(taskCompleteDialog.returnValue === 'complete'
-        ? { result: trimmed(result.value) } : null);
-    }, { once: true });
-    taskCompleteDialog.showModal();
   });
 }
 
@@ -5786,15 +5776,6 @@ for (const exceptionDialog of [taskExceptionDialog, taskExceptionHistoryDialog])
 taskExceptionDialog.addEventListener('cancel', event => {
   if (taskExceptionDialog.querySelector('form').dataset.pending) event.preventDefault();
 });
-taskCompleteDialog.querySelector('[data-completion-cancel]').addEventListener('click', () => taskCompleteDialog.close('cancel'));
-taskCompleteDialog.addEventListener('submit', event => {
-  const result = event.target.elements.result;
-  if (trimmed(result.value)) return;
-  event.preventDefault();
-  result.setCustomValidity('请填写完成结果。');
-  result.reportValidity();
-});
-taskCompleteDialog.querySelector('[name=result]').addEventListener('input', event => event.target.setCustomValidity(''));
 projectTemplateConfirmDialog.addEventListener('cancel', event => {
   event.preventDefault();
   projectTemplateConfirmDialog.close('cancel');
