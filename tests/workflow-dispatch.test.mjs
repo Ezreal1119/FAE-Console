@@ -403,3 +403,54 @@ test('early-started task can finish before predecessor without overdue, and dele
   assert.equal(anchoredC.planned_due_at, plannedCompletion(new Date(time('2026-12-01T14:00:00')).toISOString(), 3));
   assert.equal(store.read().tasks.find(row => row.id === stepB.id).status, '已完成');
 });
+
+test('workflow batch members have read-only access to sibling tasks and delivery downloads without write access', t => {
+  const { records, store } = fixture(t);
+  const outsider = { id: 9, role: '成员', name: '丁' };
+  store.update(db => {
+    db.users.push(outsider);
+    db.profiles.push({ id: outsider.id, owner_id: outsider.id, display_name: outsider.name, status: '在职' });
+  });
+  const shape = template(records, [node('n1', '改样', [], 2), node('n2', '测试', ['n1'], 2)]);
+  const source = demand(records);
+  const [first, second] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+
+  // Alice attaches a delivery file on step 1.
+  const deliveryFileId = randomUUID();
+  store.update(db => {
+    db.attachments.push({
+      id: deliveryFileId,
+      task_id: first.id,
+      kind: 'delivery',
+      state: 'bound',
+      name: '改造报告.pdf',
+      size: 512,
+      created_at: Date.now()
+    });
+  });
+
+  // Bob sees step 1's code & id in the demand's linked_tasks and in step 2's predecessors.
+  const bobDemand = records.query(bob, { table: 'demands', op: 'select', eq: ['id', source.id] }).data[0];
+  assert.deepEqual(bobDemand.linked_tasks.map(row => row.code), [first.code, second.code]);
+  assert.equal(bobDemand.linked_tasks[0].id, first.id);
+  const bobSecond = records.query(bob, { table: 'tasks', op: 'select', eq: ['id', second.id] }).data[0];
+  assert.equal(bobSecond.workflow_predecessor_tasks[0].id, first.id);
+
+  // Bob can open step 1 read-only, download its delivery file, and read comments/history (read-only).
+  const bobViewFirst = records.query(bob, { table: 'tasks', op: 'select', eq: ['id', first.id] }).data[0];
+  assert.equal(bobViewFirst.code, first.code);
+  assert.equal(bobViewFirst.attachments.some(file => file.id === deliveryFileId), true);
+  assert.equal(records.attachmentForDownload(bob, first.id, deliveryFileId).name, '改造报告.pdf');
+  assert.equal(records.listTaskComments(bob, { taskId: first.id }).canComment, false);
+
+  // Step 1 stays out of Bob's task list, and Bob cannot modify or start step 1.
+  assert.equal(records.taskList(bob).items.some(row => row.id === first.id), false);
+  assert.throws(() => records.query(bob, { table: 'tasks', op: 'update', eq: ['id', first.id], payload: { desc: '越权修改' } }), /没有权限/);
+  assert.throws(() => records.previewTaskPlan(bob, { taskId: first.id }), /负责人/);
+
+  // An outsider not in the workflow batch still cannot read step 1 or download its file.
+  assert.deepEqual(records.query(outsider, { table: 'tasks', op: 'select', eq: ['id', first.id] }).data, []);
+  assert.throws(() => records.attachmentForDownload(outsider, first.id, deliveryFileId), /没有这份可下载的文件/);
+});

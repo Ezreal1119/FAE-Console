@@ -1022,8 +1022,13 @@ function isProjectTask(db, task) {
   return Boolean(demand && (demand.is_project_demand || demand.proposer === '项目'));
 }
 
+function sameWorkflowBatch(db, user, task) {
+  if (!task?.workflow_batch_id) return false;
+  return db.tasks.some(row => row.workflow_batch_id === task.workflow_batch_id && visibleTask(user, row));
+}
+
 function readableTask(db, user, task) {
-  return visibleTask(user, task) || isProjectTask(db, task);
+  return visibleTask(user, task) || isProjectTask(db, task) || sameWorkflowBatch(db, user, task);
 }
 
 function groupByKey(rows, keyFor) {
