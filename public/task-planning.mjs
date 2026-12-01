@@ -217,9 +217,12 @@ function legacyDeliveryWasLate(task, at) {
 export function calculateTaskOverdue(task, at = Date.now()) {
   // A task waiting for its predecessors has no clock running yet.
   if (task.status === '等待前置') return { is_overdue: null, overdue_ms: null };
+  // An early-started task does not incur overdue until all predecessors finish and anchor its deadline.
+  if (task.early_started && !task.planned_due_at) return { is_overdue: false, overdue_ms: 0 };
   const pending = task.status === '待规划';
   const planningEnd = pending ? at : Date.parse(task.planning_confirmed_at ?? task.started_at);
-  const planning = normalizeTaskPriority(task.pri) === '低' ? 0 : overdueDuringWork(task.response_due_at, planningEnd);
+  const planning = task.early_started || normalizeTaskPriority(task.pri) === '低'
+    ? 0 : overdueDuringWork(task.response_due_at, planningEnd);
   const delivery = pending ? 0 : taskDeliveryOverdue(task, at);
   const overdueMs = planning == null || delivery == null ? null : planning + delivery;
   return {

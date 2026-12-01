@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { openRecords } from '../backend/records.mjs';
 import { openStore } from '../backend/store.mjs';
 import { openWecomNotifications } from '../backend/wecom-notifications.mjs';
-import { taskTimings } from '../public/task-planning.mjs';
+import { calculateTaskOverdue, plannedCompletion, taskTimings } from '../public/task-planning.mjs';
 
 const time = local => Date.parse(local + '+08:00');
 const dispatcher = { id: 1, role: '管理员', primary_admin: true, can_approve_demands: true, name: '派发人' };
@@ -81,8 +81,9 @@ test('a serial workflow creates a batch of tasks and only starts the clock on th
   assert.equal(second.response_due_at, null);
   assert.equal(second.first_assigned_at, null);
 
-  // A blocked task cannot be planned early.
-  assert.throws(() => records.previewTaskPlan(bob, { taskId: second.id }), /待规划/);
+  // Non-assignees still cannot start a waiting task, while its assignee can preview an early start.
+  assert.throws(() => records.previewTaskPlan(alice, { taskId: second.id }), /负责人/);
+  assert.ok(records.previewTaskPlan(bob, { taskId: second.id }).startToken);
 
   // The requirement attachment stays at the demand level.
   assert.equal(store.read().demands.find(row => row.id === source.id).approval_status === 'rejected', false);
@@ -320,4 +321,85 @@ test('blocked tasks hide timings, skip premature edit notices and workspace hand
   // Active workload counts planned/estimated hours on active tasks while excluding blocked tasks.
   assert.deepEqual(records.peopleWorkload(dispatcher).workload[alice.id], { count: 1, hours: 3 });
   assert.deepEqual(records.peopleWorkload(dispatcher).workload[bob.id], { count: 0, hours: 0 });
+});
+
+test('a waiting task can start early with zero response time, no overdue before predecessors finish, and deadline anchored upon predecessor completion', t => {
+  const { store, setTime } = fixture(t, '2026-12-01T09:00:00');
+  const wecom = openWecomNotifications(store, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-key');
+  const records = openRecords(store, { recordTaskChange: wecom.recordTaskChange });
+  const shape = template(records, [node('n1', '改造样机', [], 10), node('n2', '测试样机', ['n1'], 5)]);
+  const source = demand(records);
+  const [first, second] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+
+  // Alice starts step 1 at 09:00.
+  const firstPlan = records.previewTaskPlan(alice, { taskId: first.id });
+  records.startTask(alice, { taskId: first.id, startToken: firstPlan.startToken, plannedHours: 10 });
+
+  // Bob starts step 2 early at 11:00 while step 1 is still in progress.
+  setTime('2026-12-01T11:00:00');
+  const earlyPlan = records.previewTaskPlan(bob, { taskId: second.id });
+  const started = records.startTask(bob, { taskId: second.id, startToken: earlyPlan.startToken, plannedHours: 5 }).task;
+
+  assert.equal(started.status, '开发中');
+  assert.equal(started.early_started, true);
+  assert.equal(started.planned_hours, 5);
+  assert.equal(started.planned_due_at, null);
+  assert.equal(started.canExtend, false);
+  assert.equal(started.canReportException, false);
+  assert.equal(taskTimings(started, time('2026-12-01T11:00:00')).response_ms, 0);
+  // Early self-start must not trigger a duplicate WeCom group dispatch mention.
+  assert.deepEqual((store.read().wecomNotifications ?? []).map(item => item.taskId), [first.id]);
+
+  // At 17:30 (5h of work since 11:00: 1h morning + 4h afternoon), step 1 is still running -> step 2 is NOT overdue.
+  const midAt = time('2026-12-01T17:30:00');
+  const midRow = store.read().tasks.find(row => row.id === second.id);
+  assert.deepEqual(calculateTaskOverdue(midRow, midAt), { is_overdue: false, overdue_ms: 0 });
+  assert.equal(taskTimings(midRow, midAt).execution_ms, 5 * 60 * 60_000);
+
+  // Next day at 10:00, Alice completes step 1 -> step 2's deadline is anchored to 10:00 + 5h working time (16:30).
+  setTime('2026-12-02T10:00:00');
+  const firstCurrent = store.read().tasks.find(row => row.id === first.id);
+  records.completeTask(alice, { taskId: first.id, expectedVersion: firstCurrent.revision, changes: { result: '10台改造完成' }, files: [] });
+
+  const anchored = records.query(bob, { table: 'tasks', op: 'select', eq: ['id', second.id] }).data[0];
+  const expectedDue = plannedCompletion(new Date(time('2026-12-02T10:00:00')).toISOString(), 5);
+  assert.equal(anchored.planned_due_at, expectedDue);
+  assert.equal(anchored.canReportException, true);
+  assert.ok((store.read().messages ?? []).some(msg => msg.recipient_id === bob.id && msg.title.includes('交期已确定')));
+
+  // Before 16:30 -> not overdue; at 17:30 (1h after 16:30) -> 1h delivery overdue, 0 planning overdue.
+  assert.deepEqual(calculateTaskOverdue(anchored, time('2026-12-02T16:00:00')), { is_overdue: false, overdue_ms: 0 });
+  assert.deepEqual(calculateTaskOverdue(anchored, time('2026-12-02T17:30:00')), { is_overdue: true, overdue_ms: 60 * 60_000 });
+});
+
+test('early-started task can finish before predecessor without overdue, and deleting predecessor anchors deadline', t => {
+  const { records, store, setTime } = fixture(t, '2026-12-01T09:00:00');
+  const shape = template(records, [node('n1', '步骤A', [], 4), node('n2', '步骤B', ['n1'], 2), node('n3', '步骤C', ['n1'], 3)]);
+  const source = demand(records);
+  const [stepA, stepB, stepC] = dispatch(records, source, {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob, carol])
+  }).tasks;
+
+  // Bob early-starts B and completes it before A finishes -> 0 overdue.
+  setTime('2026-12-01T10:00:00');
+  const planB = records.previewTaskPlan(bob, { taskId: stepB.id });
+  records.startTask(bob, { taskId: stepB.id, startToken: planB.startToken, plannedHours: 2 });
+  const planC = records.previewTaskPlan(carol, { taskId: stepC.id });
+  records.startTask(carol, { taskId: stepC.id, startToken: planC.startToken, plannedHours: 3 });
+
+  setTime('2026-12-01T11:30:00');
+  const currentB = store.read().tasks.find(row => row.id === stepB.id);
+  const doneB = records.completeTask(bob, { taskId: stepB.id, expectedVersion: currentB.revision, changes: { result: '提前测完' }, files: [] }).task;
+  assert.equal(doneB.status, '已完成');
+  assert.equal(doneB.is_overdue, false);
+  assert.equal(doneB.overdue_ms, 0);
+
+  // Deleting A at 14:00 immediately anchors C's deadline to 14:00 + 3h (17:00) while leaving completed B untouched.
+  setTime('2026-12-01T14:00:00');
+  records.query(dispatcher, { table: 'tasks', op: 'delete', eq: ['id', stepA.id] });
+  const anchoredC = store.read().tasks.find(row => row.id === stepC.id);
+  assert.equal(anchoredC.planned_due_at, plannedCompletion(new Date(time('2026-12-01T14:00:00')).toISOString(), 3));
+  assert.equal(store.read().tasks.find(row => row.id === stepB.id).status, '已完成');
 });

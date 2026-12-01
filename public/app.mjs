@@ -961,6 +961,9 @@ function taskRemainingState(task, at = Date.now()) {
     const { label, overdue } = taskDeadlineCountdown(due, at);
     return { text: label, overdue };
   }
+  if (task.early_started && !task.planned_due_at && ACTIVE_TASK_STATUSES.includes(task.status)) {
+    return { text: '待前置完成', overdue: false };
+  }
   const countdown = taskDeliveryCountdownState(task, at);
   return countdown ? { text: countdown.label, overdue: countdown.overdue } : { text: '—', overdue: false };
 }
@@ -969,6 +972,10 @@ function taskRemainingCell(task, at = Date.now()) {
   return `<td data-task-remaining="${text(task.id)}" class="task-date${isOverdue ? ' task-due-date text-red' : ''}">${text(label)}</td>`;
 }
 function taskDeadlineMarkup(task, at = Date.now(), showCountdown = false) {
+  if (task.early_started && !task.planned_due_at && ACTIVE_TASK_STATUSES.includes(task.status)) {
+    const suffix = task.planned_hours != null ? ` +${task.planned_hours}h` : '';
+    return `<span class="muted">前置完成后${text(suffix)}</span>`;
+  }
   const due = taskDueText(task, at);
   if (showCountdown && ACTIVE_TASK_STATUSES.includes(task.status)) {
     const countdown = taskDeliveryCountdownState(task, at);
@@ -3011,8 +3018,9 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
   const isBlocked = blocked(task);
   const showDeliveryCountdown = inDialog && ACTIVE_TASK_STATUSES.includes(task.status);
   const predsMarkup = workflowPredecessorsMarkup(task);
-  const startDisplay = task.startTime && task.auto_planned
-    ? `${text(task.startTime)} <span class="tag" style="margin-left:6px;vertical-align:middle;">自动规划</span>`
+  const startTag = task.auto_planned ? '自动规划' : task.early_started ? '提前开始' : '';
+  const startDisplay = task.startTime && startTag
+    ? `${text(task.startTime)} <span class="tag" style="margin-left:6px;vertical-align:middle;">${startTag}</span>`
     : task.startTime;
   const schedule = isBlocked
     ? [
@@ -3027,7 +3035,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
         ]
       : [
           ['计划投入工时', withHours(task.planned_hours)],
-          ['开始时间', startDisplay, Boolean(task.startTime && task.auto_planned)],
+          ['开始时间', startDisplay, Boolean(task.startTime && startTag)],
           [task.exception_active ? '预计交期' : '计划完成时间',
             `<div data-task-deadline="${text(task.id)}"${showDeliveryCountdown ? ' data-task-delivery-countdown' : ''}>${taskDeadlineMarkup(task, Date.now(), showDeliveryCountdown)}</div>`, true],
           ...(predsMarkup ? [['前置任务', predsMarkup, true]] : [])
@@ -3164,11 +3172,14 @@ function taskDetail(id) {
     (canCompleteInline ? area('完成结果（必填）', 'result', task.result ?? '', false) : '') +
     taskUploadHistorySection(task) +
     (needsChoices ? choiceStatus : '');
-  const submitOptions = blocked(task) || !isAssignee
+  const isWaitingStart = blocked(task);
+  const submitOptions = !isAssignee
     ? { hideSubmit: true }
     : isPlanning
-      ? { submit: '开始规划', submitClass: 'primary' }
-      : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
+      ? { submit: '开始任务', submitClass: 'primary' }
+      : isWaitingStart
+        ? { submit: '提前开始任务', submitClass: 'primary' }
+        : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
   const formOptions = { hideCancel: true, leadingActions, trailingActions, headingAside, titleAction, focusTitle: true, ...submitOptions };
   let project, loadChoices, planDraftHours;
   let saveQueue = Promise.resolve();
@@ -3193,11 +3204,10 @@ function taskDetail(id) {
     const formUser = state.user;
     await saveQueue;
     if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
-    if (blocked(getRow('tasks', task.id))) return false;
     const patch = collectPendingPatch(values);
 
     try {
-      if (isPlanning) {
+      if (isPlanning || isWaitingStart) {
         const plan = await post('/api/tasks/plan-preview', { taskId: task.id });
         if (!formUser || state.user !== formUser || !dialog.open || !dialog.contains(form)) return false;
         const start = await confirmTaskStart(plan, getRow('tasks', task.id), planDraftHours);
@@ -3208,7 +3218,7 @@ function taskDetail(id) {
           taskId: task.id, startToken: plan.startToken, plannedHours: start.plannedHours, changes: patch
         });
         await applySavedTask(result.task);
-        toast('任务已开始。');
+        toast(isWaitingStart ? '任务已提前开始。' : '任务已开始。');
         return;
       }
       const latest = getRow('tasks', task.id);
@@ -3519,7 +3529,7 @@ function taskLinkPage() {
     return heading('任务详情', '', back) + '<p class="panel">' + message + '</p>';
   }
   const manage = task.status !== '已完成' && canUpdateTaskProgress(task)
-    ? action(task.status === '待规划' && assignedToMe(task) ? '开始规划' : '更新任务', 'task-detail', task.id, 'button primary')
+    ? action(task.status === '待规划' && assignedToMe(task) ? '开始任务' : blocked(task) && assignedToMe(task) ? '提前开始任务' : '更新任务', 'task-detail', task.id, 'button primary')
     : '';
   return heading(task.code, '', back + manage) + panel('任务详情', taskDetails(task) + taskUploadHistorySection(task));
 }
@@ -4005,8 +4015,13 @@ function updateStartDialogDuePreview() {
   const dueDisplay = $('#task-start-due');
   if (!startDialogContext) return;
   const estimatedStart = estimatedTaskStart();
-  const due = plannedCompletion(estimatedStart, input.valueAsNumber);
   $('#task-start-time').textContent = formatPlanningTime(estimatedStart);
+  if (startDialogContext.earlyStart) {
+    const hours = input.valueAsNumber;
+    dueDisplay.textContent = Number.isFinite(hours) && hours > 0 ? `前置完成后 +${hours}h` : '前置完成后按工时起算';
+    return;
+  }
+  const due = plannedCompletion(estimatedStart, input.valueAsNumber);
   dueDisplay.textContent = formatPlanningTime(due) || planDueHint;
 }
 
@@ -4016,10 +4031,16 @@ function confirmTaskStart(plan, task, draftHours) {
   const lockedBox = $('#task-start-locked-hours');
   const lockedValue = $('#task-start-locked-value');
   const lockNote = $('#task-start-lock-note');
-  const priority = normalizeTaskPriority(plan.task?.pri ?? task.pri) || '中';
-  const lockedHours = plan.task?.estimated_hours ?? task.estimated_hours ?? null;
-  const dispatcherName = plan.task?.dispatched_by_name || task.dispatched_by_name || '派发人';
-  startDialogContext = { previewAt: Date.parse(plan.startedAt), openedAt: performance.now() };
+  const current = plan.task ?? task;
+  const earlyStart = blocked(current);
+  const priority = normalizeTaskPriority(current?.pri ?? task.pri) || '中';
+  const lockedHours = current?.estimated_hours ?? task.estimated_hours ?? null;
+  const dispatcherName = current?.dispatched_by_name || task.dispatched_by_name || '派发人';
+  startDialogContext = { previewAt: Date.parse(plan.startedAt), openedAt: performance.now(), earlyStart };
+  $('#task-start-title').textContent = earlyStart ? '提前开始任务' : '开始任务';
+  $('#task-start-note').textContent = earlyStart
+    ? '前置任务尚未完成。提前开始后响应用时为 0，任务工时从现在起算；计划完成时间与逾期将在前置任务全部完成后按计划投入工时起算。'
+    : '确认后，系统按计划投入工时计算完成时间。请在计划完成时间前完成任务，超时将计入逾期。';
   $('#task-start-priority').innerHTML = priorityBadge(priority);
   if (lockedHours != null) {
     input.value = String(lockedHours);

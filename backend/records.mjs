@@ -1099,7 +1099,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
   const { id, code, task_kind, status, pri, assignee_id, creator_id, owner_id, demand_id, device_type, desc, result,
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end,
     start_time, end_time, created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
-    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned } = task;
+    workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned, early_started } = task;
   const demand = index.demands.get(demand_id);
   const files = taskAttachments(db, task, index);
   const dispatcherId = creator_id ?? owner_id;
@@ -1111,6 +1111,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
     started_at, planned_due_at, completed_at, planning_confirmed_at, response_due_at, due, start, end, start_time, end_time,
     created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
     workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned: Boolean(auto_planned),
+    early_started: Boolean(early_started),
     proj, project_stage, owner_name, demand_code, exception_active, version: task.revision ?? 0,
     demand_proposer: demand?.proposer ?? null,
     demand_creator_name: demand ? personName(demand.creator_id ?? demand.owner_id) || demand.owner_name || null : null,
@@ -1321,8 +1322,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
   function planningTask(db, user, id) {
     const task = db.tasks.find(row => row.id === id);
     if (!task) throw new RequestError(404, '未找到此任务。');
-    if (task.assignee_id !== user.id) throw new RequestError(403, '只有当前任务负责人可以开始规划。');
-    if (task.status !== '待规划') throw new RequestError(409, '任务已不在待规划状态，请刷新后查看。');
+    if (task.assignee_id !== user.id) throw new RequestError(403, '只有当前任务负责人可以开始任务。');
+    if (task.status !== '待规划' && task.status !== blockedTaskStatus) {
+      throw new RequestError(409, '任务已不在待规划或等待前置状态，请刷新后查看。');
+    }
     return task;
   }
 
@@ -1469,10 +1472,37 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     const batch = db.tasks.filter(task => task.workflow_batch_id === batchId);
     const activated = [];
     for (const task of batch) {
-      if (task.status !== blockedTaskStatus) continue;
+      const waitingBlocked = task.status === blockedTaskStatus;
+      const waitingEarlyDeadline = ACTIVE_TASK_STATUSES.includes(task.status) && task.early_started === true && !task.planned_due_at;
+      if (!waitingBlocked && !waitingEarlyDeadline) continue;
       const predecessors = task.workflow_predecessors ?? [];
       if (!predecessors.every(id => batch.find(row => row.id === id)?.status === '已完成')) continue;
       const at = now();
+      if (waitingEarlyDeadline) {
+        const due = plannedCompletion(at, task.planned_hours);
+        if (!due) continue;
+        task.planned_due_at = due;
+        task.original_planned_due_at = due;
+        task.predecessors_completed_at = at;
+        task.updated_at = at;
+        task.revision = (task.revision ?? 0) + 1;
+        recordTaskOverdue(db, task, Date.parse(at));
+        const dueLabel = formatPlanningTime(due, Date.parse(at));
+        appendTaskHistory(db, { id: null, name: actorName }, task.id, `前置任务全部完成，已确定计划完成时间：${dueLabel}`);
+        activated.push(task);
+        if (validId(task.assignee_id)) {
+          notifyUsers(db, [task.assignee_id], {
+            category: 'task_notice',
+            event: 'planned',
+            title: `前置任务已完成，交期已确定：${task.code}`,
+            body: `任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}的前置任务已全部完成，计划完成时间已按 ${task.planned_hours}h 确定为 ${dueLabel}，请按期交付。`,
+            actor_name: actorName,
+            target_type: 'task',
+            target_id: task.id
+          });
+        }
+        continue;
+      }
       task.status = '待规划';
       task.first_assigned_at = at;
       task.response_started_at = at;
@@ -1488,7 +1518,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           category: 'task_notice',
           event: 'assigned',
           title: `前置任务已完成：${task.code}`,
-          body: `任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}的前置任务已完成，现在可以开始规划。${taskResponseNotice(task)}`,
+          body: `任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}的前置任务已完成，现在可以开始任务。${taskResponseNotice(task)}`,
           actor_name: actorName,
           target_type: 'task',
           target_id: task.id
@@ -2177,23 +2207,37 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const startedAt = now();
         const due = plannedCompletion(startedAt, plannedHours);
         if (!due) throw new RequestError(400, '请填写有效的计划投入工时，至少为 1 分钟。');
+        const isEarly = task.status === blockedTaskStatus;
         const before = { proj: task.proj, device_type: task.device_type, desc: task.desc };
-        Object.assign(patch, {
-          status: '开发中', started_at: startedAt, planned_hours: plannedHours,
-          planned_due_at: due, original_planned_due_at: due, planning_confirmed_at: startedAt
-        });
+        Object.assign(patch, isEarly
+          ? {
+              status: '开发中', started_at: startedAt, planned_hours: plannedHours,
+              planned_due_at: null, original_planned_due_at: null, planning_confirmed_at: startedAt,
+              first_assigned_at: startedAt, response_started_at: startedAt, response_due_at: null,
+              early_started: true
+            }
+          : {
+              status: '开发中', started_at: startedAt, planned_hours: plannedHours,
+              planned_due_at: due, original_planned_due_at: due, planning_confirmed_at: startedAt
+            });
         const result = applyPatch(db, user, 'tasks', task, patch, recordTaskChange);
         const diffs = taskFieldDiffs(before, result.row, ['proj', 'device_type', 'desc']);
-        appendTaskHistory(db, user, result.row.id,
-          [`开始规划（状态：待规划 → 开发中，计划投入工时：${plannedHours}h）`, ...diffs].join('；'));
+        appendTaskHistory(db, user, result.row.id, [
+          isEarly
+            ? `提前开始任务（前置任务尚未完成，状态：等待前置 → 开发中，计划投入工时：${plannedHours}h，交期将在前置全部完成后起算）`
+            : `开始任务（状态：待规划 → 开发中，计划投入工时：${plannedHours}h）`,
+          ...diffs
+        ].join('；'));
         const dispatcherId = result.row.creator_id ?? result.row.owner_id;
         if (validId(dispatcherId) && dispatcherId !== user.id) {
           const actorName = displayName(db, user);
           notifyUsers(db, [dispatcherId], {
             category: 'task_notice',
             event: 'planned',
-            title: `任务已开始规划：${result.row.code}`,
-            body: `${actorName} 已开始规划任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}，计划投入 ${plannedHours}h，计划完成时间 ${formatPlanningTime(due)}。`,
+            title: isEarly ? `任务已提前开始：${result.row.code}` : `任务已开始：${result.row.code}`,
+            body: isEarly
+              ? `${actorName} 已提前开始任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}，计划投入 ${plannedHours}h，计划完成时间将在前置任务全部完成后起算。`
+              : `${actorName} 已开始任务「${result.row.code}」${result.row.proj ? `（${result.row.proj}）` : ''}，计划投入 ${plannedHours}h，计划完成时间 ${formatPlanningTime(due)}。`,
             actor_name: actorName,
             target_type: 'task',
             target_id: result.row.id

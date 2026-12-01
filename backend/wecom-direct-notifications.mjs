@@ -114,9 +114,15 @@ function buildTaskLines(db, task, at, message) {
     }
   } else {
     const timeParts = [];
-    if (task.planned_hours != null) timeParts.push(`**计划工时**：${task.planned_hours}h${task.auto_planned ? '（自动规划）' : ''}`);
+    if (task.planned_hours != null) {
+      const tag = task.auto_planned ? '（自动规划）' : task.early_started ? '（提前开始）' : '';
+      timeParts.push(`**计划工时**：${task.planned_hours}h${tag}`);
+    }
     const due = effectiveTaskDeadline({ ...task, exception_active: activeException }, at);
     if (due) timeParts.push(`**${activeException ? '预计交期' : '计划完成'}**：${escapeMd(formatPlanningTime(due, at), 40)}`);
+    else if (task.early_started && task.status !== '已完成' && task.planned_hours != null) {
+      timeParts.push(`**计划完成**：前置完成后 +${task.planned_hours}h`);
+    }
     if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
     if (activeException) {
       const reasonText = activeException.reason ? `（原因：${escapeMd(activeException.reason, 80)}）` : '';

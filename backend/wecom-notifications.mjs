@@ -22,7 +22,7 @@ export function openWecomNotifications(store, webhook) {
 
   function recordTaskChange(db, task, before) {
     if (task.assignee_id == null || task.status === '等待前置') return;
-    const activated = before.status === '等待前置';
+    const activated = before.status === '等待前置' && task.status === '待规划';
     if (before.creating ? task.demand_id == null : !activated && task.assignee_id === before.owner) return;
     const kind = before.creating || activated ? 'dispatch' : 'owner';
     const timestamp = Date.now();
