@@ -684,7 +684,7 @@ dialog::backdrop { background: #0f183677; }
 .record-code-copy:hover { background: var(--page); color: var(--brand-dark); }
 .record-code-copy svg { width: 16px; height: 16px; }
 .clipboard-copy-source { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.dialog-heading-text h2[autofocus]:focus { outline: none; }
+.dialog-heading-text h2[autofocus]:focus, .guidelines-dialog-header h2[autofocus]:focus { outline: none; }
 .dialog-heading p { margin-top: 5px; }
 .dialog-heading-actions, .dialog-priority { display: flex; align-items: center; gap: 6px; }
 .dialog-heading-actions { flex-shrink: 0; }
