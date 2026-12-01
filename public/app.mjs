@@ -166,6 +166,9 @@ function overdue(task, at = Date.now()) {
   return task.status !== '已完成' && taskOverdueState(task, at).is_overdue === true;
 }
 function assignedToMe(task) { return same(task.assignee_id, state.user.id); }
+function isHelperOnTask(task) {
+  return Boolean(Array.isArray(task?.helper_ids) && task.helper_ids.some(uid => same(uid, state.user?.id)) && !assignedToMe(task));
+}
 function canEditTask(task) { return admin() || same(task.creator_id ?? task.owner_id, state.user.id); }
 function canUpdateTaskProgress(task) { return canEditTask(task) || assignedToMe(task); }
 function blocked(task) { return task?.status === '等待前置'; }
@@ -813,7 +816,7 @@ function taskTimingValue(task, key, value) {
   return `<span data-task-timing-id="${text(task.id)}" data-task-timing="${key}">${formatTaskTimingValue(key, value)}</span>`;
 }
 const taskColumns = [
-  { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
+  { key: 'code', label: '任务编号', cell: task => `<td>${action(task.code, 'task-detail', task.id, 'link task-code')}${isHelperOnTask(task) ? '<span class="tag start" style="margin-left:5px;">协助</span>' : ''}${task.blocked ? '<small class="text-red">阻塞</small>' : ''}</td>` },
   { key: 'proj', label: '项目', cell: task => `<td>${shown(task.proj)}</td>` },
   { key: 'project_stage', label: '项目阶段', sortKey: 'project_stage', cell: task => `<td>${shown(task.project_stage)}</td>` },
   { key: 'status', label: '状态', cell: task => `<td>${taskStatusBadges(task, true)}</td>` },
@@ -3031,6 +3034,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
     ['项目阶段', `<span data-task-project-stage>${shown(task.project_stage)}</span>`, true],
     ...schedule,
     ...(!hideOwner ? [['负责人', task.owner_name]] : []),
+    ...(task.helpers?.length ? [['合作人', task.helpers.map(item => item.name).join('、')]] : []),
     ...(!inDialog ? [
       ['状态', taskStatusBadges(task), true],
       isPlanning ? ['计划投入工时', plannedHoursBadge(task), true] : ['优先级', priorityBadge(task.pri), true]
@@ -3103,9 +3107,14 @@ function taskDetail(id) {
   const isPlanning = task.status === '待规划';
   const headingAside = isPlanning ? '' : `<div class="dialog-task-meta">${taskStatusBadges(task)}</div>`;
   const hideOwner = (state.page === 'home' || state.page === 'tasks') && assignedToMe(task);
-  const canOperate = task.status !== '已完成' && canUpdateTaskProgress(task);
+  const isAssignee = assignedToMe(task);
+  const isHelper = Boolean(task.is_helper) || isHelperOnTask(task);
+  const canOperate = task.status !== '已完成' && (canUpdateTaskProgress(task) || (ACTIVE_TASK_STATUSES.includes(task.status) && isHelper));
   const leadingActions = taskDialogLeadingActions(task);
-  const trailingActions = taskExceptionButtons(task);
+  const helperButton = task.canManageHelpers
+    ? `<button type="button" class="button" data-task-dialog-action="helpers">添加合作人${task.helpers?.length ? `（${task.helpers.length}）` : ''}</button>`
+    : '';
+  const trailingActions = taskExceptionButtons(task) + helperButton;
   if (!canOperate) {
     const footer = leadingActions || trailingActions
       ? `<div class="dialog-actions"><div class="dialog-actions-start">${leadingActions}</div>${trailingActions}</div>` : '';
@@ -3117,12 +3126,11 @@ function taskDetail(id) {
     bindTaskExceptionButtons(task.id);
     return;
   }
-  const isAssignee = assignedToMe(task);
   const canEditDetails = canEditTask(task);
   const canEditEstimate = (isPlanning || blocked(task)) && task.canEditEstimatedHours;
   const canEditProject = canEditDetails && task.demand_id == null;
-  const canUploadDelivery = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
-  const canCompleteInline = canUploadDelivery;
+  const canUploadDelivery = ACTIVE_TASK_STATUSES.includes(task.status) && (isAssignee || isHelper);
+  const canCompleteInline = ACTIVE_TASK_STATUSES.includes(task.status) && isAssignee;
   const optionKinds = [];
   const needsChoices = canEditProject;
   const estimateField = canEditEstimate
@@ -3363,6 +3371,10 @@ function taskDetail(id) {
   form.querySelector('[data-task-dialog-action="extend"]')?.addEventListener('click', async () => {
     await saveQueue;
     if (state.user) taskExtendForm(task.id, { returnToDetail: true });
+  });
+  form.querySelector('[data-task-dialog-action="helpers"]')?.addEventListener('click', async () => {
+    await saveQueue;
+    if (state.user) taskHelpersForm(task.id);
   });
   bindTaskExceptionButtons(task.id, () => saveQueue);
 }
@@ -3701,12 +3713,13 @@ function renderTaskUploadHistory(id) {
       const download = file.id
         ? `<a class="button" href="${attachmentUrl(task.id, file.id)}" download>下载</a>`
         : '';
-      const remove = file.id && task.canDeleteDelivery
+      const remove = file.id && (file.canDelete ?? task.canDeleteDelivery)
         ? `<button type="button" class="button danger" data-upload-delete="${text(file.id)}">删除</button>`
         : '';
       const actionsHtml = (download || remove) ? `<div class="upload-history-actions">${download}${remove}</div>` : '';
+      const metaText = [file.uploader_name, attachmentUploadTime(file.created_at)].filter(Boolean).join(' · ');
       return `<div class="upload-history-item">
-        <div class="upload-history-meta">${name}<time class="muted text-small">${text(attachmentUploadTime(file.created_at))}</time></div>
+        <div class="upload-history-meta">${name}<time class="muted text-small">${text(metaText)}</time></div>
         ${actionsHtml}
       </div>`;
     }).join('')
@@ -3925,6 +3938,92 @@ async function toggleTaskStatus(id) {
   } finally {
     taskStatusChanges.delete(task.id);
   }
+}
+
+function taskHelpersForm(id) {
+  const task = getRow('tasks', id);
+  const selected = new Set((task.helper_ids ?? []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > 0));
+  const excluded = new Set((task.helper_excluded_ids ?? [task.assignee_id]).map(Number));
+  let candidates = [];
+  const fields = `<div class="stack">
+    <div class="field">
+      <label>已选合作人</label>
+      <div class="helper-chips" data-helper-chips><span class="muted text-small">暂未添加合作人</span></div>
+    </div>
+    <div class="field">
+      <label for="helper-search">选择合作人（可多选，已排除当前需求其他负责人）</label>
+      <input id="helper-search" type="search" data-helper-search placeholder="输入姓名、工号或团队搜索">
+    </div>
+    <div class="helper-picker-list" data-helper-list><p class="empty">正在加载成员列表…</p></div>
+  </div>`;
+  const form = modalForm('管理合作人', recordCodeText(task.code, '任务'), fields, async () => {
+    const result = await post('/api/tasks/helpers', { taskId: task.id, helper_ids: [...selected] });
+    await applySavedTask(result.task);
+    toast('合作人已更新。');
+    if (state.user) {
+      taskDetail(task.id);
+      return false;
+    }
+  }, { submit: '保存', onCancel: () => taskDetail(task.id) });
+
+  const chipsEl = form.querySelector('[data-helper-chips]');
+  const listEl = form.querySelector('[data-helper-list]');
+  const searchInput = form.querySelector('[data-helper-search]');
+  const existingNames = new Map((task.helpers ?? []).map(item => [Number(item.id), item.name]));
+
+  function renderChips() {
+    if (!selected.size) {
+      chipsEl.innerHTML = '<span class="muted text-small">暂未添加合作人</span>';
+      return;
+    }
+    chipsEl.innerHTML = [...selected].map(uid => {
+      const person = candidates.find(item => item.id === uid);
+      const label = person ? person.name : (existingNames.get(uid) || String(uid));
+      return `<span class="helper-chip">${text(label)}<button type="button" data-helper-remove="${uid}" aria-label="移除 ${text(label)}">×</button></span>`;
+    }).join('');
+  }
+
+  function renderList() {
+    const query = trimmed(searchInput?.value || '').toLocaleLowerCase();
+    const matched = candidates.filter(person => !query || person.search.toLocaleLowerCase().includes(query));
+    if (!matched.length) {
+      listEl.innerHTML = '<p class="empty">没有可选择的成员。</p>';
+      return;
+    }
+    listEl.innerHTML = matched.map(person => `<label class="helper-picker-row">
+      <input type="checkbox" data-helper-check="${person.id}"${selected.has(person.id) ? ' checked' : ''}>
+      <span>${text(person.label)}</span>
+    </label>`).join('');
+  }
+
+  chipsEl.addEventListener('click', event => {
+    const btn = event.target.closest('[data-helper-remove]');
+    if (!btn) return;
+    selected.delete(Number(btn.dataset.helperRemove));
+    renderChips();
+    renderList();
+  });
+  listEl.addEventListener('change', event => {
+    const box = event.target.closest('[data-helper-check]');
+    if (!box) return;
+    const uid = Number(box.dataset.helperCheck);
+    if (box.checked) selected.add(uid);
+    else selected.delete(uid);
+    renderChips();
+  });
+  searchInput?.addEventListener('input', renderList);
+
+  const session = state.user;
+  void request('/api/demand-options').then(choices => {
+    if (state.user !== session || !dialog.open || !dialog.contains(form)) return;
+    candidates = peopleChoices(choices.people ?? []).filter(person => !excluded.has(person.id));
+    renderChips();
+    renderList();
+  }).catch(error => {
+    if (dialog.open && dialog.contains(form)) {
+      listEl.innerHTML = `<p class="form-error" role="alert">${text(error.message)}</p>`;
+    }
+  });
 }
 
 function taskTransferForm(id, { returnToDetail = false } = {}) {

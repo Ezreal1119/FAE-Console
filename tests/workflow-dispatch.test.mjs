@@ -516,3 +516,85 @@ test('parallel batch dispatch creates WS-coded tasks all in 待规划 with share
   // Sibling read-only access works across the WS batch.
   assert.equal(records.query(bob, { table: 'tasks', op: 'select', eq: ['id', dispatched.tasks[0].id] }).data[0].code, 'WS-20261201001A');
 });
+
+test('task assignee can manage helpers excluding same-demand assignees, and helpers can only upload/delete their own delivery files', t => {
+  const { records, store } = fixture(t);
+  const source = demand(records);
+  const [taskA] = records.dispatchDemand(dispatcher, {
+    demandId: source.id,
+    dispatchKey: randomUUID(),
+    files: [],
+    batch: {
+      task_kind: 'W',
+      pri: '高',
+      device_type: 'POS',
+      items: [
+        { title: '改造', assignee_id: alice.id, estimated_hours: 4, desc: '改造说明' },
+        { title: '测试', assignee_id: bob.id, estimated_hours: 2, desc: '测试说明' }
+      ]
+    }
+  }).tasks;
+
+  // Cannot manage helpers while still 待规划.
+  assert.throws(() => records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [carol.id] }), /进行中/);
+
+  // Alice starts taskA.
+  const plan = records.previewTaskPlan(alice, { taskId: taskA.id });
+  records.startTask(alice, { taskId: taskA.id, startToken: plan.startToken, plannedHours: 4 });
+
+  // Only assignee can manage helpers (dispatcher/admin cannot).
+  assert.throws(() => records.updateTaskHelpers(dispatcher, { taskId: taskA.id, helper_ids: [carol.id] }), /只有当前任务负责人/);
+  // Cannot add bob (another assignee on the same demand) or alice (self).
+  assert.throws(() => records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [bob.id] }), /其他负责人/);
+  assert.throws(() => records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [alice.id] }), /其他负责人/);
+
+  // Alice adds carol as helper.
+  const updated = records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [carol.id] }).task;
+  assert.deepEqual(updated.helper_ids, [carol.id]);
+  assert.ok(updated.helper_excluded_ids.includes(alice.id));
+  assert.ok(updated.helper_excluded_ids.includes(bob.id));
+  assert.ok((store.read().messages ?? []).some(msg => msg.recipient_id === carol.id && msg.event === 'helper_added'));
+
+  // Carol sees taskA in taskList (without polluting quick counts), NOT in workspace todo or workload.
+  const carolList = records.taskList(carol);
+  assert.equal(carolList.items.some(row => row.id === taskA.id), true);
+  assert.equal(carolList.counts.high_priority, 0);
+  assert.equal(records.workspace(carol).todo.length, 0);
+  assert.deepEqual(records.peopleWorkload(carol).workload[carol.id], { count: 0, hours: 0 });
+
+  // Carol cannot complete, report exception, toggle status, or manage helpers.
+  const carolTask = records.query(carol, { table: 'tasks', op: 'select', eq: ['id', taskA.id] }).data[0];
+  assert.equal(carolTask.canManageHelpers, false);
+  assert.equal(carolTask.canAppendDelivery, true);
+  assert.throws(() => records.completeTask(carol, { taskId: taskA.id, expectedVersion: carolTask.version, changes: { result: '代完成' }, files: [] }), /未找到此任务|只有当前任务负责人/);
+  assert.throws(() => records.changeTaskException(carol, { taskId: taskA.id, action: 'report', expectedVersion: carolTask.version, note: '异常' }), /只有当前任务负责人/);
+  assert.throws(() => records.updateTaskHelpers(carol, { taskId: taskA.id, helper_ids: [] }), /只有当前任务负责人/);
+
+  // Both alice and carol upload delivery files.
+  const aliceFileId = randomUUID();
+  const carolFileId = randomUUID();
+  store.update(db => {
+    db.attachments.push(
+      { id: aliceFileId, uploaded_by: alice.id, state: 'pending', kind: 'delivery', name: '主责交付.pdf', size: 100, created_at: Date.now() },
+      { id: carolFileId, uploaded_by: carol.id, state: 'pending', kind: 'delivery', name: '协助报告.pdf', size: 200, created_at: Date.now() }
+    );
+  });
+  records.appendTaskAttachments(alice, { taskId: taskA.id, kind: 'delivery', files: [{ id: aliceFileId, name: '主责交付.pdf' }] });
+  records.appendTaskAttachments(carol, { taskId: taskA.id, kind: 'delivery', files: [{ id: carolFileId, name: '协助报告.pdf' }] });
+  assert.ok((store.read().messages ?? []).some(msg => msg.recipient_id === alice.id && msg.event === 'helper_files_added'));
+
+  // Carol cannot delete alice's file, but can delete her own; alice can delete all.
+  assert.throws(() => records.deleteTaskAttachment(carol, { taskId: taskA.id, fileId: aliceFileId }), /没有权限删除/);
+  records.deleteTaskAttachment(carol, { taskId: taskA.id, fileId: carolFileId });
+
+  const carolFile2 = randomUUID();
+  store.update(db => {
+    db.attachments.push({ id: carolFile2, uploaded_by: carol.id, state: 'pending', kind: 'delivery', name: '协助报告2.pdf', size: 200, created_at: Date.now() });
+  });
+  records.appendTaskAttachments(carol, { taskId: taskA.id, kind: 'delivery', files: [{ id: carolFile2, name: '协助报告2.pdf' }] });
+  records.deleteTaskAttachment(alice, { taskId: taskA.id, fileId: carolFile2 });
+
+  // Removing carol removes taskA from carol's taskList.
+  records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [] });
+  assert.equal(records.taskList(carol).items.some(row => row.id === taskA.id), false);
+});

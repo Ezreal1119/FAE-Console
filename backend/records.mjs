@@ -716,9 +716,34 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
           ...(readableTask(db, user, pred) ? { id: pred.id } : {})
         }))
     : [];
+  const helperIds = Array.isArray(task.helper_ids) ? task.helper_ids.filter(validId) : [];
+  const helpers = helperIds.map(uid => {
+    const profile = db.profiles.find(item => item.owner_id === uid);
+    const account = db.users.find(item => item.id === uid);
+    return { id: uid, name: profile?.display_name || account?.name || String(uid) };
+  });
+  const helperExcludedIds = [...taskHelperExcludedIds(db, task)];
+  const uploaderName = uid => {
+    if (!validId(uid)) return null;
+    return db.profiles.find(item => item.owner_id === uid)?.display_name ||
+      db.users.find(item => item.id === uid)?.name || null;
+  };
   return { ...row, ...taskTimingFields(db, task), ...overdue, owner_name: taskOwnerName(db, task), version: revision ?? 0,
     workflow_predecessor_tasks: predecessorTasks,
-    attachments: files.map(({ id, kind, name, size, created_at }) => ({ id, kind, name, size, created_at: created_at ?? null })),
+    helper_ids: helperIds,
+    helpers,
+    is_helper: isTaskHelper(user, task) && task.assignee_id !== user.id,
+    canManageHelpers: canManageTaskHelpers(user, task),
+    helper_excluded_ids: helperExcludedIds,
+    attachments: files.map(file => ({
+      id: file.id,
+      kind: file.kind,
+      name: file.name,
+      size: file.size,
+      created_at: file.created_at ?? null,
+      uploader_name: uploaderName(file.uploaded_by),
+      canDelete: file.kind === 'delivery' && canDeleteDeliveryAttachment(user, task, file)
+    })),
     canAppendRequirement: canAppendAttachment(user, task, 'requirement'),
     canAppendDelivery: canAppendAttachment(user, task, 'delivery'),
     canDeleteDelivery: canDeleteDeliveryAttachment(user, task),
@@ -1024,13 +1049,32 @@ function isProjectTask(db, task) {
   return Boolean(demand && (demand.is_project_demand || demand.proposer === '项目'));
 }
 
+function isTaskHelper(user, task) {
+  return Boolean(Array.isArray(task?.helper_ids) && task.helper_ids.includes(user.id));
+}
+
+function canManageTaskHelpers(user, task) {
+  return task.assignee_id === user.id && ACTIVE_TASK_STATUSES.includes(task.status);
+}
+
+function taskHelperExcludedIds(db, task) {
+  const excluded = new Set();
+  if (validId(task.assignee_id)) excluded.add(task.assignee_id);
+  if (task.demand_id != null) {
+    for (const row of db.tasks) {
+      if (row.demand_id === task.demand_id && validId(row.assignee_id)) excluded.add(row.assignee_id);
+    }
+  }
+  return excluded;
+}
+
 function sameWorkflowBatch(db, user, task) {
   if (!task?.workflow_batch_id) return false;
   return db.tasks.some(row => row.workflow_batch_id === task.workflow_batch_id && visibleTask(user, row));
 }
 
 function readableTask(db, user, task) {
-  return visibleTask(user, task) || isProjectTask(db, task) || sameWorkflowBatch(db, user, task);
+  return visibleTask(user, task) || isTaskHelper(user, task) || isProjectTask(db, task) || sameWorkflowBatch(db, user, task);
 }
 
 function groupByKey(rows, keyFor) {
@@ -1119,6 +1163,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
     created_at, blocked, completion_timings, is_overdue, overdue_ms, exception_applied_before_replan_ms,
     workflow_batch_id, workflow_node_key, workflow_predecessors, workflow_template_id, auto_planned: Boolean(auto_planned),
     early_started: Boolean(early_started),
+    helper_ids: Array.isArray(task.helper_ids) ? task.helper_ids.filter(validId) : [],
     proj, project_stage, owner_name, demand_code, exception_active, version: task.revision ?? 0,
     demand_proposer: demand?.proposer ?? null,
     demand_creator_name: demand ? personName(demand.creator_id ?? demand.owner_id) || demand.owner_name || null : null,
@@ -1139,7 +1184,11 @@ function taskPriorityIndex(task) {
 function queryTaskRows(db, user, params, at, sort = true) {
   const index = readIndex(db);
   const admin = isAdmin(user);
-  const scoped = admin && params.scope !== 'mine' ? db.tasks : index.tasksByAssignee.get(user.id) ?? [];
+  const mineOrHelper = [
+    ...(index.tasksByAssignee.get(user.id) ?? []),
+    ...db.tasks.filter(task => task.assignee_id !== user.id && isTaskHelper(user, task))
+  ];
+  const scoped = admin && params.scope !== 'mine' ? db.tasks : mineOrHelper;
   const quick = taskQuickFilters.includes(params.quick) && (params.quick !== 'dispatched' || admin) ? params.quick : '';
   const query = String(params.q ?? '').slice(0, 200).trim().toLocaleLowerCase();
   const counts = Object.fromEntries(taskQuickFilters.filter(key => key !== 'dispatched' || admin).map(key => [key, 0]));
@@ -1147,7 +1196,9 @@ function queryTaskRows(db, user, params, at, sort = true) {
   const rows = [];
   const candidates = admin && (sort || quick === 'dispatched') ? db.tasks : scoped;
   for (const task of candidates) {
-    const inScope = scoped === db.tasks || task.assignee_id === user.id;
+    const isHelperOnly = task.assignee_id !== user.id && isTaskHelper(user, task);
+    const inScope = scoped === db.tasks || task.assignee_id === user.id || isHelperOnly;
+    const countInPersonalQuick = scoped === db.tasks || task.assignee_id === user.id;
     const dispatched = admin && task.status !== '已完成' && (task.creator_id ?? task.owner_id) === user.id;
     if (dispatched) counts.dispatched++;
     if (!inScope && !(quick === 'dispatched' && dispatched)) continue;
@@ -1161,9 +1212,11 @@ function queryTaskRows(db, user, params, at, sort = true) {
     };
     if (inScope) {
       if (facts.project_stage) stages.add(facts.project_stage);
-      for (const key of taskQuickFilters.slice(0, 4)) if (flags[key]) counts[key]++;
+      if (countInPersonalQuick) {
+        for (const key of taskQuickFilters.slice(0, 4)) if (flags[key]) counts[key]++;
+      }
     }
-    if (quick ? !flags[quick] : (
+    if (quick ? (!flags[quick] || (quick !== 'dispatched' && !countInPersonalQuick)) : (
       (params.status && (params.status === '未完成' ? !active : task.status !== params.status)) ||
       (params.priority && TASK_PRIORITIES[taskPriorityIndex(task)] !== params.priority) ||
       (params.stage && facts.project_stage !== params.stage) ||
@@ -1233,12 +1286,17 @@ function canAppendAttachment(user, task, kind) {
     const fromDemand = task.demand_id != null || Object.hasOwn(task, 'initial_receiver_id');
     return fromDemand && (isAdmin(user) || task.requirement_owner_id === user.id);
   }
-  return (task.status === '已完成' || ACTIVE_TASK_STATUSES.includes(task.status)) &&
-    task.assignee_id === user.id;
+  if (task.assignee_id === user.id) {
+    return task.status === '已完成' || ACTIVE_TASK_STATUSES.includes(task.status);
+  }
+  return ACTIVE_TASK_STATUSES.includes(task.status) && isTaskHelper(user, task);
 }
 
-function canDeleteDeliveryAttachment(user, task) {
-  return ACTIVE_TASK_STATUSES.includes(task.status) && task.assignee_id === user.id;
+function canDeleteDeliveryAttachment(user, task, file = null) {
+  if (!ACTIVE_TASK_STATUSES.includes(task.status)) return false;
+  if (task.assignee_id === user.id) return true;
+  if (isTaskHelper(user, task)) return file ? file.uploaded_by === user.id : true;
+  return false;
 }
 
 function taskForComments(db, user, taskId) {
@@ -2559,6 +2617,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const prevOwner = taskOwnerName(db, task) || '未分配';
         task.transfer_history ??= [];
         task.transfer_history.push({ from_id: prevAssigneeId, to_id: assigneeId, at: now() });
+        if (Array.isArray(task.helper_ids) && task.helper_ids.includes(assigneeId)) {
+          task.helper_ids = task.helper_ids.filter(uid => uid !== assigneeId);
+        }
         const result = applyPatch(db, user, 'tasks', task, { assignee_id: assigneeId }, recordTaskChange);
         const nextOwner = taskOwnerName(db, result.row) || '未分配';
         appendTaskHistory(db, user, result.row.id, `转交负责人：${prevOwner} → ${nextOwner}`);
@@ -3575,17 +3636,82 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { workflows: listWorkflows(store.read()).filter(row => row.enabled) };
     },
 
+    updateTaskHelpers(user, { taskId, helper_ids: rawHelpers } = {}) {
+      const id = recordId(taskId);
+      if (!Array.isArray(rawHelpers)) throw new RequestError(400, '合作人列表格式无效。');
+      const requestedIds = [...new Set(rawHelpers.map(Number))];
+      if (requestedIds.some(uid => !validId(uid))) throw new RequestError(400, '合作人编号无效。');
+      const row = store.update(db => {
+        const task = db.tasks.find(item => item.id === id);
+        if (!task || !readableTask(db, user, task)) throw new RequestError(404, '未找到此任务。');
+        if (task.assignee_id !== user.id) throw new RequestError(403, '只有当前任务负责人可以管理合作人。');
+        if (!ACTIVE_TASK_STATUSES.includes(task.status)) {
+          throw new RequestError(409, '只有进行中的任务可以添加或移除合作人。');
+        }
+        const excluded = taskHelperExcludedIds(db, task);
+        for (const uid of requestedIds) {
+          if (excluded.has(uid)) {
+            throw new RequestError(400, '不能选择当前任务或当前需求的其他负责人作为合作人。');
+          }
+          taskMember(db, uid, '合作人');
+        }
+        const prevIds = Array.isArray(task.helper_ids) ? task.helper_ids.filter(validId) : [];
+        const prevSet = new Set(prevIds);
+        const nextSet = new Set(requestedIds);
+        const added = requestedIds.filter(uid => !prevSet.has(uid));
+        const removed = prevIds.filter(uid => !nextSet.has(uid));
+        if (!added.length && !removed.length) return task;
+        task.helper_ids = requestedIds;
+        task.revision = (task.revision ?? 0) + 1;
+        task.updated_at = now();
+        const nameOf = uid => db.profiles.find(p => p.owner_id === uid)?.display_name ||
+          db.users.find(u => u.id === uid)?.name || String(uid);
+        const parts = [];
+        if (added.length) parts.push(`添加合作人：${added.map(nameOf).join('、')}`);
+        if (removed.length) parts.push(`移除合作人：${removed.map(nameOf).join('、')}`);
+        appendTaskHistory(db, user, task.id, parts.join('；'));
+        if (added.length) {
+          const actorName = displayName(db, user);
+          notifyUsers(db, added, {
+            category: 'task_notice',
+            event: 'helper_added',
+            title: `收到任务协助邀请：${task.code}`,
+            body: `${actorName} 邀请你作为合作人协助任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，你可以在任务中心查看详情并上传交付文件。`,
+            actor_name: actorName,
+            target_type: 'task',
+            target_id: task.id
+          });
+        }
+        return task;
+      });
+      return { task: publicTask(store.read(), user, row) };
+    },
+
     appendTaskAttachments(user, { taskId, kind, files }) {
       const id = recordId(taskId);
       attachmentKind(kind);
       if (!Array.isArray(files) || !files.length) throw new RequestError(400, '请至少选择一个文件。');
       const task = store.update(db => {
-        const row = db.tasks.find(item => item.id === id && visibleTask(user, item));
+        const row = db.tasks.find(item => item.id === id && readableTask(db, user, item));
         if (!row) throw new RequestError(404, '未找到此任务。');
         if (!canAppendAttachment(user, row, kind)) throw new RequestError(403, '你没有权限补传此类文件。');
         bindAttachments(db, user, row, kind, files);
         const label = kind === 'requirement' ? '需求文件' : '交付文件';
-        appendTaskHistory(db, user, row.id, `上传${label}：${files.map(file => file.name).join('、')}`);
+        const names = files.map(file => file.name).join('、');
+        const byHelper = kind === 'delivery' && isTaskHelper(user, row) && row.assignee_id !== user.id;
+        appendTaskHistory(db, user, row.id, `${byHelper ? '合作人' : ''}上传${label}：${names}`);
+        if (byHelper && validId(row.assignee_id)) {
+          const actorName = displayName(db, user);
+          notifyUsers(db, [row.assignee_id], {
+            category: 'task_notice',
+            event: 'helper_files_added',
+            title: `合作人上传了交付文件：${row.code}`,
+            body: `合作人 ${actorName} 为你负责的任务「${row.code}」${row.proj ? `（${row.proj}）` : ''}上传了交付文件：${names}。`,
+            actor_name: actorName,
+            target_type: 'task',
+            target_id: row.id
+          });
+        }
         return row;
       });
       return { task: publicTask(store.read(), user, task) };
@@ -3595,12 +3721,12 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const id = recordId(taskId);
       if (typeof fileId !== 'string' || !fileId.trim()) throw new RequestError(400, '文件编号无效。');
       const task = store.update(db => {
-        const row = db.tasks.find(item => item.id === id && visibleTask(user, item));
+        const row = db.tasks.find(item => item.id === id && readableTask(db, user, item));
         if (!row) throw new RequestError(404, '未找到此任务。');
-        if (!canDeleteDeliveryAttachment(user, row)) throw new RequestError(403, '你没有权限删除交付文件。');
         const file = db.attachments.find(item => item.task_id === id && item.id === fileId &&
           item.kind === 'delivery' && item.state === 'bound');
         if (!file) throw new RequestError(404, '未找到这份交付文件。');
+        if (!canDeleteDeliveryAttachment(user, row, file)) throw new RequestError(403, '你没有权限删除这份交付文件。');
         file.state = 'deleting';
         row.revision = (row.revision ?? 0) + 1;
         row.updated_at = now();

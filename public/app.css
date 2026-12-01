@@ -307,6 +307,14 @@ td:first-child { min-width: 105px; }
 .dispatch-tasks { display: flex; flex-direction: column; gap: 10px; }
 .dispatch-task-card { border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; background: color-mix(in srgb, var(--page) 45%, var(--surface)); display: flex; flex-direction: column; gap: 8px; }
 .dispatch-task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .85rem; font-weight: 650; color: var(--muted); }
+.helper-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; align-items: center; }
+.helper-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px; background: color-mix(in srgb, var(--brand) 10%, var(--surface)); color: var(--ink); font-size: .84rem; font-weight: 550; }
+.helper-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; line-height: 1; font-size: .95rem; }
+.helper-chip button:hover { color: var(--danger); }
+.helper-picker-list { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); }
+.helper-picker-row { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 6px; cursor: pointer; font-weight: 400; }
+.helper-picker-row:hover { background: var(--page); }
+.helper-picker-row input { flex: 0 0 16px; width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0; accent-color: var(--brand); }
 @media (max-width: 720px) {
   .tpl-meta, .tpl-row-3 { grid-template-columns: 1fr; }
 }
