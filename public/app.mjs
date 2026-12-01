@@ -26,9 +26,10 @@ const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', 
 const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '工作流配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
+const catalogTabs = [...Object.entries(catalogLabels), ['workflow', '标准工作流']];
 const PROJECT_TYPES = ['标准项目', 'SKD', 'CKD'];
 const PROJECT_TYPE_CONFIG_LABELS = { 标准项目: '标准项目配置', SKD: 'SKD项目配置', CKD: 'CKD项目配置' };
 const projectPages = ['projects', 'projectDetail', 'projectConfig'];
@@ -54,6 +55,7 @@ const state = {
   hiddenTaskFields: new Set(),
   catalog: { teams: [], roles: [] },
   demandCatalog: null, demandCatalogError: '', demandCatalogKind: 'proposer',
+  workflows: null, workflowError: '', workflowDraft: null, workflowSelected: null,
   projectCatalog: null, projectCatalogError: '', projectDetail: null, projectDetailError: '', projectStageTab: null,
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
@@ -659,7 +661,8 @@ async function loadPageData({ force = false, partial = false } = {}) {
 async function openPage(force = false) {
   if (!state.user) return;
   void loadBadges(force);
-  if (state.page === 'demandCatalog') return loadDemandCatalog(force);
+  if (state.page === 'demandCatalog') return state.demandCatalogKind === 'workflow' ? loadWorkflows(force) : loadDemandCatalog(force);
+  if (state.page === 'workflowEditor') { render(); return; }
   if (state.page === 'projects') return loadProjects(force);
   if (state.page === 'projectDetail') return loadProjectDetail(force);
   if (state.page === 'projectConfig') return loadProjectTemplate(force);
@@ -1376,11 +1379,14 @@ function toggleTaskSort(button) {
 
 function demandCatalogPage() {
   const kind = state.demandCatalogKind;
-  const label = catalogLabels[kind];
-  const tabs = Object.entries(catalogLabels).map(([key, title]) =>
+  const label = kind === 'workflow' ? '标准工作流' : catalogLabels[kind];
+  const tabs = catalogTabs.map(([key, title]) =>
     `<button type="button" class="button" data-action="demand-catalog-tab" data-id="${key}" aria-pressed="${key === kind}">${title}</button>`).join('');
-  const header = heading(PAGE_TITLES.demandCatalog, '维护任务与需求表单中的下拉选项。') +
+  const header = heading(PAGE_TITLES.demandCatalog, kind === 'workflow'
+    ? '编排常用任务的先后与并行关系，派发需求时可以直接套用。'
+    : '维护任务与需求表单中的下拉选项。') +
     `<div class="catalog-tabs" role="group" aria-label="配置类别">${tabs}</div>`;
+  if (kind === 'workflow') return header + workflowPanel();
   if (kind === 'task_status') {
     const rows = ACTIVE_TASK_STATUSES.map(status => `<tr><td>${statusBadge(status)}</td></tr>`).join('');
     return header + panel(label, table([label], rows, '暂无任务状态。'));
@@ -1418,6 +1424,271 @@ async function changeDemandOption(kind, operation, name) {
   state.demandCatalog = result.options;
   if (state.page === 'demandCatalog') render();
   toast(catalogLabels[kind] + (operation === 'add' ? '已添加。' : '已删除。'));
+}
+
+function workflowPanel() {
+  if (state.workflows === null) {
+    return panel('标准工作流', state.workflowError
+      ? `<p class="form-error" role="alert">${text(state.workflowError)}</p>` + action('重新加载', 'workflow-load', '', 'link')
+      : '<p class="empty" role="status">正在加载标准工作流…</p>');
+  }
+  const rows = state.workflows.map(row => `<tr>
+    <td><button type="button" class="link" data-action="workflow-edit" data-id="${row.id}">${text(row.name)}</button></td>
+    <td>${row.node_count} 个任务</td>
+    <td>${row.duration_hours}h</td>
+    <td>${row.enabled ? '<span class="tag done">启用</span>' : '<span class="tag">已停用</span>'}</td>
+    <td>${row.updated_at ? text(dispatchTimeFormat.format(new Date(row.updated_at))) : '—'}</td>
+    <td><div class="row-actions">${action('编辑', 'workflow-edit', row.id, 'link')}${action(row.enabled ? '停用' : '启用', 'workflow-toggle', row.id, 'link')}${action('删除', 'workflow-delete', row.id, 'link danger')}</div></td>
+  </tr>`).join('');
+  return panel('标准工作流', table(['工作流名称', '任务数', '预计时长', '状态', '更新时间', '操作'], rows, '还没有标准工作流。'),
+    action('＋ 新建工作流', 'workflow-new', '', 'button primary'));
+}
+
+let workflowLoad;
+async function loadWorkflows(force = false) {
+  if (!admin()) return;
+  const session = state.user;
+  state.workflowError = '';
+  if (state.page === 'demandCatalog' && state.demandCatalogKind === 'workflow') render();
+  const pending = workRequest('workflows', '/api/admin/workflows', force);
+  workflowLoad = pending;
+  try {
+    const result = await pending;
+    if (workflowLoad === pending && session === state.user) state.workflows = result.workflows;
+  } catch (error) {
+    if (workflowLoad === pending && session === state.user) state.workflowError = error.message;
+  }
+  if (workflowLoad === pending && session === state.user && state.page === 'demandCatalog' && state.demandCatalogKind === 'workflow') render();
+}
+
+const workflowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function workflowOrderClient(nodes) {
+  const pending = new Map(nodes.map(node => [node.key, 0]));
+  const children = new Map(nodes.map(node => [node.key, []]));
+  for (const node of nodes) {
+    for (const key of node.predecessors) {
+      if (!children.has(key)) continue;
+      children.get(key).push(node.key);
+      pending.set(node.key, (pending.get(node.key) ?? 0) + 1);
+    }
+  }
+  const ready = nodes.filter(node => pending.get(node.key) === 0).map(node => node.key);
+  const order = [];
+  while (ready.length) {
+    const key = ready.shift();
+    order.push(key);
+    for (const child of children.get(key) ?? []) {
+      const left = pending.get(child) - 1;
+      pending.set(child, left);
+      if (!left) ready.push(child);
+    }
+  }
+  return order;
+}
+
+function workflowDepths(nodes) {
+  const byKey = new Map(nodes.map(node => [node.key, node]));
+  const depth = new Map();
+  for (const key of workflowOrderClient(nodes)) {
+    const node = byKey.get(key);
+    depth.set(key, node.predecessors.length
+      ? Math.max(...node.predecessors.map(parent => (depth.get(parent) ?? 0) + 1))
+      : 0);
+  }
+  return depth;
+}
+
+function workflowHours(nodes) {
+  const byKey = new Map(nodes.map(node => [node.key, node]));
+  const finish = new Map();
+  for (const key of workflowOrderClient(nodes)) {
+    const node = byKey.get(key);
+    const start = node.predecessors.reduce((latest, parent) => Math.max(latest, finish.get(parent) ?? 0), 0);
+    finish.set(key, start + (Number(node.estimated_hours) || 0));
+  }
+  return Math.round(Math.max(0, ...finish.values()) * 100) / 100;
+}
+
+function workflowNodeCard(node, letter, lettersByKey) {
+  const selected = node.key === state.workflowSelected;
+  const parents = node.predecessors.map(key => lettersByKey.get(key) ?? '?').join('、');
+  return `<button type="button" class="wf-node${selected ? ' selected' : ''}" data-action="workflow-node-select" data-id="${text(node.key)}" aria-pressed="${selected}">
+    <span class="wf-node-head"><span class="wf-letter">${text(letter)}</span><span class="wf-node-title" data-wf-card-title="${text(node.key)}">${text(node.title || '未命名任务')}</span></span>
+    <span class="wf-node-desc" data-wf-card-desc="${text(node.key)}">${text(node.desc || '还没有描述')}</span>
+    <span class="wf-node-meta"><span class="tag">${text(node.pri)}</span><span class="tag" data-wf-card-hours="${text(node.key)}">${Number(node.estimated_hours) || 0}h</span>${parents ? `<span class="tag">等待 ${text(parents)}</span>` : '<span class="tag done">起点</span>'}</span>
+  </button>`;
+}
+
+function workflowNodeInspector(node, lettersByKey, draft) {
+  const letter = lettersByKey.get(node.key) ?? '';
+  const parents = node.predecessors.map(key => lettersByKey.get(key) ?? '?').join('、') || '无（起点）';
+  const children = draft.nodes.filter(item => item.predecessors.includes(node.key))
+    .map(item => lettersByKey.get(item.key) ?? '?').join('、') || '无（终点）';
+  return `<h2>任务 ${text(letter)}</h2>
+    <label>标题<input data-wf-field="title" data-wf-node="${text(node.key)}" maxlength="60" value="${text(node.title)}" placeholder="这一步做什么"></label>
+    <label>任务描述<textarea data-wf-field="desc" data-wf-node="${text(node.key)}" rows="4" maxlength="2000" placeholder="写清楚要交付什么">${text(node.desc)}</textarea></label>
+    <label>优先级<select data-wf-field="pri" data-wf-node="${text(node.key)}">${PRIORITY.map(item => {
+      const hours = PRIORITY_RESPONSE_HOURS[item];
+      return option(item, node.pri, hours == null ? `${item}（不限响应时间）` : `${item}（${hours} 个工作小时内响应）`);
+    }).join('')}</select></label>
+    <label>预计工时（小时）<input data-wf-field="estimated_hours" data-wf-node="${text(node.key)}" type="number" min="0.01" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}"></label>
+    <dl class="wf-facts">
+      <div><dt>前置任务</dt><dd>${text(parents)}</dd></div>
+      <div><dt>后继任务</dt><dd>${text(children)}</dd></div>
+    </dl>
+    <p class="muted text-small">优先级表示激活后多久内必须开始规划，工时是这一步预计要干多久。</p>
+    ${action('删除这个任务', 'workflow-node-delete', node.key, 'button danger')}`;
+}
+
+function workflowTemplateInspector(draft, total) {
+  return `<h2>工作流</h2>
+    <dl class="wf-facts">
+      <div><dt>任务数</dt><dd>${draft.nodes.length} / 26</dd></div>
+      <div><dt>预计总时长</dt><dd>${total} 小时</dd></div>
+      <div><dt>派发后编号</dt><dd>STD-派发日期-当日序号 + A…Z</dd></div>
+    </dl>
+    <p class="muted text-small">点击画布上的任务来编辑它。选中后可以用上面的按钮在它后面追加，或与它同时开始。</p>`;
+}
+
+function workflowEditorPage() {
+  const draft = state.workflowDraft;
+  if (!draft) {
+    return heading(PAGE_TITLES.workflowEditor, '') +
+      panel('工作流配置', '<p class="empty">没有正在编辑的工作流。</p>' + action('返回标准工作流', 'workflow-back'));
+  }
+  const order = workflowOrderClient(draft.nodes);
+  const depth = workflowDepths(draft.nodes);
+  const lettersByKey = new Map(order.map((key, index) => [key, workflowLetters[index] ?? '']));
+  const levels = [...new Set(depth.values())].sort((a, b) => a - b);
+  const flow = levels.map((level, index) => `${index ? '<div class="wf-link" aria-hidden="true"></div>' : ''}
+    <div class="wf-layer">${draft.nodes.filter(node => depth.get(node.key) === level)
+      .map(node => workflowNodeCard(node, lettersByKey.get(node.key), lettersByKey)).join('')}</div>`).join('');
+  const selected = draft.nodes.find(node => node.key === state.workflowSelected) ?? null;
+  const total = workflowHours(draft.nodes);
+  return heading(PAGE_TITLES.workflowEditor, '点击任务编辑属性；串行追加接在选中任务之后，并行追加与它同时开始。',
+    action('返回', 'workflow-back') + action('保存工作流', 'workflow-save', '', 'button primary')) +
+    `<section class="panel wf-panel">
+      <div class="wf-meta">
+        <label>工作流名称<input data-wf-field="name" maxlength="60" value="${text(draft.name)}" placeholder="例如：POS 内存更换标准流程"></label>
+        <label>说明（选填）<input data-wf-field="description" maxlength="500" value="${text(draft.description)}" placeholder="这套流程适用于什么场景"></label>
+      </div>
+      <div class="wf-body">
+        <div class="wf-canvas">
+          <div class="wf-toolbar">
+            ${action('串行追加 · 接在选中任务之后', 'workflow-node-add-serial')}
+            ${action('并行追加 · 与选中任务同时开始', 'workflow-node-add-parallel')}
+          </div>
+          <div class="wf-flow">${flow}</div>
+        </div>
+        <aside class="wf-inspector">${selected ? workflowNodeInspector(selected, lettersByKey, draft) : workflowTemplateInspector(draft, total)}</aside>
+      </div>
+      <footer class="wf-footer">
+        <span>共 <b data-wf-count>${draft.nodes.length}</b> 个任务</span>
+        <span>预计总时长 <b data-wf-total>${total}</b> 小时</span>
+        <span class="muted">一个人同时承担两个并行任务时，实际并不会并行。</span>
+      </footer>
+    </section>`;
+}
+
+function updateWorkflowField(input) {
+  const draft = state.workflowDraft;
+  if (!draft) return;
+  const field = input.dataset.wfField;
+  if (field === 'name') { draft.name = input.value; return; }
+  if (field === 'description') { draft.description = input.value; return; }
+  const key = input.dataset.wfNode;
+  const node = draft.nodes.find(item => item.key === key);
+  if (!node) return;
+  if (field === 'title') {
+    node.title = input.value;
+    const card = content.querySelector(`[data-wf-card-title="${key}"]`);
+    if (card) card.textContent = node.title || '未命名任务';
+    return;
+  }
+  if (field === 'desc') {
+    node.desc = input.value;
+    const card = content.querySelector(`[data-wf-card-desc="${key}"]`);
+    if (card) card.textContent = node.desc || '还没有描述';
+    return;
+  }
+  if (field === 'pri') { node.pri = input.value; return; }
+  if (field === 'estimated_hours') {
+    node.estimated_hours = input.value === '' ? null : Number(input.value);
+    const card = content.querySelector(`[data-wf-card-hours="${key}"]`);
+    if (card) card.textContent = (Number(node.estimated_hours) || 0) + 'h';
+    const total = content.querySelector('[data-wf-total]');
+    if (total) total.textContent = workflowHours(draft.nodes);
+  }
+}
+
+function nextWorkflowKey(nodes) {
+  const used = new Set(nodes.map(node => node.key));
+  let index = 1;
+  while (used.has('n' + index)) index++;
+  return 'n' + index;
+}
+
+function addWorkflowNode(mode) {
+  const draft = state.workflowDraft;
+  if (!draft) return;
+  if (draft.nodes.length >= 26) { toast('一个工作流最多 26 个任务。'); return; }
+  const selected = draft.nodes.find(node => node.key === state.workflowSelected) ?? null;
+  const key = nextWorkflowKey(draft.nodes);
+  const node = {
+    key,
+    title: '',
+    desc: '',
+    pri: '中',
+    estimated_hours: 1,
+    predecessors: selected ? (mode === 'serial' ? [selected.key] : [...selected.predecessors]) : []
+  };
+  draft.nodes.splice(selected ? draft.nodes.indexOf(selected) + 1 : draft.nodes.length, 0, node);
+  state.workflowSelected = key;
+  render();
+  content.querySelector(`[data-wf-field="title"][data-wf-node="${key}"]`)?.focus();
+}
+
+function deleteWorkflowNode(key) {
+  const draft = state.workflowDraft;
+  const node = draft?.nodes.find(item => item.key === key);
+  if (!node) return;
+  if (draft.nodes.length === 1) { toast('工作流至少需要一个任务。'); return; }
+  draft.nodes = draft.nodes.filter(item => item.key !== key);
+  for (const item of draft.nodes) {
+    if (!item.predecessors.includes(key)) continue;
+    item.predecessors = [...new Set([...item.predecessors.filter(parent => parent !== key), ...node.predecessors])];
+  }
+  if (state.workflowSelected === key) state.workflowSelected = draft.nodes[0]?.key ?? null;
+  render();
+}
+
+async function saveWorkflowDraft() {
+  const draft = state.workflowDraft;
+  if (!draft) return;
+  const name = trimmed(draft.name);
+  if (!name) throw new Error('请填写工作流名称。');
+  const nodes = draft.nodes.map(node => {
+    const title = trimmed(node.title);
+    if (!title) throw new Error('每个任务都需要填写标题。');
+    const desc = trimmed(node.desc);
+    if (!desc) throw new Error(`任务「${title}」需要填写描述。`);
+    const hours = Number(node.estimated_hours);
+    if (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 || hours !== Number(hours.toFixed(2))) {
+      throw new Error(`任务「${title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
+    }
+    return { key: node.key, title, desc, pri: node.pri, estimated_hours: hours, predecessors: [...node.predecessors] };
+  });
+  const result = await post('/api/admin/workflows/change', {
+    action: draft.id ? 'update' : 'add', id: draft.id, revision: draft.revision,
+    name, description: trimmed(draft.description), nodes
+  });
+  resourceCache.delete('workflows');
+  state.workflows = result.workflows;
+  state.workflowDraft = null;
+  state.workflowSelected = null;
+  toast(draft.id ? '工作流已保存。' : '工作流已创建。');
+  navigate('demandCatalog');
 }
 
 function projectsPage() {
@@ -2422,11 +2693,11 @@ function openGuidelinesNotice() {
   void loadGuidelines();
 }
 
-const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage,
+const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage, workflowEditor: workflowEditorPage,
   people: peoplePage, board: boardPage, guidelines: guidelinesPage };
 function render() {
   if (!state.user) return;
-  const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page;
+  const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page === 'workflowEditor' ? 'demandCatalog' : state.page;
   document.querySelectorAll('[data-page]').forEach(button => {
     const active = button.dataset.page === navPage;
     button.classList.toggle('active', active);
@@ -2439,7 +2710,11 @@ function render() {
   content.innerHTML = warnings + pages[state.page]();
 }
 function navigate(page) {
-  if (!Object.hasOwn(pages, page) || ((page === 'demands' || page === 'demandCatalog' || page === 'projectConfig') && !admin())) return;
+  if (!Object.hasOwn(pages, page) || ((page === 'demands' || page === 'demandCatalog' || page === 'projectConfig' || page === 'workflowEditor') && !admin())) return;
+  if (state.page === 'workflowEditor' && page !== 'workflowEditor') {
+    state.workflowDraft = null;
+    state.workflowSelected = null;
+  }
   if (page === 'demandApprovals' && !demandApprover()) return;
   const queryKey = pageQueryKeys[state.page];
   if (queryKey && page !== state.page) {
@@ -4803,11 +5078,62 @@ const actions = {
   'project-remove': projectDeleteForm,
   'demand-catalog-load': loadDemandCatalog,
   'demand-catalog-tab': kind => {
-    if (!Object.hasOwn(catalogLabels, kind)) return;
+    if (!Object.hasOwn(catalogLabels, kind) && kind !== 'workflow') return;
     state.demandCatalogKind = kind;
     render();
-    content.querySelector('.catalog-tabs [aria-pressed="true"]').focus();
+    if (kind === 'workflow') void loadWorkflows();
+    content.querySelector('.catalog-tabs [aria-pressed="true"]')?.focus();
   },
+  'workflow-load': () => loadWorkflows(true),
+  'workflow-new': () => {
+    if (!admin()) return;
+    state.workflowDraft = {
+      id: null, revision: null, name: '', description: '',
+      nodes: [{ key: 'n1', title: '', desc: '', pri: '中', estimated_hours: 1, predecessors: [] }]
+    };
+    state.workflowSelected = 'n1';
+    navigate('workflowEditor');
+  },
+  'workflow-edit': id => {
+    const row = (state.workflows ?? []).find(item => same(item.id, id));
+    if (!row) return;
+    state.workflowDraft = {
+      id: row.id, revision: row.revision, name: row.name, description: row.description ?? '',
+      nodes: row.nodes.map(node => ({ key: node.key, title: node.title, desc: node.desc, pri: node.pri,
+        estimated_hours: node.estimated_hours, predecessors: [...node.predecessors] }))
+    };
+    state.workflowSelected = row.nodes[0]?.key ?? null;
+    navigate('workflowEditor');
+  },
+  'workflow-toggle': async id => {
+    const row = (state.workflows ?? []).find(item => same(item.id, id));
+    if (!row) return;
+    const result = await post('/api/admin/workflows/change', { action: 'toggle', id: row.id, revision: row.revision });
+    resourceCache.delete('workflows');
+    state.workflows = result.workflows;
+    render();
+    toast(row.enabled ? '工作流已停用。' : '工作流已启用。');
+  },
+  'workflow-delete': id => {
+    const row = (state.workflows ?? []).find(item => same(item.id, id));
+    if (!row) return;
+    confirmDelete('删除工作流', '确定删除「' + row.name + '」？已经派发出去的任务不受影响。', async () => {
+      const result = await post('/api/admin/workflows/change', { action: 'remove', id: row.id });
+      resourceCache.delete('workflows');
+      state.workflows = result.workflows;
+      render();
+      toast('工作流已删除。');
+    });
+  },
+  'workflow-back': () => navigate('demandCatalog'),
+  'workflow-save': () => saveWorkflowDraft(),
+  'workflow-node-select': key => {
+    state.workflowSelected = key;
+    render();
+  },
+  'workflow-node-add-serial': () => addWorkflowNode('serial'),
+  'workflow-node-add-parallel': () => addWorkflowNode('parallel'),
+  'workflow-node-delete': key => deleteWorkflowNode(key),
   'demand-option-add': kind => {
     const label = catalogLabels[kind];
     modalForm('新增' + label, '', field(label, 'name', '', 'required maxlength="100"'), async values => {
@@ -4870,6 +5196,10 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.taskExtensions = [];
   state.demandCatalog = null;
   state.demandCatalogError = '';
+  state.workflows = null;
+  state.workflowError = '';
+  state.workflowDraft = null;
+  state.workflowSelected = null;
   state.projectCatalog = null;
   state.projectCatalogError = '';
   state.projectDetail = null;
@@ -5026,6 +5356,14 @@ content.addEventListener('input', event => {
 });
 content.addEventListener('compositionend', event => {
   if (event.target.matches('[data-filter=taskQuery]')) updateFilter(event);
+});
+content.addEventListener('input', event => {
+  const field = event.target.closest('[data-wf-field]');
+  if (field && !event.isComposing) updateWorkflowField(field);
+});
+content.addEventListener('change', event => {
+  const field = event.target.closest('[data-wf-field]');
+  if (field) updateWorkflowField(field);
 });
 content.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-filter=taskQuery]')) return;

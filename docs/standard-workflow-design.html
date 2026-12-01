@@ -1,0 +1,1087 @@
+<title>标准工作流设计</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f5;
+  --fg: #13171e;
+  --fg-2: #4b5464;
+  --fg-3: #7c8698;
+  --line: #dde1e8;
+  --line-2: #c4cad5;
+  --accent: #2b56d4;
+  --accent-soft: #e6ecfc;
+  --ok: #16704a;
+  --ok-soft: #e3f3ea;
+  --warn: #8f5a06;
+  --warn-soft: #fbf0da;
+  --danger: #b02828;
+  --danger-soft: #fbe7e7;
+  --blocked: #6a4bb5;
+  --blocked-soft: #eee8fb;
+  --code-bg: #eef0f5;
+  --radius: 10px;
+  --shadow: 0 1px 2px rgba(19, 23, 30, .06), 0 8px 24px -12px rgba(19, 23, 30, .18);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1116;
+    --surface: #161a21;
+    --surface-2: #1c222b;
+    --fg: #e5e9f0;
+    --fg-2: #a9b2c1;
+    --fg-3: #7b8595;
+    --line: #252c37;
+    --line-2: #3a4351;
+    --accent: #7d9bff;
+    --accent-soft: #1a2440;
+    --ok: #46b989;
+    --ok-soft: #14291f;
+    --warn: #dba44a;
+    --warn-soft: #2a2113;
+    --danger: #e87070;
+    --danger-soft: #2b1717;
+    --blocked: #a68ae0;
+    --blocked-soft: #221c33;
+    --code-bg: #1c222b;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .6);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1116;
+  --surface: #161a21;
+  --surface-2: #1c222b;
+  --fg: #e5e9f0;
+  --fg-2: #a9b2c1;
+  --fg-3: #7b8595;
+  --line: #252c37;
+  --line-2: #3a4351;
+  --accent: #7d9bff;
+  --accent-soft: #1a2440;
+  --ok: #46b989;
+  --ok-soft: #14291f;
+  --warn: #dba44a;
+  --warn-soft: #2a2113;
+  --danger: #e87070;
+  --danger-soft: #2b1717;
+  --blocked: #a68ae0;
+  --blocked-soft: #221c33;
+  --code-bg: #1c222b;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px -12px rgba(0, 0, 0, .6);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.7;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  z-index: 20;
+  background: var(--bg);
+}
+.wrap { max-width: 940px; margin: 0 auto; padding-block: 0 96px; }
+
+/* header */
+.hdr {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: 10;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.hdr-in {
+  max-width: 940px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  flex-wrap: wrap;
+  padding-block: 8px;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.brand strong { font-size: 15px; letter-spacing: .01em; }
+.brand span { font-size: 12px; color: var(--fg-3); }
+.nav { display: flex; gap: 2px; flex-wrap: wrap; margin-left: auto; }
+.nav a {
+  font-size: 12.5px;
+  color: var(--fg-2);
+  text-decoration: none;
+  padding: 5px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.nav a:hover { background: var(--surface-2); color: var(--fg); }
+
+/* hero */
+.hero { padding-block: 40px 28px; border-bottom: 1px solid var(--line); }
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 12px;
+}
+h1 {
+  font-size: clamp(28px, 5vw, 42px);
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  margin: 0 0 14px;
+  text-wrap: balance;
+  font-weight: 650;
+}
+.lede { font-size: 17px; color: var(--fg-2); max-width: 62ch; margin: 0; }
+.meta-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 11px;
+}
+.chip b { color: var(--fg); font-weight: 600; }
+
+/* sections */
+section { padding-top: 44px; }
+h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 22px;
+  letter-spacing: -.01em;
+  margin: 0 0 6px;
+  text-wrap: balance;
+}
+h2 .n {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+  letter-spacing: .06em;
+}
+.sub { color: var(--fg-3); font-size: 14px; margin: 0 0 20px; }
+h3 { font-size: 16px; margin: 28px 0 8px; letter-spacing: -.005em; }
+h4 { font-size: 14px; margin: 20px 0 6px; color: var(--fg-2); font-weight: 600; }
+p { margin: 0 0 14px; }
+p:last-child { margin-bottom: 0; }
+ul, ol { margin: 0 0 14px; padding-left: 22px; }
+li { margin: 0 0 6px; }
+li::marker { color: var(--fg-3); }
+a { color: var(--accent); }
+strong { font-weight: 640; }
+code {
+  font-family: var(--mono);
+  font-size: .87em;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: .1em .34em;
+  word-break: break-word;
+}
+pre {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  overflow-x: auto;
+  margin: 0 0 16px;
+}
+pre code { background: none; border: 0; padding: 0; font-size: 1em; }
+
+/* callouts */
+.note {
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  padding: 14px 18px;
+  margin: 0 0 16px;
+  font-size: 14.5px;
+  color: var(--fg-2);
+}
+.note b { color: var(--fg); }
+.note.warn { border-left-color: var(--warn); }
+.note.danger { border-left-color: var(--danger); }
+
+/* tables */
+.tbl-wrap { overflow-x: auto; margin: 0 0 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 620px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; letter-spacing: .04em; color: var(--fg-3); font-weight: 600; background: var(--surface-2); white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+td code { font-size: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* pills */
+.pill {
+  display: inline-block;
+  font-size: 11.5px;
+  line-height: 1.6;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  color: var(--fg-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pill.blocked { color: var(--blocked); background: var(--blocked-soft); border-color: transparent; }
+.pill.planning { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.pill.done { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.pill.danger { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+
+/* canvas mockup */
+.canvas {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  margin: 0 0 18px;
+}
+.canvas-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--fg-2);
+  flex-wrap: wrap;
+}
+.canvas-bar .t { font-weight: 600; color: var(--fg); }
+.canvas-bar .sp { margin-left: auto; }
+.tool {
+  font-size: 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  padding: 3px 9px;
+  background: var(--surface);
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.tool.pri { border-color: transparent; background: var(--accent); color: #fff; }
+.canvas-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 236px;
+  min-height: 0;
+}
+.flow {
+  padding: 26px 20px 20px;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 18px 18px;
+  min-width: 0;
+}
+.layer { display: flex; justify-content: center; }
+.layer.gap { gap: 18px; }
+.node {
+  width: 208px;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 9px 11px 10px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.05);
+  min-width: 0;
+}
+.node.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.node.blk { border-color: var(--blocked); border-style: dashed; }
+.node-h { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+.idx {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--fg-3);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+.node-t { font-size: 13px; font-weight: 600; letter-spacing: -.005em; }
+.node-d { font-size: 11.5px; color: var(--fg-3); line-height: 1.5; margin-bottom: 7px; }
+.node-m { display: flex; gap: 5px; flex-wrap: wrap; }
+
+.link { height: 30px; display: flex; align-items: center; justify-content: center; position: relative; }
+.link.v::before { content: ""; width: 2px; height: 30px; background: var(--line-2); }
+.link.v::after {
+  content: "";
+  position: absolute;
+  bottom: 5px;
+  width: 7px; height: 7px;
+  border-right: 2px solid var(--line-2);
+  border-bottom: 2px solid var(--line-2);
+  transform: rotate(45deg);
+}
+.branch {
+  position: relative;
+  margin: 0 auto;
+  width: 66%;
+  border-top: 2px solid var(--line-2);
+  padding-top: 18px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.branch::before {
+  content: "";
+  position: absolute;
+  top: -18px; left: 50%;
+  width: 2px; height: 18px;
+  background: var(--line-2);
+  transform: translateX(-1px);
+}
+.branch > .node { position: relative; justify-self: center; }
+.branch > .node::before {
+  content: "";
+  position: absolute;
+  top: -18px; left: 50%;
+  width: 2px; height: 18px;
+  background: var(--line-2);
+}
+.branch-label {
+  position: absolute;
+  top: -10px; left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface);
+  padding: 0 7px;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  letter-spacing: .04em;
+}
+.props {
+  border-left: 1px solid var(--line);
+  background: var(--surface-2);
+  padding: 14px;
+  font-size: 12px;
+}
+.props h5 { margin: 0 0 12px; font-size: 11px; letter-spacing: .08em; color: var(--fg-3); font-weight: 600; text-transform: uppercase; }
+.field { margin-bottom: 11px; }
+.field label { display: block; font-size: 10.5px; color: var(--fg-3); margin-bottom: 3px; letter-spacing: .03em; }
+.inp {
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.inp.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.hint { font-size: 11px; color: var(--fg-3); line-height: 1.5; margin-top: 4px; }
+.props .sep { height: 1px; background: var(--line); margin: 12px 0; }
+.canvas-foot {
+  border-top: 1px solid var(--line);
+  padding: 9px 14px;
+  font-size: 12px;
+  color: var(--fg-2);
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: var(--surface);
+}
+.canvas-foot b { color: var(--fg); font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--fg-3); margin: 0 0 16px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 22px; height: 0; border-top: 2px solid var(--line-2); }
+.sw.dash { border-top-style: dashed; border-top-color: var(--blocked); }
+
+/* svg */
+.diag { overflow-x: auto; margin: 0 0 18px; }
+.diag svg { display: block; max-width: 100%; height: auto; }
+.st-box { fill: var(--surface); stroke: var(--line-2); stroke-width: 1.5; }
+.st-box.acc { stroke: var(--blocked); stroke-dasharray: 4 3; fill: var(--surface); }
+.st-txt { fill: var(--fg); font: 600 13px var(--font); }
+.st-sub { fill: var(--fg-3); font: 11px var(--mono); }
+.st-arrow { stroke: var(--fg-3); stroke-width: 1.4; fill: none; }
+.st-arrow.dash { stroke: var(--blocked); stroke-dasharray: 4 3; }
+.st-lbl { fill: var(--fg-3); font: 11.5px var(--font); }
+
+/* phase list */
+.phases { display: grid; gap: 12px; margin: 0 0 18px; }
+.phase {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.phase .tag {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 6px;
+  text-align: center;
+  padding: 3px 0;
+  height: fit-content;
+  font-weight: 600;
+}
+.phase h4 { margin: 0 0 4px; font-size: 14px; color: var(--fg); }
+.phase p { font-size: 13.5px; color: var(--fg-2); margin: 0; }
+
+/* checklist */
+.check { list-style: none; padding: 0; margin: 0 0 16px; }
+.check li { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; margin: 0; }
+.check li:last-child { border-bottom: 0; }
+.check .bx { flex: none; width: 15px; height: 15px; border: 1.5px solid var(--line-2); border-radius: 3px; margin-top: 4px; }
+
+footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--fg-3); }
+
+@media (max-width: 760px) {
+  .canvas-body { grid-template-columns: 1fr; }
+  .props { border-left: 0; border-top: 1px solid var(--line); }
+  .branch { width: 100%; grid-template-columns: 1fr; gap: 14px; }
+  .branch > .node { justify-self: stretch; }
+  .node { width: 100%; }
+  .tool { display: none; }
+  .nav { margin-left: 0; }
+  h1 { font-size: 28px; }
+  section { padding-top: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+
+<header class="hdr">
+  <div class="hdr-in">
+    <div class="brand"><strong>标准工作流设计</strong><span>工程小管家 · 需求中心</span></div>
+    <nav class="nav">
+      <a href="#model">模型</a>
+      <a href="#data">数据</a>
+      <a href="#state">状态机</a>
+      <a href="#dispatch">派发</a>
+      <a href="#compat">兼容性</a>
+      <a href="#editor">编辑器</a>
+      <a href="#api">接口</a>
+      <a href="#plan">分期</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="hero">
+    <p class="eyebrow">实现设计 · v1 草案</p>
+    <h1>把一次派发拆成有依赖关系的一组任务</h1>
+    <p class="lede">管理员在基础配置里用画布编排标准工作流，派发需求时选择它，系统一次生成多个任务，并按前置关系决定每个人的规划时限从什么时候开始算。</p>
+    <div class="meta-row">
+      <span class="chip"><b>1</b> 需求 → N 任务</span>
+      <span class="chip"><b>DAG</b> 依赖模型</span>
+      <span class="chip"><b>1</b> 处规则放宽</span>
+      <span class="chip"><b>26</b> 个节点上限</span>
+    </div>
+  </div>
+
+  <section id="model">
+    <h2><span class="n">01</span>设计约束</h2>
+    <p class="sub">这两条决定后面每一个取舍。</p>
+
+    <h3>约束一：不能影响已经跑通的功能</h3>
+    <p>现有逻辑一条都不改：一个需求走普通派发时，仍然是「1 需求 → 1 任务」，状态、时限、工时、通知、导出、看板全部保持原样。工作流是<b>新增的一条并行分支</b>，不是对现有链路的改写。</p>
+    <p>落到实现上有三个硬要求：</p>
+    <ul>
+      <li>新增字段全部可选，<b>没有值就等同普通任务</b>，老数据零迁移。</li>
+      <li><code>dispatchDemand</code> 只有在收到工作流参数时才走新路径，否则逐行不变。</li>
+      <li>新增的任务状态必须在<b>每一个</b>状态判断点显式处理，不能靠"默认分支"兜底。第 06 节逐条列出了这些点。</li>
+    </ul>
+
+    <div class="note warn">
+      <b>唯一的例外：</b>「任务派发后优先级不可修改」这条放宽成「派发人和管理员可以在激活前修改，负责人不能修改」，<b>普通任务同样适用</b>。这是唯一一处改变现有规则的地方，方向是放宽而不是收紧，不会让任何已有流程出错。修改后必须按原来的 <code>response_started_at</code> 重算响应时限。
+    </div>
+
+    <h3>约束二：编辑器是可编辑画布，必须把逻辑关系讲清楚</h3>
+    <p>编辑的人不是开发，不会去读依赖表。画布要在不点击的情况下就能回答四个问题：<b>谁先谁后、哪些可以同时开始、这一步大概多久开始、整条流程要多久</b>。第 07 节是完整的界面设计。</p>
+  </section>
+
+  <section id="concept">
+    <h2><span class="n">02</span>概念模型</h2>
+    <p class="sub">模板、节点、依赖、批次、任务，五层。</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>概念</th><th>是什么</th><th>生命周期</th></tr></thead>
+        <tbody>
+          <tr><td><b>工作流模板</b></td><td>一组带依赖关系的任务节点，管理员在基础配置里维护，可复用</td><td>长期存在，可停用、可删除</td></tr>
+          <tr><td><b>节点</b></td><td>模板里的一步：标题、描述、优先级、预计工时、前置节点</td><td>随模板存亡</td></tr>
+          <tr><td><b>依赖</b></td><td>「这个节点必须等哪些节点都完成」</td><td>随模板存亡</td></tr>
+          <tr><td><b>批次</b></td><td>一次派发生成的一组任务，共享一个批次编号</td><td>随任务存亡</td></tr>
+          <tr><td><b>任务</b></td><td>派发时按节点展开出来的真实任务，走现有状态机</td><td>现有任务生命周期</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>依赖关系是 <b>DAG</b>：一个节点可以有多个前置。这自然覆盖了串行和并行——串行是"只有一个前置且接在上一个后面"，并行是"几个节点共享同一个前置或都没有前置"。</p>
+
+    <div class="note">
+      <b>为什么用 DAG 而不是树：</b>树表达不了汇合。真实场景里「软件改完 + 硬件改完 → 做联调测试」很常见，联调同时依赖两条并行线。树在这里只能二选一，DAG 不需要额外成本。
+    </div>
+
+    <p>但编辑器<b>不暴露通用的连线操作</b>，只给两个动作：<b>串行追加</b>（接在选中节点后面）和<b>并行追加</b>（与选中节点同级）。这样编辑的人不会画出环来，产出的仍是合法 DAG。</p>
+  </section>
+
+  <section id="data">
+    <h2><span class="n">03</span>数据结构</h2>
+    <p class="sub">沿用现有 <code>db.json</code> 单文件存储，新增一个集合和五个可选字段。</p>
+
+    <h3>新增集合 <code>db.workflowTemplates</code></h3>
+    <p>与 <code>db.demandOptions</code> 平级，数组存储，节点内嵌。节点用稳定的 <code>key</code> 而不是数组下标做依赖引用，编辑时增删节点不会打乱已有连线。</p>
+<pre><code>{
+  "id": 1,
+  "name": "POS 内存更换标准流程",
+  "description": "适用于 SQ68 系列的内存升级",
+  "enabled": true,
+  "deleted_at": null,
+  "created_at": "2026-12-01T09:00:00.000Z",
+  "updated_at": "2026-12-01T09:00:00.000Z",
+  "creator_id": 3,
+  "nodes": [
+    {
+      "key": "n1",
+      "title": "收样确认",
+      "desc": "确认设备到样、登记序列号与故障现象",
+      "pri": "中",
+      "estimated_hours": 2,
+      "predecessors": []
+    },
+    {
+      "key": "n2",
+      "title": "硬件更换",
+      "pri": "高",
+      "estimated_hours": 6,
+      "predecessors": ["n1"]
+    },
+    {
+      "key": "n3",
+      "title": "软件刷新",
+      "pri": "中",
+      "estimated_hours": 4,
+      "predecessors": ["n1"]
+    },
+    {
+      "key": "n4",
+      "title": "联调测试",
+      "pri": "高",
+      "estimated_hours": 8,
+      "predecessors": ["n2", "n3"]
+    }
+  ]
+}</code></pre>
+
+    <h3>任务新增字段（全部可空）</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>字段</th><th>含义</th><th>空值语义</th></tr></thead>
+        <tbody>
+          <tr><td><code>workflow_batch_id</code></td><td>一次派发的批次编号（uuid）</td><td>普通任务，独立存在</td></tr>
+          <tr><td><code>workflow_template_id</code></td><td>来源模板编号，仅用于追溯和展示</td><td>同上</td></tr>
+          <tr><td><code>workflow_node_key</code></td><td>对应模板节点</td><td>同上</td></tr>
+          <tr><td><code>workflow_predecessors</code></td><td>前置任务的 id 数组（快照）</td><td><code>[]</code> 或不存在 = 根节点</td></tr>
+          <tr><td><code>workflow_skipped</code></td><td>二期：节点被跳过</td><td>正常任务</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note warn">
+      <b>模板内容必须快照进任务。</b>标题、描述、优先级、预计工时、依赖关系在派发那一刻复制进任务记录，之后模板被改、被停用、被删除都不能影响已派发的批次。<code>workflow_template_id</code> 只用于显示"来自哪个模板"，不参与任何判断。
+    </div>
+
+    <h3>任务编号规则</h3>
+    <p>同一批次共用一个基础编号，每个节点在末尾追加一个字母：</p>
+<pre><code>STD-20261211001A    第 1 个节点
+STD-20261211001B    第 2 个节点
+STD-20261211001C    第 3 个节点
+...
+STD-20261211001Z    第 26 个节点（上限）</code></pre>
+    <ul>
+      <li><code>STD</code> 是固定前缀，与现有的 L / W / P 编号不会冲突。</li>
+      <li>中间 <code>20261211</code> 是派发日期，<code>001</code> 是当天的批次序号，复用现有按日期分段的序列表。</li>
+      <li>字母按模板里节点的先后顺序分配，并行分支按画布从左到右。</li>
+      <li>派发后字母不再变化。删掉 B，C 仍然是 C，编号永远指向同一个节点。</li>
+      <li>因为字母只到 Z，一批最多 26 个节点，模板保存时硬拦。</li>
+    </ul>
+    <div class="note">
+      <b>顺带的好处：</b>搜 <code>STD-20261211001</code> 能搜出这一批的全部任务。比现在一串互不关联的任务编号好认得多。
+    </div>
+
+    <h3>新增任务状态 <code>等待前置</code></h3>
+    <p>状态机从四个变成五个：<code>等待前置 → 待规划 → 开发中 ⇄ 测试验证 → 已完成</code>。</p>
+    <p>选择新增状态而不是复用 <code>待规划</code> 加一个布尔标记，原因是现有代码里大量判断都基于 <code>status</code>：待办列表、超时统计、看板分栏、进度筛选、导出。<b>只要状态不同，这些地方就会自动分开</b>；如果复用 <code>待规划</code>，每一处都要额外加条件，漏一处就误报超时。</p>
+  </section>
+
+  <section id="state">
+    <h2><span class="n">04</span>状态机与激活规则</h2>
+    <p class="sub">核心机制：时限从激活开始算，不是从派发开始算。</p>
+
+    <div class="diag">
+      <svg viewBox="0 0 800 178" role="img" aria-label="任务状态机">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="var(--fg-3)"/>
+          </marker>
+          <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="var(--blocked)"/>
+          </marker>
+        </defs>
+
+        <rect class="st-box acc" x="8" y="58" width="118" height="52" rx="8"/>
+        <text class="st-txt" x="67" y="89" text-anchor="middle">等待前置</text>
+
+        <rect class="st-box" x="176" y="58" width="96" height="52" rx="8"/>
+        <text class="st-txt" x="224" y="89" text-anchor="middle">待规划</text>
+
+        <rect class="st-box" x="322" y="58" width="96" height="52" rx="8"/>
+        <text class="st-txt" x="370" y="89" text-anchor="middle">开发中</text>
+
+        <rect class="st-box" x="468" y="58" width="96" height="52" rx="8"/>
+        <text class="st-txt" x="516" y="89" text-anchor="middle">测试验证</text>
+
+        <rect class="st-box" x="614" y="58" width="96" height="52" rx="8"/>
+        <text class="st-txt" x="662" y="89" text-anchor="middle">已完成</text>
+
+        <line class="st-arrow dash" x1="126" y1="84" x2="168" y2="84" marker-end="url(#ahb)"/>
+        <text class="st-lbl" x="147" y="132" text-anchor="middle">前置全部完成</text>
+        <text class="st-sub" x="147" y="48" text-anchor="middle">激活</text>
+
+        <line class="st-arrow" x1="272" y1="84" x2="314" y2="84" marker-end="url(#ah)"/>
+        <text class="st-lbl" x="293" y="132" text-anchor="middle">开始规划</text>
+
+        <line class="st-arrow" x1="418" y1="84" x2="460" y2="84" marker-end="url(#ah)"/>
+        <text class="st-lbl" x="439" y="132" text-anchor="middle">提交测试</text>
+
+        <line class="st-arrow" x1="564" y1="84" x2="606" y2="84" marker-end="url(#ah)"/>
+        <text class="st-lbl" x="585" y="132" text-anchor="middle">完成</text>
+
+        <path class="st-arrow" d="M516 58 V 30 H 370 V 54" marker-end="url(#ah)"/>
+        <text class="st-sub" x="443" y="24" text-anchor="middle">退回</text>
+
+        <path class="st-arrow dash" d="M67 110 V 156 H 662 V 114" marker-end="url(#ahb)"/>
+        <text class="st-sub" x="365" y="172" text-anchor="middle">跳过（二期）</text>
+      </svg>
+    </div>
+
+    <h3>派发时</h3>
+    <ul>
+      <li>按模板展开 N 个任务，同一批次号，各自拿到独立任务编号。</li>
+      <li><b>根节点</b>（<code>predecessors</code> 为空）直接进入 <code>待规划</code>，立即写 <code>response_started_at</code> 并算出 <code>response_due_at</code>，发通知。</li>
+      <li><b>其他节点</b>进入 <code>等待前置</code>，<code>response_started_at = null</code>，<code>response_due_at = null</code>，不发通知。</li>
+      <li>预计工时、优先级、描述、负责人都在派发时确定并快照。</li>
+    </ul>
+
+    <h3>激活时</h3>
+    <p>每次有任务被完成，检查同一批次里所有 <code>等待前置</code> 的任务：如果它的前置任务<b>全部</b>是 <code>已完成</code>，则：</p>
+    <ol>
+      <li>状态改为 <code>待规划</code>；</li>
+      <li>写入 <code>response_started_at = now()</code>，按自身优先级算出 <code>response_due_at</code>；</li>
+      <li>给负责人发「收到新任务」通知，正文带响应时限；</li>
+      <li>写入任务历史：「前置任务完成，已激活」。</li>
+    </ol>
+
+    <div class="note danger">
+      <b>不能复用现有那段自动设时限的代码。</b><code>applyPatch</code> 里设置响应时限的条件是「<b>负责人发生变化</b> 且状态为待规划且未设过」。激活时只改状态、不改负责人，条件不成立，时限根本不会写。而且它取的是 <code>first_assigned_at</code>（派发时刻），用来算激活后的时限会直接算成负值。激活逻辑必须显式调用 <code>setTaskResponseDeadline(task, now())</code>。
+    </div>
+
+    <h3>删除节点时</h3>
+    <p>串行链中间删掉一环，后面的节点永远等不到前置，会静默卡死。删除时必须重连：<b>把被删节点的前置接给它的后继</b>；如果删的是根节点，后继直接升为根并立即激活。这个重连规则要写进删除接口，不能留给前端处理。</p>
+
+    <h3>转交时</h3>
+    <p>现有 <code>transferTask</code> 只要求「不是已完成」，所以 <code>等待前置</code> 的任务天然可以转交，不需要改。转交后如果还没激活，新负责人同样从激活时刻开始计时。</p>
+  </section>
+
+  <section id="dispatch">
+    <h2><span class="n">05</span>派发流程</h2>
+    <p class="sub">同一个弹窗，两种模式，互不干扰。</p>
+
+    <h3>弹窗结构</h3>
+    <p>在「派发任务」弹窗顶部加一个分段切换：<b>普通派发 / 标准工作流</b>。默认停在普通派发，现有字段、校验、提交接口完全不变。</p>
+    <p>切到标准工作流后，弹窗内容整体替换为节点表格：</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>列</th><th>来源</th><th>可编辑</th></tr></thead>
+        <tbody>
+          <tr><td>节点（含序号与依赖提示）</td><td>模板快照</td><td>否</td></tr>
+          <tr><td>任务描述</td><td>模板默认</td><td><b>是</b></td></tr>
+          <tr><td>优先级</td><td>模板默认</td><td><b>是</b>，下拉</td></tr>
+          <tr><td>预计工时</td><td>模板默认</td><td><b>是</b>，数值</td></tr>
+          <tr><td>负责人</td><td>无</td><td><b>必填</b>，逐个选</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>结构、节点标题、依赖关系只读。这样管理员定的是流程，派发人定的是这一次的人和细节。</p>
+
+    <p>工作流模式下有几个字段不再出现在弹窗里，直接继承：</p>
+    <ul>
+      <li><b>任务类型</b>：固定为「工作任务 W」，下拉隐藏。</li>
+      <li><b>项目、设备类型</b>：全部取自需求（需求所属项目的设备类型），模板里不存，节点上也不单独选。</li>
+      <li><b>优先级</b>：需求级那个「优先级（必填）」隐藏，改为每个节点各自的优先级，默认值来自模板。</li>
+    </ul>
+    <p>展开成任务时，任务的<b>任务描述 = 节点标题 + 空行 + 节点详细描述</b>。任务列表显示首行（即标题），详情页显示完整两段。这样不用给任务表加标题字段，现有列表和检索逻辑都不用动。</p>
+
+    <h3>提交前校验</h3>
+    <ul>
+      <li>每个节点都必须选负责人，缺一个就整批拦下并在对应行标红。</li>
+      <li>预计工时若填，必须在 0.01–9999 之间、最多两位小数（沿用现有 <code>plannedCompletion</code> 的校验）。</li>
+      <li>优先级必须是五个等级之一。</li>
+      <li>模板必须存在且处于启用状态。</li>
+      <li>节点数量 1–26。超过 26 个在模板保存时就拦下，派发时不会再出现。</li>
+      <li>并行的两个节点分给同一个人时，给黄色提示但不拦。一个人同时干两件事，实际不并行，工时也是叠加的。</li>
+    </ul>
+
+    <h3>后端分支</h3>
+<pre><code>// 伪代码，示意分支边界
+dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours, workflow }) {
+  if (!workflow) {
+    // 现有代码原样执行，一行不改
+  } else {
+    // 1. 校验模板可用、节点数 &gt; 0、无环
+    // 2. 校验每个节点都有 assignee 和合法 pri
+    // 3. 按拓扑序创建任务，记录 key -&gt; taskId
+    // 4. 回填 workflow_predecessors（模板 key 换成 taskId）
+    // 5. 根节点 status=待规划 + 计时 + 通知
+    //    其余 status=等待前置
+    // 6. 需求附件保持在需求级，不绑定到单个任务
+  }
+}</code></pre>
+
+    <div class="note warn">
+      <b>幂等：</b>现有重复派发检查是「这条需求已经有任务了吗」。工作流模式下改成「这个 dispatchKey 已经派过了吗」——同一个 key 重试返回已有的整批任务，不同的 key 再派就报 409。
+    </div>
+
+    <div class="note">
+      <b>附件归属要改：</b>现有代码会把需求附件绑定到那唯一一个任务上（<code>file.task_id = row.id</code>）。工作流里应该留在需求级（<code>task_id</code> 保持为空），让每个节点的负责人都能在需求详情里看到同一份资料。
+    </div>
+  </section>
+
+  <section id="compat">
+    <h2><span class="n">06</span>兼容性清单</h2>
+    <p class="sub">新增状态和 1:N 派发会触碰到的每一处，逐条给处理方式。</p>
+    <p>下面这些点是从现有代码里扫出来的，不是猜测。每条都写了"不改会怎样"，作为实现时的检查表。</p>
+
+    <h3>后端</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>位置</th><th>现状</th><th>处理</th><th>不处理的后果</th></tr></thead>
+        <tbody>
+          <tr><td><code>statuses</code> 常量</td><td>四个状态的校验白名单</td><td>追加 <code>等待前置</code></td><td>新状态写入被拒</td></tr>
+          <tr><td><code>ACTIVE_TASK_STATUSES</code></td><td>开发中、测试验证</td><td><b>不动</b></td><td>—</td></tr>
+          <tr><td>优先级不可修改的三处校验</td><td>编辑、开始规划、完成时都拒绝改 <code>pri</code></td><td>放宽：派发人和管理员可在激活前修改，负责人仍拒绝。修改后按 <code>response_started_at</code> 调 <code>setTaskResponseDeadline</code> 重算时限</td><td>两类任务两套规则，用户困惑</td></tr>
+          <tr><td><code>dispatchDemand</code> 重复检查</td><td><code>find(demand_id)</code> 有就 409</td><td>仅无工作流参数时保留原逻辑</td><td>第二批任务永远派不出去</td></tr>
+          <tr><td><code>workspace</code> 的在办任务</td><td><code>status !== '已完成'</code></td><td>排除 <code>等待前置</code></td><td>负责人待办里出现一堆还不能做的任务</td></tr>
+          <tr><td><code>peopleWorkload</code></td><td><code>status !== '已完成'</code></td><td>排除 <code>等待前置</code></td><td>负荷统计虚高</td></tr>
+          <tr><td><code>weeklyHours</code></td><td><code>planned_hours ?? estimated_hours ?? hours</code></td><td>排除 <code>等待前置</code></td><td>整条串行链的工时都算进"本周"</td></tr>
+          <tr><td><code>taskBoard</code> 分栏计数</td><td>按 <code>statuses</code> 数组生成</td><td>新增一列</td><td>看板少一栏，数据对不上</td></tr>
+          <tr><td><code>taskList</code> 快捷筛选 planning</td><td><code>status === '待规划'</code></td><td>不动</td><td>被阻塞任务混进待规划</td></tr>
+          <tr><td><code>calculateTaskOverdue</code></td><td>无时限时返回 null</td><td>显式对 <code>等待前置</code> 返回 null</td><td>目前靠"null 不等于 true"侥幸不误报，脆弱</td></tr>
+          <tr><td><code>canEditEstimatedHours</code></td><td><code>status !== '待规划'</code> 直接拒</td><td>允许 <code>等待前置</code></td><td>派发人改不了还没开始的任务的工时</td></tr>
+          <tr><td><code>startTask</code></td><td>要求 <code>待规划</code></td><td>不动</td><td>天然挡住阻塞任务，正确</td></tr>
+          <tr><td><code>completeTask</code></td><td>要求 <code>ACTIVE_TASK_STATUSES</code></td><td>完成后追加激活后继</td><td>下游永远不激活</td></tr>
+          <tr><td><code>transferTask</code></td><td>要求非已完成</td><td>不动</td><td>阻塞任务可转交，符合预期</td></tr>
+          <tr><td>任务导出</td><td>输出状态字符串</td><td>新增状态文案</td><td>导出出现空列</td></tr>
+          <tr><td>需求删除保护</td><td>有任务就拒绝删除</td><td>不动</td><td>天然适用多任务</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>前端</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>位置</th><th>处理</th></tr></thead>
+        <tbody>
+          <tr><td><code>STATUS</code> / <code>TASK_STATUS_FILTERS</code></td><td>插入 <code>等待前置</code>，注意看板颜色数组按索引取值，必须同步加色</td></tr>
+          <tr><td><code>statusBadge</code></td><td>新增一个样式变体（虚线边框 + 紫色系，与已有四色区分）</td></tr>
+          <tr><td>需求进度筛选下拉</td><td>增加 <code>等待前置</code>，否则筛不到卡住的需求</td></tr>
+          <tr><td>任务详情页</td><td>显示所属批次、前置任务（带链接）、"前置完成后才开始计时"的说明</td></tr>
+          <tr><td>需求列表</td><td>现在只取 <code>linked_tasks[0]</code>，要改成「X/N 完成」聚合；任一未完成任务逾期标红</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>老数据</h3>
+    <ul>
+      <li>所有新增字段可空，读不到就当普通任务，<b>不需要迁移脚本</b>。</li>
+      <li>唯一的自动迁移：现有代码本来就会给缺的字段补默认值（<code>openRecords</code> 启动时那段），新增字段加进同一处即可。</li>
+      <li>回滚方案：停用工作流页签、拒绝新的工作流派发即可；已派发的批次仍按普通任务继续流转，不会卡死。</li>
+    </ul>
+  </section>
+
+  <section id="editor">
+    <h2><span class="n">07</span>画布编辑器</h2>
+    <p class="sub">这是这个功能唯一需要"设计"的地方，其余都是表单。</p>
+
+    <h3>信息层级</h3>
+    <p>画布要在不点击的情况下回答四个问题，对应四层信息：</p>
+    <ol>
+      <li><b>谁先谁后</b> —— 箭头方向 + 节点序号。</li>
+      <li><b>哪些同时开始</b> —— 并行分支横向并排，顶部用一条共用横线连到同一个父节点，中间标"并行"。</li>
+      <li><b>这一步多久开始</b> —— 每个节点显示「预计开始 第 N 小时」，由依赖链累加算出。</li>
+      <li><b>整条流程要多久</b> —— 底部常驻关键路径总时长。</li>
+    </ol>
+
+    <h3>界面结构</h3>
+    <p>左侧画布，右侧属性面板。选中哪个节点，右侧就显示它的全部属性；没选中时显示工作流自身的信息和校验结果。</p>
+
+    <div class="canvas">
+      <div class="canvas-bar">
+        <span class="t">POS 内存更换标准流程</span>
+        <span>5 个任务 · 4 层依赖</span>
+        <span class="sp"></span>
+        <span class="tool">串行追加</span>
+        <span class="tool">并行追加</span>
+        <span class="tool pri">保存</span>
+      </div>
+      <div class="canvas-body">
+        <div class="flow">
+          <div class="layer">
+            <div class="node">
+              <div class="node-h"><span class="idx">A</span><span class="node-t">收样确认</span></div>
+              <div class="node-d">确认设备到样、登记序列号与故障现象</div>
+              <div class="node-m"><span class="pill planning">中 · 8h 响应</span><span class="pill">预计 2h</span></div>
+            </div>
+          </div>
+
+          <div class="link v"></div>
+
+          <div class="branch">
+            <span class="branch-label">并行 · 同时开始</span>
+            <div class="node">
+              <div class="node-h"><span class="idx">B</span><span class="node-t">硬件更换</span></div>
+              <div class="node-d">拆机更换内存条，复位散热</div>
+              <div class="node-m"><span class="pill danger">高 · 4h 响应</span><span class="pill">预计 6h</span></div>
+            </div>
+            <div class="node">
+              <div class="node-h"><span class="idx">C</span><span class="node-t">软件刷新</span></div>
+              <div class="node-d">刷写固件并校验版本号</div>
+              <div class="node-m"><span class="pill planning">中 · 8h 响应</span><span class="pill">预计 4h</span></div>
+            </div>
+          </div>
+
+          <div class="link v" style="height:30px"></div>
+
+          <div class="layer">
+            <div class="node sel">
+              <div class="node-h"><span class="idx">D</span><span class="node-t">联调测试</span></div>
+              <div class="node-d">等待 B、C 都完成后进行整机验证</div>
+              <div class="node-m"><span class="pill danger">高 · 4h 响应</span><span class="pill">预计 8h</span></div>
+            </div>
+          </div>
+
+          <div class="link v"></div>
+
+          <div class="layer">
+            <div class="node blk">
+              <div class="node-h"><span class="idx">E</span><span class="node-t">交付验收</span></div>
+              <div class="node-d">客户确认后归档并更新台账</div>
+              <div class="node-m"><span class="pill">低 · 不限</span><span class="pill">预计 1h</span></div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="props">
+          <h5>节点属性 · D</h5>
+          <div class="field"><label>标题</label><div class="inp">联调测试</div></div>
+          <div class="field"><label>任务描述</label><div class="inp" style="min-height:44px">等待 02、03 都完成后进行整机验证</div></div>
+          <div class="field"><label>优先级</label><div class="inp">高（激活后 4 个工作小时内开始规划）</div></div>
+          <div class="field"><label>预计工时</label><div class="inp mono">8 h</div></div>
+          <div class="sep"></div>
+          <h5>依赖</h5>
+          <div class="field"><label>前置节点</label><div class="inp">B 硬件更换 · C 软件刷新</div>
+            <div class="hint">两者都完成后才会激活并开始计时</div></div>
+          <div class="field"><label>后继节点</label><div class="inp">E 交付验收</div></div>
+          <div class="sep"></div>
+          <div class="hint">预计开始：第 10 工作小时<br>预计完成：第 18 工作小时</div>
+        </aside>
+      </div>
+      <div class="canvas-foot">
+        <span>关键路径 <b>2 → 6 → 8 → 1 = 17h</b></span>
+        <span>并行分支节省 <b>4h</b></span>
+        <span>总计 <b>5</b> 个任务</span>
+        <span style="margin-left:auto;color:var(--ok)">校验通过</span>
+      </div>
+    </div>
+
+    <h3>节点卡片上必须有的东西</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>元素</th><th>为什么必须有</th></tr></thead>
+        <tbody>
+          <tr><td>编号字母 A–Z</td><td>与派发后生成的任务编号一一对应，沟通时直接说"B 号任务"</td></tr>
+          <tr><td>标题</td><td>唯一的人话标识</td></tr>
+          <tr><td>优先级 + 响应时限</td><td>直接写"高 · 4h 响应"，避免把优先级误读成工期</td></tr>
+          <tr><td>预计工时</td><td>与响应时限是两个数，必须同时可见</td></tr>
+          <tr><td>描述首行</td><td>不点开也能判断这一步是干什么的</td></tr>
+          <tr><td>选中态描边</td><td>右侧面板显示的是谁</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>连线语义</h3>
+    <div class="legend">
+      <span><span class="sw"></span>实线箭头：必须在前者完成后开始</span>
+      <span><span class="sw dash"></span>虚线箭头：二期，跳过关系</span>
+    </div>
+    <p>编辑器里不出现"依赖"这个词，统一用「完成后再开始」的句式。术语一旦抽象，非技术用户就会退回口头确认。</p>
+
+    <h3>两个追加动作的语义</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>动作</th><th>做了什么</th><th>画布上的结果</th></tr></thead>
+        <tbody>
+          <tr><td><b>串行追加</b></td><td>新建节点，前置 = 当前选中节点</td><td>出现在它的下方，一条竖线相连</td></tr>
+          <tr><td><b>并行追加</b></td><td>新建节点，前置 = 当前选中节点的前置（同级）</td><td>出现在它的旁边，顶部横线连到共同的父节点</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>两个按钮在界面上要带一句副标题，否则一定会点错：「串行追加 · 接在这一步之后」/「并行追加 · 与这一步同时开始」。</p>
+
+    <h3>校验与提示</h3>
+    <ul>
+      <li><b>成环</b>：保存时拓扑排序失败，标红所有回边并禁止保存。编辑器的两个动作本身造不出环，只有二期加拖拽连线后才需要防。</li>
+      <li><b>孤立节点</b>：没有前置也没有后继、且不是唯一节点时提示"这一步不会被执行"。</li>
+      <li><b>空标题 / 缺工时 / 缺优先级</b>：保存时逐项标红。</li>
+      <li><b>超过 26 个节点</b>：硬拦。编号字母只到 Z，超出的节点没有编号可用。</li>
+    </ul>
+
+    <h3>不做的交互</h3>
+    <p>一期不做自由拖拽连线、不做缩放、不做画布内直接编辑文字。理由：这些都会把"两个按钮"的简单模型变成通用图编辑器，出错成本远大于收益。节点顺序用按钮调整，属性在右侧面板改。</p>
+  </section>
+
+  <section id="api">
+    <h2><span class="n">08</span>接口</h2>
+    <p class="sub">三个新接口，一个扩展现有接口。</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>方法</th><th>路径</th><th>说明</th><th>权限</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td><code>/api/admin/workflows</code></td><td>模板列表（含节点和校验状态）</td><td>管理员</td></tr>
+          <tr><td>POST</td><td><code>/api/admin/workflows/change</code></td><td>新增 / 修改 / 删除 / 停用，action 区分</td><td>管理员</td></tr>
+          <tr><td>GET</td><td><code>/api/workflows</code></td><td>启用中的模板，给派发弹窗用</td><td>已登录</td></tr>
+          <tr><td>POST</td><td><code>/api/demands/dispatch</code></td><td>增加可选 <code>workflow</code> 参数；不传时行为完全不变</td><td>沿用现有</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>保存时的服务端校验</h3>
+    <pre><code>1. name 非空，1–60 字
+2. nodes 数量 1–26（编号字母只到 Z）
+3. 每个节点：
+   - key 唯一且非空
+   - title 非空，1–60 字
+   - desc 非空（空描述会导致派发时任务描述为空，被现有校验拒绝）
+   - pri 属于五个等级
+   - estimated_hours 必填，0.01–9999，最多两位小数
+   - predecessors 里的 key 必须存在，且不能指向自己
+4. 拓扑排序成功（无环）
+5. 至少一个根节点</code></pre>
+
+    <p>删除采用软删除（写 <code>deleted_at</code>）。已派发批次靠快照存活，不依赖模板记录，所以删模板不影响任何历史任务。</p>
+  </section>
+
+  <section id="edge">
+    <h2><span class="n">09</span>边界情况</h2>
+    <p class="sub">这些不写进代码就会变成线上问题。</p>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>场景</th><th>处理</th></tr></thead>
+        <tbody>
+          <tr><td>串行链中间的任务被删除</td><td>重连：后继接管被删节点的前置；删根节点则后继升为根并立即激活</td></tr>
+          <tr><td>批次全部任务被删除</td><td>需求回到"未派发"，可以重新派（含换成另一个工作流）</td></tr>
+          <tr><td>同一负责人被分配到两个并行节点</td><td>允许，但派发时提示「同一人同时承担 2 个并行任务」，因为实际不会并行</td></tr>
+          <tr><td>节点优先级设为「低」</td><td>该节点没有响应时限，可能无限期卡住整条链；模板里默认「中」，选低时给黄色提示</td></tr>
+          <tr><td>负责人离职 / 账号停用</td><td>沿用现有转交逻辑，管理员转交给他人；阻塞中的任务同样适用</td></tr>
+          <tr><td>一个需求已经有普通任务</td><td>不能再派工作流；一个需求要么一个任务，要么一个工作流批次</td></tr>
+          <tr><td>一个需求已经有批次</td><td>不能追加节点、不能换模板；只做任务级的删除和转交</td></tr>
+          <tr><td>模板在审批期间被停用</td><td>派发时拒绝并提示「该工作流已停用，请重新选择」</td></tr>
+          <tr><td>派发时重复点击</td><td>dispatchKey 幂等，返回同一批任务</td></tr>
+          <tr><td>模板在派发过程中被删除</td><td>派发在单进程内完成，读到快照即不受影响；删除只是软删</td></tr>
+          <tr><td>老需求走普通派发</td><td>完全不受影响，不产生批次号</td></tr>
+          <tr><td>工作流任务被驳回</td><td>一期没有任务级驳回，只能管理员转交；二期可加"跳过节点"</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="plan">
+    <h2><span class="n">10</span>分期</h2>
+    <p class="sub">每期都能独立上线，前一期不依赖后一期。</p>
+
+    <div class="phases">
+      <div class="phase">
+        <div class="tag">P0</div>
+        <div>
+          <h4>模板与画布</h4>
+          <p>数据结构、保存校验、基础配置页签、画布编辑器（串行/并行追加、属性面板、总工期）。这一期不动派发，现有功能零风险。</p>
+        </div>
+      </div>
+      <div class="phase">
+        <div class="tag">P1</div>
+        <div>
+          <h4>派发与激活</h4>
+          <p>派发弹窗模式切换、后端 1:N 展开、等待前置状态、完成后激活后继、通知、需求列表聚合展示。第 06 节的清单在这一期逐条落地。</p>
+        </div>
+      </div>
+      <div class="phase">
+        <div class="tag">P2</div>
+        <div>
+          <h4>跳过与重连</h4>
+          <p>节点跳过、删除时自动重连、单节点驳回。这些在一期之后才真正需要，先上会拖慢节奏。</p>
+        </div>
+      </div>
+      <div class="phase">
+        <div class="tag">P3</div>
+        <div>
+          <h4>排期视图</h4>
+          <p>按日期展开的甘特预览、按人看并行负荷、模板复制与导入导出。</p>
+        </div>
+      </div>
+    </div>
+
+    <h3>验收清单</h3>
+    <ul class="check">
+      <li><span class="bx"></span><span>老需求普通派发，全流程与改动前完全一致（派发、规划、完成、导出、看板）</span></li>
+      <li><span class="bx"></span><span>工作流派发一次生成 N 个任务，编号、批次、依赖关系正确</span></li>
+      <li><span class="bx"></span><span>只有根节点进入待规划并开始计时，其余为等待前置且不计时</span></li>
+      <li><span class="bx"></span><span>前置全部完成后，后继自动变为待规划，时限从激活时刻起算</span></li>
+      <li><span class="bx"></span><span>并行分支各自独立激活，互不影响</span></li>
+      <li><span class="bx"></span><span>阻塞任务不出现在待办、不计入超时、不计入本周工时</span></li>
+      <li><span class="bx"></span><span>删除串行链中间节点后，后继能正常激活或正确转接</span></li>
+      <li><span class="bx"></span><span>模板改名、停用、删除后，已派发批次显示不受影响</span></li>
+      <li><span class="bx"></span><span>画布保存时能拦住成环、空标题、缺工时</span></li>
+      <li><span class="bx"></span><span>画布上不点击即可看出先后、并行、预计开始时间和总时长</span></li>
+      <li><span class="bx"></span><span>编号生成正确：同批共用基础号，节点按顺序拿到 A、B、C，删除中间节点后其他字母不变</span></li>
+      <li><span class="bx"></span><span>派发人和管理员在激活前改优先级后，响应时限按原起点重算；负责人改会被拒绝</span></li>
+      <li><span class="bx"></span><span>模板超过 26 个节点时无法保存，并给出明确提示</span></li>
+      <li><span class="bx"></span><span>展开成的任务：描述首行是节点标题，详情里能看到完整描述</span></li>
+    </ul>
+  </section>
+
+  <footer>
+    文档基于当前代码库（<code>main</code> 分支）的实际实现整理：状态机、时限计算、派发校验、工作台统计均为现有逻辑。文中标注的代码位置在实现时应重新核对行号。
+  </footer>
+</div>

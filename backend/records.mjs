@@ -7,6 +7,7 @@ import {
   projectRequirementStages, projectTemplateStages
 } from './project-requirements.mjs';
 import { RequestError } from './store.mjs';
+import { changeWorkflow, listWorkflows } from './workflows.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration,
   normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
@@ -3021,6 +3022,19 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         }
         return { options: db.demandOptions };
       });
+    },
+
+    workflowTemplates() {
+      return { workflows: listWorkflows(store.read()) };
+    },
+
+    changeWorkflowTemplate(user, body) {
+      const workflow = store.update(db => changeWorkflow(db, user, body));
+      return { workflow, workflows: listWorkflows(store.read()) };
+    },
+
+    workflowChoices() {
+      return { workflows: listWorkflows(store.read()).filter(row => row.enabled) };
     },
 
     appendTaskAttachments(user, { taskId, kind, files }) {
