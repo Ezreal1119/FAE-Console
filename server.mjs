@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { isAdmin, openAccounts, sessionSeconds } from './backend/accounts.mjs';
+import {
+  canApproveWorkflows, canManageConfig, canManagePeople, canManageProjects,
+  isPrimaryAdmin, openAccounts, sessionSeconds
+} from './backend/accounts.mjs';
 import { openAttachments } from './backend/attachments.mjs';
 import { MEMBER_IMPORT_LIMIT_BYTES, readMemberWorkbook } from './backend/member-import.mjs';
 import { seedProjectRequirements, upgradeProjectRequirements } from './backend/project-requirements.mjs';
@@ -87,7 +90,7 @@ const apiRoutes = new Map([
   ['/api/admin/reset-account', 'POST'], ['/api/admin/delete-account', 'POST'],
   ['/api/admin/member-wecom', 'POST'],
   ['/api/projects', 'GET'], ['/api/projects/detail', 'GET'],
-  ['/api/admin/member-role', 'POST'], ['/api/admin/projects', 'GET'], ['/api/admin/projects/change', 'POST'],
+  ['/api/admin/member-role', 'POST'], ['/api/admin/member-permissions', 'POST'], ['/api/admin/projects', 'GET'], ['/api/admin/projects/change', 'POST'],
   ['/api/admin/projects/detail', 'GET'], ['/api/admin/projects/requirements/change', 'POST'],
   ['/api/admin/projects/requirements/push', 'POST'],
   ['/api/admin/projects/requirements/push-stage', 'POST'],
@@ -199,6 +202,50 @@ function clientAddress(req) {
   return address;
 }
 
+function checkAdminRoutePermission(path, user) {
+  if (!path.startsWith('/api/admin/')) return;
+  if (path === '/api/admin/member-role' || path === '/api/admin/member-permissions') {
+    if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以调整成员权限。');
+    return;
+  }
+  if ([
+    '/api/admin/accounts', '/api/admin/add-member', '/api/admin/member-import-template',
+    '/api/admin/import-members', '/api/admin/reset-account', '/api/admin/delete-account',
+    '/api/admin/member-wecom'
+  ].includes(path)) {
+    if (!canManagePeople(user)) throw new RequestError(403, '无人员管理权限。');
+    return;
+  }
+  if ([
+    '/api/admin/demand-options', '/api/admin/workflows', '/api/admin/workflows/change',
+    '/api/admin/projects/requirement-template/change'
+  ].includes(path)) {
+    if (!canManageConfig(user)) throw new RequestError(403, '无基础配置权限。');
+    return;
+  }
+  if (path === '/api/admin/projects/requirement-template') {
+    if (!canManageConfig(user) && !canManageProjects(user)) throw new RequestError(403, '无基础配置或项目管理权限。');
+    return;
+  }
+  if ([
+    '/api/admin/projects', '/api/admin/projects/detail', '/api/admin/projects/change',
+    '/api/admin/projects/requirements/change', '/api/admin/projects/requirements/push',
+    '/api/admin/projects/requirements/push-stage', '/api/admin/projects/attachments',
+    '/api/admin/projects/attachments/delete'
+  ].includes(path)) {
+    if (!canManageProjects(user)) throw new RequestError(403, '无项目管理权限。');
+    return;
+  }
+  if ([
+    '/api/admin/demands/review', '/api/admin/project-applications', '/api/admin/project-applications/review',
+    '/api/admin/task-extensions', '/api/admin/task-extensions/review'
+  ].includes(path)) {
+    if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+    return;
+  }
+  if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以执行此操作。');
+}
+
 function sessionFor(req, path) {
   const session = accounts.getSession(sessionToken(req));
   if (path === '/api/logout') return session;
@@ -206,9 +253,7 @@ function sessionFor(req, path) {
   if (!session.impersonating && session.user.must_change_pwd && !['/api/me', '/api/first-password'].includes(path)) {
     throw new RequestError(403, '请先设置首次登录密码。');
   }
-  if (path.startsWith('/api/admin/') && !isAdmin(session.user)) {
-    throw new RequestError(403, '仅管理员可以执行此操作。');
-  }
+  checkAdminRoutePermission(path, session.user);
   return session;
 }
 
@@ -254,6 +299,7 @@ function privateApi(url, session, body) {
     case '/api/admin/accounts': return accounts.list();
     case '/api/admin/member-wecom': return accounts.setWecomUserId(session.user, body);
     case '/api/admin/member-role': return accounts.setAdminRole(session.user, body);
+    case '/api/admin/member-permissions': return accounts.setPermissions(session.user, body);
     case '/api/projects':
     case '/api/admin/projects': return records.projectCatalog();
     case '/api/projects/detail':
@@ -304,9 +350,9 @@ function privateApi(url, session, body) {
     case '/api/tasks/comments': return records.listTaskComments(session.user, body);
     case '/api/tasks/comments/change': return records.changeTaskComment(session.user, body);
     case '/api/admin/add-member': return accounts.addMember(body);
-    case '/api/admin/reset-account': return accounts.resetMember(body);
+    case '/api/admin/reset-account': return accounts.resetMember(session.user, body);
     case '/api/admin/delete-account':
-      accounts.deleteMember(body.userId);
+      accounts.deleteMember(session.user, body.userId);
       return {};
     case '/api/db': return records.query(session.user, body);
     default: throw new RequestError(404, '接口不存在。');

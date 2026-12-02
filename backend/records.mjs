@@ -1,6 +1,9 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { attachmentKind, bindAttachments } from './attachments.mjs';
-import { isAdmin, isDemandApprover, isPrimaryAdmin, now, optionalText, publicAutoPlan } from './accounts.mjs';
+import {
+  canApproveWorkflows, canAutoApprove, canManageDemands, canManagePeople,
+  canManageProjects, canManageTasks, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
+} from './accounts.mjs';
 import {
   allProjectTemplateRows, changeProjectRequirement, changeProjectTemplateRequirement, DEFAULT_PROJECT_TYPE,
   ensureProjectRequirementTemplates, initializeProjectRequirements, PROJECT_TYPES, projectRequirementRows,
@@ -758,7 +761,7 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
     } : null,
     canReportException: !activeException && canReportTaskException(user, task),
     canResolveException: Boolean(activeException && task.assignee_id === user.id),
-    canRejectException: Boolean(activeException && isDemandApprover(user, db)),
+    canRejectException: Boolean(activeException && canApproveWorkflows(user)),
     project_stage: resolvedProject ? (resolvedProject.stage || defaultProjectStage) : null,
     project_type: row.project_type ?? demand?.project_type ?? resolvedProject?.project_type ?? null,
     demand_code: demand?.code ?? null,
@@ -778,7 +781,7 @@ function demandRequirementAttachments(db, demandId, linkedTasks) {
 }
 
 function demandApproverIds(db) {
-  return db.users.filter(user => isDemandApprover(user, db)).map(user => user.id);
+  return db.users.filter(user => canApproveWorkflows(user)).map(user => user.id);
 }
 
 function demandApproverId(db, demand) {
@@ -786,7 +789,7 @@ function demandApproverId(db, demand) {
   if (validId(demand.approved_by_id)) return demand.approved_by_id;
   if (demandApprovalStatus(demand) === 'approved') {
     const creator = db.users.find(user => user.id === (demand.creator_id ?? demand.owner_id));
-    if (creator && isDemandApprover(creator, db)) return creator.id;
+    if (creator && (canApproveWorkflows(creator) || canAutoApprove(creator))) return creator.id;
   }
   return null;
 }
@@ -824,9 +827,9 @@ function appendMessages(db, recipientIds, { category, event, title, body, actor_
 
 function canEditEstimatedHours(db, user, task) {
   if (task.status !== '待规划' && task.status !== blockedTaskStatus) return false;
-  if (isDemandApprover(user, db)) return true;
+  if (canApproveWorkflows(user)) return true;
   if ((task.creator_id ?? task.owner_id) === user.id) return true;
-  if (isAdmin(user)) {
+  if (canManageProjects(user) || canManageTasks(user)) {
     const project = resolveProjectForRecord(db, task.project_id, task.proj);
     if (project && validId(project.npi_manager_id) && project.npi_manager_id === user.id) return true;
   }
@@ -835,9 +838,9 @@ function canEditEstimatedHours(db, user, task) {
 
 function canExtendTask(db, user, task) {
   if (!ACTIVE_TASK_STATUSES.includes(task.status) || !task.planned_due_at) return false;
-  if (isDemandApprover(user, db)) return true;
+  if (canApproveWorkflows(user)) return true;
   if ((task.creator_id ?? task.owner_id) === user.id) return true;
-  if (isAdmin(user)) {
+  if (canManageProjects(user) || canManageTasks(user)) {
     const project = resolveProjectForRecord(db, task.project_id, task.proj);
     if (project && validId(project.npi_manager_id) && project.npi_manager_id === user.id) return true;
   }
@@ -905,7 +908,7 @@ function activeAdmins(db) {
   const profilesByOwner = new Map(db.profiles.map(profile => [profile.owner_id, profile]));
   return db.users
     .filter(user => {
-      if (!isAdmin(user)) return false;
+      if (!canManageDemands(user)) return false;
       const profile = profilesByOwner.get(user.id);
       return !profile || profile.status !== '已离职';
     })
@@ -940,26 +943,26 @@ function demandDispatcherName(db, row) {
 }
 
 function canDispatchDemand(db, user, row) {
-  if (!isAdmin(user) || demandApprovalStatus(row) !== 'approved') return false;
-  if (isDemandApprover(user, db)) return true;
+  if ((!canManageDemands(user) && !canApproveWorkflows(user)) || demandApprovalStatus(row) !== 'approved') return false;
+  if (canApproveWorkflows(user)) return true;
   return demandDispatcherId(row) === user.id;
 }
 
 function canManageDemandFiles(db, user, row) {
-  if (!isAdmin(user)) return false;
-  if (isDemandApprover(user, db)) return true;
+  if (!canManageDemands(user) && !canApproveWorkflows(user)) return false;
+  if (canApproveWorkflows(user)) return true;
   return demandDispatcherId(row) === user.id || (row.creator_id ?? row.owner_id) === user.id;
 }
 
 function canDeleteDemand(db, user, row) {
-  if (!isAdmin(user)) return false;
-  if (isDemandApprover(user, db)) return true;
+  if (!canManageDemands(user) && !canApproveWorkflows(user)) return false;
+  if (canApproveWorkflows(user)) return true;
   return ['pending', 'rejected'].includes(demandApprovalStatus(row)) && (row.creator_id ?? row.owner_id) === user.id;
 }
 
 function canResubmitDemand(db, user, row) {
-  if (!isAdmin(user) || demandApprovalStatus(row) !== 'rejected') return false;
-  return isDemandApprover(user, db) || (row.creator_id ?? row.owner_id) === user.id;
+  if ((!canManageDemands(user) && !canApproveWorkflows(user)) || demandApprovalStatus(row) !== 'rejected') return false;
+  return canApproveWorkflows(user) || (row.creator_id ?? row.owner_id) === user.id;
 }
 
 function publicDemand(db, user, row, linkedTasks) {
@@ -991,11 +994,15 @@ function publicDemand(db, user, row, linkedTasks) {
       ? linkedTasks.slice().sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')) || a.id - b.id)
       : linkedTasks
     ).map(task => {
+      const attachment_count = db.attachments.filter(file =>
+        file.task_id === task.id && file.state === 'bound' && (file.kind === 'delivery' || file.kind === 'legacy')
+      ).length;
       const summary = {
         owner_name: taskOwnerName(db, task),
         initial_receiver_name: task.initial_receiver_name,
         status: task.status,
-        dispatched_at: task.created_at ?? null
+        dispatched_at: task.created_at ?? null,
+        attachment_count
       };
       return readableTask(db, user, task) ? { ...summary, id: task.id, code: task.code } : summary;
     }) };
@@ -1034,7 +1041,7 @@ function checkTaskPeople(payload, creating) {
 }
 
 function managesRecord(user, row) {
-  return isAdmin(user) || (row.creator_id ?? row.owner_id) === user.id;
+  return canManageTasks(user) || (row.creator_id ?? row.owner_id) === user.id;
 }
 
 function visibleTask(user, task) {
@@ -1183,23 +1190,24 @@ function taskPriorityIndex(task) {
 
 function queryTaskRows(db, user, params, at, sort = true) {
   const index = readIndex(db);
-  const admin = isAdmin(user);
+  const canViewAll = canManageTasks(user);
+  const canSeeDispatched = canViewAll || canManageDemands(user);
   const mineOrHelper = [
     ...(index.tasksByAssignee.get(user.id) ?? []),
     ...db.tasks.filter(task => task.assignee_id !== user.id && isTaskHelper(user, task))
   ];
-  const scoped = admin && params.scope !== 'mine' ? db.tasks : mineOrHelper;
-  const quick = taskQuickFilters.includes(params.quick) && (params.quick !== 'dispatched' || admin) ? params.quick : '';
+  const scoped = canViewAll && params.scope !== 'mine' ? db.tasks : mineOrHelper;
+  const quick = taskQuickFilters.includes(params.quick) && (params.quick !== 'dispatched' || canSeeDispatched) ? params.quick : '';
   const query = String(params.q ?? '').slice(0, 200).trim().toLocaleLowerCase();
-  const counts = Object.fromEntries(taskQuickFilters.filter(key => key !== 'dispatched' || admin).map(key => [key, 0]));
+  const counts = Object.fromEntries(taskQuickFilters.filter(key => key !== 'dispatched' || canSeeDispatched).map(key => [key, 0]));
   const stages = new Set();
   const rows = [];
-  const candidates = admin && (sort || quick === 'dispatched') ? db.tasks : scoped;
+  const candidates = (canViewAll && sort) || (canSeeDispatched && (sort || quick === 'dispatched')) ? db.tasks : scoped;
   for (const task of candidates) {
     const isHelperOnly = task.assignee_id !== user.id && isTaskHelper(user, task);
     const inScope = scoped === db.tasks || task.assignee_id === user.id || isHelperOnly;
     const countInPersonalQuick = scoped === db.tasks || task.assignee_id === user.id;
-    const dispatched = admin && task.status !== '已完成' && (task.creator_id ?? task.owner_id) === user.id;
+    const dispatched = canSeeDispatched && task.status !== '已完成' && (task.creator_id ?? task.owner_id) === user.id;
     if (dispatched) counts.dispatched++;
     if (!inScope && !(quick === 'dispatched' && dispatched)) continue;
     const facts = indexedTaskFields(db, index, task);
@@ -1220,10 +1228,10 @@ function queryTaskRows(db, user, params, at, sort = true) {
       (params.status && (params.status === '未完成' ? !active : task.status !== params.status)) ||
       (params.priority && TASK_PRIORITIES[taskPriorityIndex(task)] !== params.priority) ||
       (params.stage && facts.project_stage !== params.stage) ||
-      (admin && params.team && facts.team !== params.team)
+      (canViewAll && params.team && facts.team !== params.team)
     )) continue;
     const terms = [task.code, facts.demand_code, task.desc, facts.proj, task.device_type];
-    if (admin) terms.push(facts.owner_name, facts.emp_no);
+    if (canViewAll) terms.push(facts.owner_name, facts.emp_no);
     if (query && !terms.join(' ').toLocaleLowerCase().includes(query)) continue;
     rows.push({ task, facts, overdue, late: flags.overdue });
   }
@@ -1253,7 +1261,7 @@ function queryTaskRows(db, user, params, at, sort = true) {
       return direction * compare(a.value, b.value) || b.task.id - a.task.id;
     } : (a, b) => a.rank - b.rank || (a.rank < 2 ? a.deadline - b.deadline : 0) || b.created - a.created || b.task.id - a.task.id);
   }
-  const teams = admin ? [...new Set(db.profiles.map(row => row.team).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [];
+  const teams = canViewAll ? [...new Set(db.profiles.map(row => row.team).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [];
   return { rows, counts, stages: [...stages].sort((a, b) => a.localeCompare(b, 'zh-CN')), teams };
 }
 
@@ -1271,12 +1279,12 @@ function isProjectDemand(demand) {
 }
 
 function visibleDemandInList(user, linkedTasks) {
-  if (isAdmin(user)) return true;
+  if (canManageDemands(user) || canApproveWorkflows(user)) return true;
   return linkedTasks.some(task => task.assignee_id === user.id);
 }
 
 function readableDemand(user, demand, linkedTasks) {
-  if (isAdmin(user)) return true;
+  if (canManageDemands(user) || canApproveWorkflows(user)) return true;
   if (isProjectDemand(demand)) return true;
   return linkedTasks.some(task => task.assignee_id === user.id || taskHandledAt(user, task) !== null);
 }
@@ -1284,7 +1292,7 @@ function readableDemand(user, demand, linkedTasks) {
 function canAppendAttachment(user, task, kind) {
   if (kind === 'requirement') {
     const fromDemand = task.demand_id != null || Object.hasOwn(task, 'initial_receiver_id');
-    return fromDemand && (isAdmin(user) || task.requirement_owner_id === user.id);
+    return fromDemand && (canManageDemands(user) || canApproveWorkflows(user) || task.requirement_owner_id === user.id);
   }
   if (task.assignee_id === user.id) {
     return task.status === '已完成' || ACTIVE_TASK_STATUSES.includes(task.status);
@@ -1313,14 +1321,14 @@ function changeable(db, user, table, row, op, patch) {
   if (table === 'demands') {
     if (op === 'update') return false;
     if (op === 'delete') return canDeleteDemand(db, user, row);
-    return isAdmin(user);
+    return canManageDemands(user);
   }
   if (table === 'profiles') {
     if (row.owner_id === user.id) return op !== 'delete';
-    return isAdmin(user) && !db.users.some(account => account.id === row.owner_id && isPrimaryAdmin(account));
+    return canManagePeople(user) && !db.users.some(account => account.id === row.owner_id && isPrimaryAdmin(account));
   }
   if (table === 'tasks' && op === 'delete') {
-    return isDemandApprover(user, db);
+    return isPrimaryAdmin(user);
   }
   if (table === 'tasks' && op === 'update' && taskClassificationFields.some(field => Object.hasOwn(patch, field))) {
     const source = row.demand_id == null ? null : db.demands.find(demand => demand.id === row.demand_id);
@@ -1983,7 +1991,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const db = store.read();
       const messages = readIndex(db).messagesByRecipient.get(user.id) ?? [];
       const pending = items => (items ?? []).filter(item => item.status === 'pending').length;
-      const approvals = isDemandApprover(user, db) ? {
+      const approvals = canApproveWorkflows(user) ? {
         demands: db.demands.filter(demand => demandApprovalStatus(demand) === 'pending').length,
         projects: pending(db.projectApplications),
         extensions: pending(db.taskExtensions)
@@ -2018,7 +2026,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const unassigned = groupByKey(db.tasks.filter(task => task.assignee_id == null), task => task.owner_name);
       const workload = {};
       for (const profile of db.profiles) {
-        if (profile.owner_id !== user.id && (!isAdmin(user) || index.users.get(profile.owner_id)?.primary_admin)) continue;
+        if (profile.owner_id !== user.id && ((!canManagePeople(user) && !canManageTasks(user)) || index.users.get(profile.owner_id)?.primary_admin)) continue;
         const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
           .filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus && visibleTask(user, task));
         workload[profile.id] = {
@@ -2053,7 +2061,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       }
       if (op === 'select') {
         const db = store.read();
-        if (table === 'profiles' && !isAdmin(user)) {
+        if (table === 'profiles' && !canManagePeople(user)) {
           return { data: db.profiles.map(row => row.owner_id === user.id ? row : directoryProfile(row)) };
         }
         if (table === 'tasks') {
@@ -2087,7 +2095,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         }
         return { data: db[table] };
       }
-      if (table === 'demands' && !isAdmin(user)) throw new RequestError(403, '仅管理员可以操作需求。');
+      if (table === 'demands' && (op === 'insert' ? !canManageDemands(user) : (!canManageDemands(user) && !canApproveWorkflows(user)))) {
+        throw new RequestError(403, '无需求管理权限。');
+      }
       const id = op === 'insert' ? null : recordId(Array.isArray(eq) && eq[0] === 'id' ? eq[1] : null);
       const patch = op === 'delete' ? {} : cleanFields(table, payload);
       let extra;
@@ -2120,12 +2130,12 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           if (index === -1) throw new RequestError(404, '未找到此记录。');
           if (!changeable(db, user, table, list[index], op, patch)) {
             throw new RequestError(403, table === 'tasks' && op === 'delete'
-              ? '仅超级管理员或指定审批人可以删除任务。'
+              ? '仅超级管理员可以删除任务。'
               : '你没有权限修改或删除这条记录。');
           }
           if (table === 'tasks' && list[index].status === '已完成') {
             if (op === 'update') throw new RequestError(409, '任务已完成，无法修改。');
-            if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以删除任务。');
+            if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以删除任务。');
           }
           if (op === 'delete') {
             if (table === 'tasks') requireUnfrozenTask(db, list[index]);
@@ -2236,17 +2246,17 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           if (patch.proposer && !db.demandOptions.proposer.includes(patch.proposer)) {
             db.demandOptions.proposer.push(patch.proposer);
           }
-          const isApprover = isDemandApprover(user, db);
+          const autoApprove = canAutoApprove(user);
           let dispatcherId = user.id;
-          if (isApprover && patch.dispatcher_id != null) {
+          if ((autoApprove || canApproveWorkflows(user)) && patch.dispatcher_id != null) {
             const candidate = activeAdmins(db).find(adminUser => adminUser.id === patch.dispatcher_id);
-            if (!candidate) throw new RequestError(409, '所选委托派发人不是有效管理员，请重新选择。');
+            if (!candidate) throw new RequestError(409, '所选委托派发人无需求管理权限，请重新选择。');
             dispatcherId = candidate.id;
           }
           delete patch.dispatcher_id;
           extra = {
             ...extra,
-            approval_status: isApprover ? 'approved' : 'pending',
+            approval_status: autoApprove ? 'approved' : 'pending',
             dispatcher_id: dispatcherId
           };
         }
@@ -2310,7 +2320,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         comments: recent.map(({ author_id, ...row }) => ({
           ...row,
           canEdit: canComment && author_id === user.id,
-          canDelete: canComment && (author_id === user.id || isAdmin(user))
+          canDelete: canComment && (author_id === user.id || canManageTasks(user))
         })),
         before: end > taskCommentPageSize ? recent.at(-1).id : null,
         canComment
@@ -2337,7 +2347,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const index = rows.findIndex(row => row.id === comment);
         if (index === -1) throw new RequestError(404, '找不到这条评论。');
         const row = rows[index];
-        if (row.author_id !== user.id && (action !== 'delete' || !isAdmin(user))) {
+        if (row.author_id !== user.id && (action !== 'delete' || !canManageTasks(user))) {
           throw new RequestError(403, '你没有权限操作这条评论。');
         }
         if (row.version !== expectedVersion) throw new RequestError(409, '评论已变化，请刷新后重试。');
@@ -2602,7 +2612,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     },
 
     transferTask(user, { taskId, assignee_id: assigneeId, expectedVersion }) {
-      if (!isAdmin(user)) throw new RequestError(403, '只有管理员可以转交任务。');
+      if (!canManageTasks(user)) throw new RequestError(403, '无任务管理权限，无法转交任务。');
       const id = recordId(taskId);
       if (!validId(assigneeId) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
         throw new RequestError(400, '请选择接手人并刷新任务后重试。');
@@ -2678,7 +2688,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审批操作无效。');
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       const row = store.update(db => {
-        if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以审批需求。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
         const demand = db.demands.find(item => item.id === id);
         if (!demand) throw new RequestError(404, '未找到此需求。');
         if (demandApprovalStatus(demand) !== 'pending') throw new RequestError(409, '该需求已审批，无需重复操作。');
@@ -2722,16 +2732,16 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (patch.proposer && !db.demandOptions.proposer.includes(patch.proposer)) {
           db.demandOptions.proposer.push(patch.proposer);
         }
-        const isApprover = isDemandApprover(user, db);
+        const autoApprove = canAutoApprove(user);
         let dispatcherId = demand.creator_id ?? demand.owner_id ?? user.id;
-        if (isApprover && dispatcherInput != null) {
+        if ((autoApprove || canApproveWorkflows(user)) && dispatcherInput != null) {
           const candidate = activeAdmins(db).find(adminUser => adminUser.id === dispatcherInput);
-          if (!candidate) throw new RequestError(409, '所选委托派发人不是有效管理员，请重新选择。');
+          if (!candidate) throw new RequestError(409, '所选委托派发人无需求管理权限，请重新选择。');
           dispatcherId = candidate.id;
         }
         const timestamp = now();
         Object.assign(demand, patch, {
-          approval_status: isApprover ? 'approved' : 'pending',
+          approval_status: autoApprove ? 'approved' : 'pending',
           dispatcher_id: dispatcherId,
           approved_by_id: null,
           approved_by_name: null,
@@ -2816,13 +2826,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const hasPending = db.projectApplications.some(item =>
           item.kind === 'push_requirement' && item.project_id === project.id &&
           item.stage === stage && item.requirement_code === row.code && item.status === 'pending');
-        const isApprover = isDemandApprover(user, db);
+        const autoApprove = canAutoApprove(user);
         if (hasPending) {
-          throw new RequestError(409, isApprover
+          throw new RequestError(409, canApproveWorkflows(user)
             ? '该条阶段需求已有待审批的推送申请，请先前往审批中心处理。'
             : '该条阶段需求已有待审批的推送申请，请等待审批完成后再操作。');
         }
-        if (!isApprover) {
+        if (!autoApprove) {
           db.seq.projectApplication ??= 1;
           const timestamp = now();
           const applicantName = displayName(db, user);
@@ -2883,8 +2893,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         throw new RequestError(400, '推送参数无效。');
       }
       const result = store.update(db => {
-        if (!isDemandApprover(user, db)) {
-          throw new RequestError(403, '仅超级管理员或指定审批人可以一键推送阶段需求。');
+        if (!canAutoApprove(user)) {
+          throw new RequestError(403, '仅超级管理员或已授权自动审批的成员可以一键推送阶段需求。');
         }
         const project = findProject(db, { projectId, id, name });
         if (!project) throw new RequestError(404, '未找到此项目。');
@@ -2962,7 +2972,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           }
           taskMember(db, npiId, 'NPI');
           const firstStage = projectTemplateStages(projectType)[0];
-          if (!isDemandApprover(user, db)) {
+          if (!canAutoApprove(user)) {
             db.projectApplications ??= [];
             db.seq.projectApplication ??= 1;
             const appId = db.seq.projectApplication++;
@@ -3081,7 +3091,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                 db.projectApplications ??= [];
                 const hasPendingAdvance = db.projectApplications.some(item =>
                   item.kind === 'advance' && item.project_id === project.id && item.status === 'pending');
-                if (isDemandApprover(user, db)) {
+                if (canAutoApprove(user)) {
                   if (hasPendingAdvance) {
                     throw new RequestError(409, '该项目已有待审批的推进申请，请先前往审批中心处理。');
                   }
@@ -3133,7 +3143,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               }
             }
           } else if (action === 'rename') {
-            if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以重命名项目。');
+            if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以重命名项目。');
             if (nextName !== project.name) {
               const tuple = projectTupleKey(nextName, project.project_type);
               if (db.projects.some(item => item.id !== project.id && projectTupleKey(item.name, item.project_type) === tuple)) {
@@ -3162,7 +3172,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               }
             }
           } else if (action === 'remove') {
-            if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以删除项目。');
+            if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以删除项目。');
             db.projects = db.projects.filter(item => item.id !== project.id);
             syncDemandOptionProjects(db);
             if (db.projectRequirements) delete db.projectRequirements[String(project.id)];
@@ -3182,7 +3192,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     listProjectApplications(user, id) {
       const db = store.read();
-      if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以查看项目审批。');
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
       const selectedId = id == null ? null : recordId(id);
       const applications = (db.projectApplications ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicProjectApplication(db, app))
@@ -3196,7 +3206,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       let removedAttachments = false;
       const result = store.update(db => {
-        if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以审批项目申请。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
         const app = (db.projectApplications ?? []).find(item => item.id === id);
         if (!app) throw new RequestError(404, '未找到这条项目申请。');
         if (app.status !== 'pending') throw new RequestError(409, '这条项目申请已审批，无需重复操作。');
@@ -3373,9 +3383,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         }
         db.taskExtensions ??= [];
         const hasPending = db.taskExtensions.some(item => item.task_id === task.id && item.status === 'pending');
-        const isApprover = isDemandApprover(user, db);
+        const autoApprove = canAutoApprove(user);
         if (hasPending) {
-          throw new RequestError(409, isApprover
+          throw new RequestError(409, canApproveWorkflows(user)
             ? '该任务已有待审批的延期申请，请先前往审批中心处理。'
             : '该任务已有待审批的延期申请，请等待审批完成后再操作。');
         }
@@ -3387,7 +3397,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const timestamp = now();
         const actorName = displayName(db, user);
 
-        if (isApprover) {
+        if (autoApprove) {
           task.planned_hours = newPlannedHours;
           task.original_planned_due_at ??= prevDue;
           task.planned_due_at = newDue;
@@ -3451,7 +3461,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     listTaskExtensions(user, id) {
       const db = store.read();
-      if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以查看延期审批。');
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
       const selectedId = id == null ? null : recordId(id);
       const applications = (db.taskExtensions ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicTaskExtension(db, app))
@@ -3464,7 +3474,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审批操作无效。');
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       return store.update(db => {
-        if (!isDemandApprover(user, db)) throw new RequestError(403, '仅超级管理员或指定审批人可以审批延期申请。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
         const app = (db.taskExtensions ?? []).find(item => item.id === id);
         if (!app) throw new RequestError(404, '未找到这条延期申请。');
         if (app.status !== 'pending') throw new RequestError(409, '这条延期申请已审批，无需重复操作。');
@@ -3570,7 +3580,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     },
 
     appendProjectAttachments(user, { projectId, id, name, files }) {
-      if (!isAdmin(user)) throw new RequestError(403, '仅管理员可以上传项目文件。');
+      if (!canManageProjects(user)) throw new RequestError(403, '无项目管理权限。');
       if (!Array.isArray(files) || !files.length) throw new RequestError(400, '请至少选择一个文件。');
       const project = store.update(db => {
         const found = findProject(db, { projectId, id, name });
@@ -3582,7 +3592,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     },
 
     deleteProjectAttachment(user, { projectId, id, name, fileId }) {
-      if (!isAdmin(user)) throw new RequestError(403, '仅管理员可以删除项目文件。');
+      if (!canManageProjects(user)) throw new RequestError(403, '无项目管理权限。');
       if (typeof fileId !== 'string' || !fileId.trim()) throw new RequestError(400, '文件编号无效。');
       const project = store.update(db => {
         const found = findProject(db, { projectId, id, name });
@@ -3771,7 +3781,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
       const updated = store.update(db => {
         const task = taskForComments(db, user, id);
-        if (rejecting ? !isDemandApprover(user, db) : task.assignee_id !== user.id) {
+        if (rejecting ? !canApproveWorkflows(user) : task.assignee_id !== user.id) {
           throw new RequestError(403, rejecting ? '只有审批人可以驳回异常。' : '只有当前任务负责人可以上报或解除异常。');
         }
         if ((task.revision ?? 0) !== expectedVersion) {
@@ -3834,7 +3844,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
         const title = reporting ? '任务已上报异常' : rejecting ? '任务异常已驳回' : '任务异常已解除';
         const approverId = taskDemandApproverId(db, task);
-        const approver = db.users.find(account => account.id === approverId && isDemandApprover(account, db));
+        const approver = db.users.find(account => account.id === approverId && canApproveWorkflows(account));
         const recipients = [task.creator_id ?? task.owner_id, ...(approver ? [approver.id] : demandApproverIds(db))];
         if (rejecting) recipients.push(task.assignee_id);
         const update = reporting ? '交期已冻结。'

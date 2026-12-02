@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  PERMISSIONS, canApproveWorkflows, canAutoApprove, canManageConfig,
+  canManageDemands, canManagePeople, canManageProjects, canManageTasks, openAccounts
+} from '../backend/accounts.mjs';
+import { openRecords } from '../backend/records.mjs';
+import { openStore } from '../backend/store.mjs';
+
+function setupWorkspace() {
+  const dir = mkdtempSync(join(tmpdir(), 'fae-perm-'));
+  const store = openStore(join(dir, 'db.json'));
+  const accounts = openAccounts(store, {
+    ADMIN_ACCOUNT: 'superadmin',
+    ADMIN_PASSWORD: 'SuperSecretPassword123',
+    ADMIN_NAME: '超级管理员'
+  });
+  // Seed legacy users before migration simulation
+  store.update(db => {
+    db.users.push(
+      { id: 2, account: '800675', name: '靳炉红', role: '管理员', must_change_pwd: false, created_at: '2026-01-01T00:00:00Z' },
+      { id: 3, account: '800039', name: '李棕涛', role: '管理员', must_change_pwd: false, created_at: '2026-01-01T00:00:00Z' },
+      { id: 4, account: '805887', name: '陈泽浩', role: '成员', must_change_pwd: false, created_at: '2026-01-01T00:00:00Z' }
+    );
+    db.profiles.push(
+      { id: 2, owner_id: 2, display_name: '靳炉红', emp_no: '800675', status: '在职' },
+      { id: 3, owner_id: 3, display_name: '李棕涛', emp_no: '800039', status: '在职' },
+      { id: 4, owner_id: 4, display_name: '陈泽浩', emp_no: '805887', status: '在职' }
+    );
+    db.seq.user = 5;
+    db.seq.profile = 5;
+    db.projects ??= [];
+    db.projects.push({
+      id: 1, name: 'SQ27M', stage: '立项', device_type: 'POS',
+      project_type: '标准项目', project_manager: 'PM', npi_manager_id: 3
+    });
+    db.seq.project = 2;
+  });
+  // Re-open accounts to run startup migration
+  const migratedAccounts = openAccounts(store, {
+    ADMIN_ACCOUNT: 'superadmin',
+    ADMIN_PASSWORD: 'SuperSecretPassword123',
+    ADMIN_NAME: '超级管理员'
+  });
+  const records = openRecords(store);
+  return { dir, store, accounts: migratedAccounts, records };
+}
+
+test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict destructive ops to primary admin', () => {
+  const { dir, store, accounts, records } = setupWorkspace();
+  try {
+    const getUser = id => store.read().users.find(u => u.id === id);
+    const superAdmin = getUser(1);
+    const legacyApprover = getUser(2); // 800675
+    const legacyAdmin = getUser(3);    // 800039
+    const member = getUser(4);         // 805887
+
+    // 1. Migration check
+    assert.deepEqual(legacyApprover.permissions, PERMISSIONS);
+    assert.equal(canApproveWorkflows(legacyApprover), true);
+    assert.equal(canAutoApprove(legacyApprover), true);
+    assert.equal(canApproveWorkflows(legacyAdmin), false);
+    assert.equal(canAutoApprove(legacyAdmin), false);
+    assert.equal(canManageDemands(legacyAdmin), true);
+    assert.equal(canManageConfig(legacyAdmin), true);
+    assert.equal(canManageProjects(legacyAdmin), true);
+    assert.equal(canManageTasks(legacyAdmin), true);
+    assert.equal(canManagePeople(legacyAdmin), true);
+    assert.deepEqual(member.permissions, []);
+
+    // 2. Super admin revokes approve_workflows & auto_approve from 800675 -> hardcode is gone!
+    accounts.setPermissions(superAdmin, { userId: 2, permissions: ['manage_demands'] });
+    const updated800675 = getUser(2);
+    assert.equal(canApproveWorkflows(updated800675), false);
+    assert.equal(canAutoApprove(updated800675), false);
+    assert.equal(canManageDemands(updated800675), true);
+
+    // 800675 creating a demand now goes to pending approval (no auto_approve)
+    const { data: [pendingDemand] } = records.query(updated800675, {
+      table: 'demands',
+      op: 'insert',
+      payload: { proj: 'SQ27M', proposer: '项目部', descr: '需要审批' }
+    });
+    assert.equal(pendingDemand.approval_status, 'pending');
+
+    // Grant auto_approve to member 4 + manage_demands -> demand auto-approves immediately!
+    accounts.setPermissions(superAdmin, { userId: 4, permissions: ['manage_demands', 'auto_approve'] });
+    const autoMember = getUser(4);
+    const { data: [autoDemand] } = records.query(autoMember, {
+      table: 'demands',
+      op: 'insert',
+      payload: { proj: 'SQ27M', proposer: '项目部', descr: '自动审批' }
+    });
+    assert.equal(autoDemand.approval_status, 'approved');
+
+    // 3. Destructive ops (delete task, rename/remove project) are strictly super-admin only
+    // Even if user 3 is granted ALL 7 permissions, they still cannot delete tasks or rename/remove projects
+    accounts.setPermissions(superAdmin, { userId: 3, permissions: [...PERMISSIONS] });
+    const fullPermUser = getUser(3);
+
+    const dispatched = records.dispatchDemand(autoMember, {
+      demandId: autoDemand.id,
+      dispatchKey: '00000000-0000-4000-8000-000000000001',
+      batch: {
+        task_kind: 'W',
+        pri: '中',
+        device_type: 'POS',
+        items: [{ assignee_id: 4, desc: '测试任务', estimated_hours: 2 }]
+      }
+    });
+    const taskId = dispatched.tasks[0].id;
+
+    // Non-primary admin with all 7 perms CANNOT delete task
+    assert.throws(() => records.query(fullPermUser, {
+      table: 'tasks', op: 'delete', eq: ['id', taskId]
+    }), /仅超级管理员可以删除任务/);
+
+    // Non-primary admin with all 7 perms CANNOT rename or remove project
+    assert.throws(() => records.changeProject(fullPermUser, {
+      action: 'rename', projectId: 1, newName: 'SQ27M-NEW'
+    }), /仅超级管理员可以重命名项目/);
+    assert.throws(() => records.changeProject(fullPermUser, {
+      action: 'remove', projectId: 1
+    }), /仅超级管理员可以删除项目/);
+
+    // 4. Linked task attachment_count counts only bound delivery attachments (not shared requirement files)
+    store.update(db => {
+      db.attachments.push(
+        { id: 'req-1', demand_id: autoDemand.id, task_id: null, kind: 'requirement', state: 'bound', name: 'req.pdf', size: 10 },
+        { id: 'del-1', task_id: taskId, kind: 'delivery', state: 'bound', name: 'out1.pdf', size: 20 },
+        { id: 'del-2', task_id: taskId, kind: 'delivery', state: 'bound', name: 'out2.pdf', size: 30 },
+        { id: 'del-3', task_id: taskId, kind: 'delivery', state: 'deleting', name: 'deleted.pdf', size: 10 }
+      );
+    });
+    const { data: [fetchedDemand] } = records.query(superAdmin, {
+      table: 'demands', op: 'select', eq: ['id', autoDemand.id]
+    });
+    assert.equal(fetchedDemand.linked_tasks[0].attachment_count, 2);
+
+    // Super admin CAN delete task
+    records.query(superAdmin, { table: 'tasks', op: 'delete', eq: ['id', taskId] });
+    assert.equal(store.read().tasks.some(t => t.id === taskId), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

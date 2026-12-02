@@ -81,12 +81,31 @@ function text(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 }
 const shown = value => text(value == null || value === '' ? '—' : value);
-const admin = () => state.user?.role === '管理员';
+const PERMISSION_ITEMS = [
+  { key: 'manage_config', label: '授权基础配置', desc: '访问基础配置，维护选项、任务模板、项目标准需求模板及团队/岗位选项' },
+  { key: 'manage_demands', label: '授权需求管理', desc: '访问需求中心，查看需求、新建需求、派发任务及管理需求文件' },
+  { key: 'manage_projects', label: '授权项目管理', desc: '新建项目、推进项目阶段、维护/推送项目需求及管理项目文件' },
+  { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
+  { key: 'approve_workflows', label: '授权审批', desc: '访问审批中心，审批需求/项目/延期申请、驳回任务异常并接收审批通知' },
+  { key: 'auto_approve', label: '授权自动审批', desc: '自己发起的需求、项目、延期等所有流程无需审批，直接通过' },
+  { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' }
+];
 const primaryAdmin = () => state.user?.is_primary_admin === true;
+const hasPerm = key => primaryAdmin() || Boolean(state.user?.permissions?.includes(key));
+const canManageConfig = () => hasPerm('manage_config');
+const canManageDemands = () => hasPerm('manage_demands');
+const canManageProjects = () => hasPerm('manage_projects');
+const canManageTasks = () => hasPerm('manage_tasks');
+const demandApprover = () => hasPerm('approve_workflows');
+const canAutoApprove = () => hasPerm('auto_approve');
+const canManagePeople = () => hasPerm('manage_people');
+const canAccessDemands = () => canManageDemands() || demandApprover();
+const admin = () => canManageTasks();
 const canSwitchUser = () => state.user?.can_switch_user === true;
 const isImpersonating = () => Boolean(state.user?.impersonating);
-const demandApprover = () => state.user?.can_approve_demands === true;
-const accountRole = account => account.is_primary_admin ? '超级管理员' : account.role;
+const accountRole = account => account.is_primary_admin
+  ? '超级管理员'
+  : (account.permissions?.length ? `已授权 (${account.permissions.length} 项)` : '成员');
 const same = (a, b) => a != null && b != null && String(a) === String(b);
 const mineProfile = () => state.profiles.find(person => same(person.owner_id, state.user?.id));
 const myName = () => mineProfile()?.display_name || state.workspace?.name || state.user?.name || '';
@@ -169,16 +188,16 @@ function assignedToMe(task) { return same(task.assignee_id, state.user.id); }
 function isHelperOnTask(task) {
   return Boolean(Array.isArray(task?.helper_ids) && task.helper_ids.some(uid => same(uid, state.user?.id)) && !assignedToMe(task));
 }
-function canEditTask(task) { return admin() || same(task.creator_id ?? task.owner_id, state.user.id); }
+function canEditTask(task) { return canManageTasks() || same(task.creator_id ?? task.owner_id, state.user.id); }
 function canUpdateTaskProgress(task) { return canEditTask(task) || assignedToMe(task); }
 function blocked(task) { return task?.status === '等待前置'; }
-function canTransferTask(task) { return task.status !== '已完成' && admin(); }
+function canTransferTask(task) { return task.status !== '已完成' && canManageTasks(); }
 function canEditProfile(person) {
   return same(person.owner_id, state.user.id) ||
-    (admin() && !state.accounts.some(account => account.is_primary_admin && same(account.id, person.owner_id)));
+    (canManagePeople() && !state.accounts.some(account => account.is_primary_admin && same(account.id, person.owner_id)));
 }
 function canEditTaskClassification(task) {
-  return task.demand_id != null ? admin() : canEditTask(task);
+  return task.demand_id != null ? canManageTasks() : canEditTask(task);
 }
 
 function loadCatalog() {
@@ -296,8 +315,8 @@ function showWorkspace() {
   $('#loading-view').hidden = true;
   $('#auth-view').hidden = true;
   $('#workspace').hidden = false;
-  $('[data-page="demands"]').hidden = !admin();
-  $('[data-page="demandCatalog"]').hidden = !admin();
+  $('[data-page="demands"]').hidden = !canAccessDemands();
+  $('[data-page="demandCatalog"]').hidden = !canManageConfig();
   $('[data-page="demandApprovals"]').hidden = !demandApprover();
   $('#sidebar-switch-user').hidden = !canSwitchUser();
   updateSidebarBadges();
@@ -384,7 +403,8 @@ function consumeRestorePage() {
     if (!saved) return null;
     sessionStorage.removeItem(UPDATE_RESTORE_PAGE_KEY);
     if (!Object.hasOwn(pages, saved)) return null;
-    if ((saved === 'demands' || saved === 'demandCatalog' || saved === 'projectConfig') && !admin()) return null;
+    if (saved === 'demands' && !canAccessDemands()) return null;
+    if ((saved === 'demandCatalog' || saved === 'projectConfig') && !canManageConfig()) return null;
     if (saved === 'demandApprovals' && !demandApprover()) return null;
     return saved;
   } catch {
@@ -445,12 +465,12 @@ async function enterWorkspace() {
   const linkedProj = linkedProjectPage();
   const deepLink = requestedDeepLink();
   if (linkedTaskId() !== null) state.page = 'taskLink';
-  else if (linkedProj === 'projectDetail' || (linkedProj === 'projectConfig' && admin())) state.page = linkedProj;
+  else if (linkedProj === 'projectDetail' || (linkedProj === 'projectConfig' && canManageConfig())) state.page = linkedProj;
   else if (deepLink.page === 'demandApprovals' && demandApprover()) {
     state.page = 'demandApprovals';
     state.approvalTab = ['demands', 'projects', 'extensions'].includes(deepLink.tab) ? deepLink.tab : 'demands';
   } else if (deepLink.demand !== null) {
-    state.page = admin() ? 'demands' : 'home';
+    state.page = canAccessDemands() ? 'demands' : 'home';
   } else {
     const restored = consumeRestorePage();
     if (restored) state.page = restored;
@@ -585,7 +605,7 @@ function currentPageRequests(force) {
     case 'people': return [
       ['profiles', '人员档案', records('profiles')],
       ['workload', '人员工作量', read('workload', '/api/people/workload')],
-      ...(admin() ? [['accounts', '账号', read('accounts', '/api/admin/accounts')]] : [])
+      ...(canManagePeople() ? [['accounts', '账号', read('accounts', '/api/admin/accounts')]] : [])
     ];
     case 'board': return [['board', '看板', read('board', '/api/tasks/board')]];
     default: return [];
@@ -639,8 +659,11 @@ async function loadPageData({ force = false, partial = false } = {}) {
         state.listPages.home = value.handled.page;
         break;
       case 'taskLink': break;
-      case 'profiles':
-      case 'demands': state[field] = [...value.data]; break;
+      case 'profiles': state[field] = [...value.data]; break;
+      case 'demands':
+        state.demands = [...value.data];
+        demandDetailsCache.clear();
+        break;
       case 'projectApplications':
       case 'taskExtensions': state[field] = [...value.applications]; break;
       case 'accounts': state.accounts = [...value.accounts]; break;
@@ -677,6 +700,11 @@ async function openPage(force = false) {
 
 function refresh() {
   clearTimeout(taskSearchTimer);
+  demandDetailsCache.clear();
+  taskDetailsCache.clear();
+  for (const key of resourceCache.keys()) {
+    if (key.startsWith('demandDetail:') || key.startsWith('taskDetail:')) resourceCache.delete(key);
+  }
   return openPage(true);
 }
 
@@ -1013,7 +1041,7 @@ function taskQuickFilterBar() {
     { id: 'overdue', label: '已逾期', tone: 'is-danger' },
     { id: 'exception', label: '异常中', tone: 'is-danger' },
     { id: 'high_priority', label: '高优先级', tone: 'is-warn' },
-    ...(admin() ? [{ id: 'dispatched', label: '我派发的', tone: 'is-warn' }] : [])
+    ...(canManageTasks() || canManageDemands() ? [{ id: 'dispatched', label: '我派发的', tone: 'is-warn' }] : [])
   ];
   return `<div class="task-quick-filters" id="task-quick-filters" role="group" aria-label="快捷筛选">${items.map(({ id, label, tone }) => {
     const count = counts[id] ?? 0;
@@ -1044,7 +1072,12 @@ function updateTaskClocks() {
   if (clocks.length) {
     const rows = [...state.tasks, ...(state.workspace?.todo ?? []).map(normalizeTask),
       ...(state.workspace?.handled.items ?? []).map(normalizeTask), ...taskDetailsCache.values()];
-    const tasks = new Map(rows.map(task => [String(task.id), task]));
+    const tasks = new Map();
+    for (const task of rows) {
+      const key = String(task.id);
+      const prev = tasks.get(key);
+      if (!prev || (task.version ?? 0) >= (prev.version ?? 0)) tasks.set(key, task);
+    }
     const timings = new Map();
     for (const clock of clocks) {
       if (clock.dataset.taskRemaining) {
@@ -1182,7 +1215,7 @@ function demandsPage() {
   const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已驳回', '等待前置'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
   const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${progressFilter}${demandType}</div>`;
-  const actionsHtml = action('刷新', 'refresh') + (admin() ? action('＋ 新建需求', 'demand-new', '', 'button primary') : '');
+  const actionsHtml = action('刷新', 'refresh') + (canManageDemands() ? action('＋ 新建需求', 'demand-new', '', 'button primary') : '');
   return heading('需求中心', '登记需求、派发任务并跟踪进度。', actionsHtml) +
     pagedListPanel('demands', toolbar);
 }
@@ -1469,7 +1502,7 @@ function demandCatalogPage() {
 }
 
 async function loadDemandCatalog(force = false) {
-  if (!admin()) return;
+  if (!canManageConfig()) return;
   const session = state.user;
   state.demandCatalog = resourceCache.get('demandCatalog')?.value ?? null;
   state.demandCatalogError = '';
@@ -1512,7 +1545,7 @@ function workflowPanel() {
 
 let workflowLoad;
 async function loadWorkflows(force = false) {
-  if (!admin()) return;
+  if (!canManageConfig()) return;
   const session = state.user;
   state.workflowError = '';
   if (state.page === 'demandCatalog' && state.demandCatalogKind === 'workflow') render();
@@ -1528,7 +1561,7 @@ async function loadWorkflows(force = false) {
 }
 
 async function loadWorkflowPeople() {
-  if (!admin()) return;
+  if (!canManageConfig()) return;
   const session = state.user;
   try {
     const choices = await request('/api/demand-options');
@@ -1744,10 +1777,8 @@ async function saveWorkflowDraft() {
 }
 
 function projectsPage() {
-  const actionsHtml = admin()
-    ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' +
-      (state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '')
-    : '';
+  const actionsHtml = (canManageConfig() ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
+    (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
   const header = heading(PAGE_TITLES.projects, '', actionsHtml);
   if (!state.projectCatalog) return header + panel('项目列表', projectLoading(state.projectCatalogError, 'project-load'));
   const rows = state.projectCatalog.projects
@@ -1784,7 +1815,7 @@ function projectSelectOptions(values, kind, current, placeholder) {
 function projectFilesListMarkup(attachments) {
   const list = [...(attachments ?? [])].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
   if (!list.length) return '<p class="muted text-small">暂无项目文件。</p>';
-  const canDelete = admin();
+  const canDelete = canManageProjects();
   return `<div class="upload-history-list">${list.map(file => `<div class="upload-history-item">
     <div class="upload-history-meta"><strong>${text(file.name)}</strong><time class="muted text-small">${text(attachmentUploadTime(file.created_at))}</time></div>
     <div class="upload-history-actions">
@@ -1804,9 +1835,9 @@ function projectNpiOptions(people, currentId, currentName) {
 }
 
 function projectDetailPage() {
-  const isAdminUser = admin();
-  const isApprover = demandApprover();
-  const detailActions = isApprover && state.projectDetail
+  const isAdminUser = canManageProjects();
+  const canBulkPush = canAutoApprove();
+  const detailActions = primaryAdmin() && state.projectDetail
     ? action('重命名项目', 'project-rename', state.projectDetail.project.id) +
       action('删除项目', 'project-remove', state.projectDetail.project.id, 'button danger') +
       action('返回项目中心', 'project-list')
@@ -1868,7 +1899,7 @@ function projectDetailPage() {
 
   const { requirements } = state.projectDetail;
   const reqActions = isAdminUser
-    ? '<div class="actions">' + (isApprover ? action('一键推送', 'project-requirement-push-stage') : '') + action('＋ 新增需求', 'project-requirement-add') + '</div>'
+    ? '<div class="actions">' + (canBulkPush ? action('一键推送', 'project-requirement-push-stage') : '') + action('＋ 新增需求', 'project-requirement-add') + '</div>'
     : '';
   return header + panel('项目配置', config, projectStageBadge(project.stage)) +
     panel('阶段需求', projectRequirementTabs(requirements, selectedRequirementStage(requirements, project)), reqActions);
@@ -1907,7 +1938,7 @@ function projectRequirementTabs(requirements, selected, isTemplate = false) {
 function projectRequirementsTable(requirements, isTemplate, hasStepName) {
   const headers = ['编号', ...(hasStepName ? ['步骤名'] : []), '需求说明', '交付内容', '计划投入工时',
     ...(isTemplate ? ['操作'] : ['关联需求 / 任务'])];
-  const canEdit = admin();
+  const canEdit = isTemplate ? canManageConfig() : canManageProjects();
   const rows = requirements.map(item => {
     const code = text(item.code);
     const edit = `<button type="button" class="link" data-action="project-requirement-edit" data-id="${code}" aria-label="编辑需求 ${code}">${isTemplate ? '编辑' : code}</button>`;
@@ -1940,7 +1971,7 @@ async function openLinkedDemand(id, returnTask = null) {
   const heading = dialog.firstElementChild;
   const key = 'demandDetail:' + id;
   try {
-    const result = await readResource(key, () => db('demands', 'select', undefined, id));
+    const result = await readResource(key, () => db('demands', 'select', undefined, id), true);
     if (state.user !== session || state.page !== page || dialog.firstElementChild !== heading || resourceCache.get(key)?.value !== result) return;
     const row = result.data[0];
     if (!row) throw new Error('找不到该需求，或你没有权限查看。');
@@ -2088,7 +2119,7 @@ async function changeProject(action, target, payload = {}) {
 }
 
 function projectForm(initial = {}) {
-  if (!admin() || !state.projectCatalog) return;
+  if (!canManageProjects() || !state.projectCatalog) return;
   const values0 = typeof initial === 'string' ? { name: initial } : (initial ?? {});
   const managers = catalogOptionNames(state.projectCatalog.projectManagers ?? [], 'project_manager');
   const people = state.projectCatalog.people ?? [];
@@ -2130,7 +2161,7 @@ function projectForm(initial = {}) {
     const totalFiles = activeFiles.reduce((sum, [, list]) => sum + list.length, 0);
     const confirmFields = totalFiles ? uploadProgress : '';
     const firstStage = projectType === 'CKD' ? 'P1' : '立项';
-    const isApprover = demandApprover();
+    const isApprover = canAutoApprove();
     const confirmTitle = isApprover ? '确认新建项目' : '确认提交新建项目申请';
     const confirmDesc = isApprover
       ? `是否确定新建${projectType}「${name}（${deviceType}）」？系统将自动创建${firstStage}阶段需求并派发给 NPI${totalFiles ? `，同时上传 ${totalFiles} 份交付文件` : ''}。`
@@ -2174,7 +2205,7 @@ function projectForm(initial = {}) {
       npi_label: npiLabel, selectedFiles, draftsByType
     }) });
     return false;
-  }, { submit: demandApprover() ? '确定新建' : '提交申请' });
+  }, { submit: canAutoApprove() ? '确定新建' : '提交申请' });
   devicePicker = bindChoice(form.querySelector('[data-choice=device_type]'), {
     value: values0.device_type ?? null, label: values0.device_type ?? ''
   }, { allowCustom: true });
@@ -2303,7 +2334,7 @@ function projectForm(initial = {}) {
 }
 
 function projectRenameForm(projectId) {
-  if (!admin() || !projectId || !state.projectDetail) return;
+  if (!primaryAdmin() || !projectId || !state.projectDetail) return;
   const currentName = state.projectDetail.project.name;
   modalForm('重命名项目', '重命名后，关联的任务、需求和阶段需求清单都会同步更新为新名称。',
     field('新项目名称', 'newName', currentName, 'required maxlength="100"'), async values => {
@@ -2315,7 +2346,7 @@ function projectRenameForm(projectId) {
 }
 
 function projectAdvanceForm() {
-  if (!admin() || !state.projectDetail) return;
+  if (!canManageProjects() || !state.projectDetail) return;
   const { project } = state.projectDetail;
   if (project.has_pending_advance) {
     toast('该项目已有待审批的推进申请，请等待审批完成。');
@@ -2354,7 +2385,7 @@ function projectConfigChanges(form, project) {
 
 async function uploadProjectFiles(incoming) {
   const detail = state.projectDetail;
-  if (!admin() || state.page !== 'projectDetail' || !detail) return;
+  if (!canManageProjects() || state.page !== 'projectDetail' || !detail) return;
   const projectId = detail.project.id;
   const section = content.querySelector('[data-project-file-upload]');
   const drop = section?.querySelector('[data-project-file-drop]');
@@ -2404,7 +2435,7 @@ async function uploadProjectFiles(incoming) {
 
 async function deleteProjectFile(button) {
   const detail = state.projectDetail;
-  if (!admin() || state.page !== 'projectDetail' || !detail || button.disabled) return;
+  if (!canManageProjects() || state.page !== 'projectDetail' || !detail || button.disabled) return;
   const fileId = button.dataset.projectFileDelete;
   const file = (detail.attachments ?? []).find(item => item.id === fileId);
   if (!file || !window.confirm(`确定删除项目文件「${file.name}」？`)) return;
@@ -2426,7 +2457,7 @@ async function deleteProjectFile(button) {
 }
 
 function projectDeleteForm(projectId) {
-  if (!admin() || !projectId || !state.projectDetail) return;
+  if (!primaryAdmin() || !projectId || !state.projectDetail) return;
   const name = state.projectDetail.project.name;
   modalForm('删除项目', `确定删除「${name}」及其阶段需求清单？已有任务和需求会保留项目名称。`,
     field('请输入「我确定」以确认删除', 'confirm', '', 'required autocomplete="off" placeholder="请输入：我确定"'), async values => {
@@ -2461,9 +2492,9 @@ function projectRequirementValues({ step_name, description, deliverable, hours }
 }
 
 function projectRequirementForm(code) {
-  if (!admin()) return;
   const page = state.page;
   const isTemplate = page === 'projectConfig';
+  if (isTemplate ? !canManageConfig() : !canManageProjects()) return;
   const detail = isTemplate ? state.projectTemplate : state.projectDetail;
   if (!detail) return;
   const project = isTemplate ? null : detail.project;
@@ -2527,7 +2558,7 @@ function projectRequirementForm(code) {
         modal('提示', '', '<p>该需求已经推送过，无需重复推送。</p><div class="dialog-actions">' + action('确定', 'close', '', 'button primary') + '</div>');
         return;
       }
-      const isApprover = demandApprover();
+      const isApprover = canAutoApprove();
       const promptText = isApprover
         ? recordCodeText(row.code, '需求', `确定将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI 吗？')
         : recordCodeText(row.code, '需求', `提交后将进入审批中心，审批通过后将自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
@@ -2554,7 +2585,7 @@ function projectRequirementForm(code) {
 }
 
 function projectRequirementPushStage() {
-  if (!demandApprover() || state.page !== 'projectDetail' || !state.projectDetail) return;
+  if (!canManageProjects() || !canAutoApprove() || state.page !== 'projectDetail' || !state.projectDetail) return;
   const detail = state.projectDetail;
   const { project, requirements } = detail;
   const stage = selectedRequirementStage(requirements, project);
@@ -2594,23 +2625,23 @@ function catalogOptions(kind) {
   return unique([...state.catalog[kind], ...state.profiles.map(person => person[field])]);
 }
 const peopleHeaders = ['姓名 / 工号', '团队', '岗位', '状态', '进行中任务', '操作'];
-const visiblePeopleHeaders = () => admin() ? peopleHeaders : peopleHeaders.slice(0, -1);
+const visiblePeopleHeaders = () => (canManagePeople() || primaryAdmin()) ? peopleHeaders : peopleHeaders.slice(0, -1);
 const accountHeaders = ['登录账号', '姓名', '权限', '密码状态', '操作'];
 function adminRoleAction(account) {
   if (!primaryAdmin() || !account || account.is_primary_admin) return '';
-  return action(account.role === '管理员' ? '取消授权管理员' : '授权管理员', 'account-admin-role', account.id, 'link');
+  return action('权限管理', 'account-admin-role', account.id, 'link');
 }
 function peopleRows() {
   const { peopleQuery, peopleTeam } = state.filters;
   const accounts = new Map(state.accounts.map(account => [account.id, account]));
-  const showActions = admin();
+  const showActions = canManagePeople() || primaryAdmin();
   return state.profiles.filter(person => (!peopleTeam || person.team === peopleTeam) &&
     hasText(peopleQuery, person.display_name, person.emp_no, person.team, person.role, person.duty)).map(person => {
     const self = same(person.owner_id, state.user.id);
     const editable = canEditProfile(person);
     const active = editable ? state.workload[person.id] : null;
     const edit = editable ? action('编辑', 'person-edit', person.id, 'link') : '';
-    const management = editable && showActions && !self ? action(person.status === '已离职' ? '恢复在职' : '标记离职', 'person-status', person.id, 'link') +
+    const management = editable && canManagePeople() && !self ? action(person.status === '已离职' ? '恢复在职' : '标记离职', 'person-status', person.id, 'link') +
       action('删档案', 'person-delete', person.id, 'link danger') : '';
     const authorization = adminRoleAction(accounts.get(person.owner_id));
     const actionsCell = showActions ? `<td><div class="row-actions">${edit + authorization + management || '—'}</div></td>` : '';
@@ -2627,7 +2658,7 @@ function accountsRows() {
     const person = personFor(account);
     const wecom = !account.is_primary_admin || primaryAdmin()
       ? action(account.wecom_userid ? '编辑企微 ID' : '绑定企微 ID', 'account-wecom', account.id, 'link') : '';
-    const manage = account.role !== '管理员'
+    const manage = !account.is_primary_admin && (!(account.permissions?.length) || primaryAdmin())
       ? action('重置账号', 'account-reset', account.id, 'link') + action('删账号', 'account-delete', account.id, 'link danger') : '';
     const authorization = person ? '' : adminRoleAction(account);
     return `<tr><td>${shown(account.account)}</td><td>${shown(person?.display_name || account.name)}</td><td>${shown(accountRole(account))}</td>
@@ -2636,13 +2667,14 @@ function accountsRows() {
 }
 function peoplePage() {
   const person = mineProfile();
+  const canPeople = canManagePeople();
   const buttons = action(person ? '编辑我的档案' : '建立我的档案', person ? 'person-edit' : 'person-new', person?.id) +
-    (admin() ? action('Excel 导入', 'account-import') + action('＋ 添加成员', 'account-add', '', 'button primary') : '');
-  const toolbar = `<div class="toolbar">${search('peopleQuery', admin() ? '搜索姓名、工号、团队、岗位或技能' : '搜索姓名、工号、团队或岗位')}${filterSelect('peopleTeam', '按团队过滤', catalogOptions('teams'), '全部团队')}</div>`;
-  return heading('人员中心', admin() ? '维护成员档案、在岗状态和登录账号。' : '查阅团队成员信息，维护个人档案。', buttons) +
-    panel(admin() ? '成员档案' : '团队通讯录', toolbar + table(visiblePeopleHeaders(), peopleRows(), '暂无人员档案。', 'people-rows'),
-      admin() ? '<div class="actions">' + action('团队选项', 'catalog', 'teams', 'link') + action('岗位选项', 'catalog', 'roles', 'link') + '</div>' : '') +
-    (admin() ? panel('登录账号', table(accountHeaders, accountsRows(), '暂无账号。')) : '');
+    (canPeople ? action('Excel 导入', 'account-import') + action('＋ 添加成员', 'account-add', '', 'button primary') : '');
+  const toolbar = `<div class="toolbar">${search('peopleQuery', canPeople ? '搜索姓名、工号、团队、岗位或技能' : '搜索姓名、工号、团队或岗位')}${filterSelect('peopleTeam', '按团队过滤', catalogOptions('teams'), '全部团队')}</div>`;
+  return heading('人员中心', canPeople ? '维护成员档案、在岗状态和登录账号。' : '查阅团队成员信息，维护个人档案。', buttons) +
+    panel(canPeople ? '成员档案' : '团队通讯录', toolbar + table(visiblePeopleHeaders(), peopleRows(), '暂无人员档案。', 'people-rows'),
+      canManageConfig() ? '<div class="actions">' + action('团队选项', 'catalog', 'teams', 'link') + action('岗位选项', 'catalog', 'roles', 'link') + '</div>' : '') +
+    (canPeople ? panel('登录账号', table(accountHeaders, accountsRows(), '暂无账号。')) : '');
 }
 
 function guidelinesTable({ caption, rows, form }, label) {
@@ -2762,7 +2794,9 @@ function render() {
   content.innerHTML = warnings + pages[state.page]();
 }
 function navigate(page) {
-  if (!Object.hasOwn(pages, page) || ((page === 'demands' || page === 'demandCatalog' || page === 'projectConfig' || page === 'workflowEditor') && !admin())) return;
+  if (!Object.hasOwn(pages, page) ||
+    (page === 'demands' && !canAccessDemands()) ||
+    ((page === 'demandCatalog' || page === 'projectConfig' || page === 'workflowEditor') && !canManageConfig())) return;
   if (state.page === 'workflowEditor' && page !== 'workflowEditor') {
     state.workflowDraft = null;
     state.workflowSelected = null;
@@ -2885,6 +2919,11 @@ function getRow(key, id) {
   const detail = key === 'tasks' ? taskDetailsCache.get(String(id)) : key === 'demands' ? demandDetailsCache.get(String(id)) : null;
   const row = state[key].find(record => same(record.id, id))
     ?? (key === 'tasks' ? [...(state.workspace?.todo ?? []), ...(state.workspace?.handled.items ?? [])].find(record => same(record.id, id)) : null);
+  if (key === 'demands') {
+    if (row) return row;
+    if (detail) return detail;
+    throw new Error('找不到这条记录，请刷新后重试。');
+  }
   if (detail && (!row || key !== 'tasks' || (detail.version ?? 0) >= (row.version ?? 0))) return detail;
   if (!row) throw new Error('找不到这条记录，请刷新后重试。');
   return row;
@@ -3065,7 +3104,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
   return info + freezePanel + demandSection + remarks;
 }
 function taskDialogLeadingActions(task) {
-  const canDelete = demandApprover();
+  const canDelete = primaryAdmin();
   const remove = canDelete
     ? `<button type="button" class="button danger" data-task-dialog-action="delete"${task.exception_active ? ' disabled title="请先结束当前异常"' : ''}>删除</button>` : '';
   const transfer = canTransferTask(task) ? '<button type="button" class="button" data-task-dialog-action="transfer">转交负责人</button>' : '';
@@ -3386,7 +3425,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
     toast('该任务已有待审批的延期申请，请等待审批完成。');
     return;
   }
-  const isApprover = demandApprover();
+  const isApprover = canAutoApprove();
   const currentHours = Number(task.planned_hours) || 0;
   const currentDueText = task.planned_due_at ? formatPlanningTime(task.planned_due_at) : '—';
   const fields = details([
@@ -3473,7 +3512,7 @@ function taskDetailLoader(callback) {
     const session = state.user;
     const page = state.page;
     const heading = dialog.firstElementChild;
-    const task = await fetchTaskDetails(id);
+    const task = await fetchTaskDetails(id, true);
     if (state.user !== session || state.page !== page || dialog.firstElementChild !== heading) return;
     if (!task) throw new Error('找不到该任务，或你没有权限查看。');
     return callback(task);
@@ -3489,7 +3528,7 @@ async function openLinkedTask(id) {
   const stillOpen = () => state.user === session && state.page === page &&
     linkedTaskOpenVersion === version && dialog.open && dialog.firstElementChild === heading;
   try {
-    const task = await fetchTaskDetails(id);
+    const task = await fetchTaskDetails(id, true);
     if (!stillOpen()) return;
     if (!task) throw new Error('找不到该任务，或你没有权限查看。');
     taskDetail(id);
@@ -4914,12 +4953,17 @@ function demandDetail(id, returnTask = null) {
   const canDispatch = Boolean(demand.can_dispatch) && !tasks.length;
   const canResubmit = Boolean(demand.can_resubmit) && !tasks.length;
   const canReview = demandApprover() && demand.approval_status === 'pending';
+  const paperclipIcon = '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.2 7.8 12.9a3.2 3.2 0 0 1-4.5-4.5l6.1-6.1a2.1 2.1 0 0 1 3 3l-6.1 6.1a1.1 1.1 0 0 1-1.5-1.5l5.5-5.5"/></svg>';
   const items = tasks.map(row => {
     const isSource = returnTask && row.id != null && same(row.id, returnTask.id);
     const currentBadge = isSource ? '<span class="tag start demand-task-current">当前</span>' : '';
+    const attachCount = Number(row.attachment_count) || 0;
+    const attachBadge = attachCount > 0
+      ? `<span class="demand-task-attach" title="已上传 ${attachCount} 个交付文件">${paperclipIcon}<span>${attachCount}</span></span>`
+      : '';
     return `<div class="detail-item demand-task-item">
     <div>${row.id ? copyableCode(row.code, '任务', action(row.code, 'demand-task', row.id, 'link')) : '<strong>任务</strong>'}${currentBadge}
-    <p class="muted text-small">${shown(row.owner_name)}</p></div>${statusBadge(row.status)}</div>`;
+    <p class="muted text-small">${shown(row.owner_name)}</p></div><div class="demand-task-meta">${attachBadge}${statusBadge(row.status)}</div></div>`;
   }).join('');
   const initialReceivers = [...new Set(tasks.map(row => row.initial_receiver_name).filter(Boolean))];
   const initialReceiverLabel = initialReceivers.length > 1
@@ -5053,9 +5097,9 @@ function demandDetail(id, returnTask = null) {
 }
 
 function demandForm(existing = null) {
-  if (!admin()) return;
+  if (!canManageDemands() && !(existing && demandApprover())) return;
   const isResubmit = Boolean(existing);
-  const isApprover = demandApprover();
+  const isApprover = canAutoApprove() || demandApprover();
   const initial = {
     proj: { value: existing?.proj || null, label: existing?.proj || '' },
     proposer: { value: existing?.proposer || null, label: existing?.proposer || '' }
@@ -5271,15 +5315,22 @@ function changeAccountAdminRole(id) {
   if (!primaryAdmin()) return;
   const account = getRow('accounts', id);
   if (account.is_primary_admin) return;
-  const grant = account.role !== '管理员';
-  const title = grant ? '授权管理员' : '取消授权管理员';
   const name = (personFor(account)?.display_name || account.name) + ' · ' + account.account;
-  const message = '确定将「' + name + '」' + (grant ? '设为管理员' : '还原为普通成员') + '？对方需要重新登录。';
-  modalForm(title, message, '', async () => {
-    await post('/api/admin/member-role', { userId: account.id, grant });
-    await refresh();
-    toast(grant ? '已授权管理员。' : '已取消管理员授权。');
-  }, { submit: grant ? '确认授权' : '确认取消授权' });
+  const current = new Set(account.permissions ?? []);
+  const listHtml = `<div class="permission-checklist">${PERMISSION_ITEMS.map(item => `
+    <label class="permission-item">
+      <input type="checkbox" name="permissions" value="${item.key}"${current.has(item.key) ? ' checked' : ''}>
+      <span class="permission-item-body">
+        <strong>${text(item.label)}</strong>
+        <small class="muted">${text(item.desc)}</small>
+      </span>
+    </label>`).join('')}</div>`;
+  modalForm('权限管理', `为「${name}」勾选可使用的功能权限，保存后立即生效。`, listHtml, async () => {
+    const permissions = [...dialog.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
+    const result = await post('/api/admin/member-permissions', { userId: account.id, permissions });
+    updateRow('accounts', { ...account, ...result.user });
+    toast('权限已保存。');
+  }, { submit: '保存权限' });
 }
 function accountWecom(id) {
   const account = getRow('accounts', id);
@@ -5479,7 +5530,7 @@ const actions = {
   },
   'workflow-load': () => loadWorkflows(true),
   'workflow-new': () => {
-    if (!admin()) return;
+    if (!canManageConfig()) return;
     state.workflowDraft = {
       id: null, revision: null, name: '', description: '', default_pri: null,
       nodes: [{ key: 'n1', title: '', desc: '', pri: '中', estimated_hours: null, assignee_id: null, predecessors: [] }]
@@ -5609,7 +5660,8 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.catalog = loadCatalog();
   state.hiddenTaskFields = loadHiddenTaskFields();
   if (!Object.hasOwn(pages, state.page) ||
-      ((state.page === 'demands' || state.page === 'demandCatalog' || state.page === 'projectConfig') && !admin()) ||
+      (state.page === 'demands' && !canAccessDemands()) ||
+      ((state.page === 'demandCatalog' || state.page === 'projectConfig') && !canManageConfig()) ||
       (state.page === 'demandApprovals' && !demandApprover())) {
     state.page = 'home';
   }
@@ -5819,7 +5871,7 @@ content.addEventListener('drop', event => {
 window.addEventListener('popstate', () => {
   if (!state.user) return;
   const page = linkedProjectPage();
-  if (page === 'projectDetail' || (page === 'projectConfig' && admin())) navigate(page);
+  if (page === 'projectDetail' || (page === 'projectConfig' && canManageConfig())) navigate(page);
   else if (state.page === 'projectDetail' || state.page === 'projectConfig') navigate('projects');
 });
 content.addEventListener('keydown', event => {

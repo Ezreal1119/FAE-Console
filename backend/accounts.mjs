@@ -4,13 +4,43 @@ import { RequestError } from './store.mjs';
 import { memberImportErrors } from './member-import.mjs';
 
 export const sessionSeconds = 30 * 86400;
-export const isAdmin = user => user.role === '管理员';
-export const isPrimaryAdmin = user => isAdmin(user) && user.primary_admin === true;
-export const isDemandApprover = (user, db) => {
-  if (!isAdmin(user)) return false;
-  if (isPrimaryAdmin(user) || user.account === '800675') return true;
-  return Boolean(db?.profiles?.some(profile => profile.owner_id === user.id && profile.emp_no === '800675'));
+export const PERMISSIONS = [
+  'manage_config',
+  'manage_demands',
+  'manage_projects',
+  'manage_tasks',
+  'approve_workflows',
+  'auto_approve',
+  'manage_people'
+];
+const permissionSet = new Set(PERMISSIONS);
+const legacyAdminPermissions = ['manage_config', 'manage_demands', 'manage_projects', 'manage_tasks', 'manage_people'];
+
+export const isAdmin = user => user?.role === '管理员';
+export const isPrimaryAdmin = user => isAdmin(user) && user?.primary_admin === true;
+export function userPermissions(user) {
+  if (!user) return [];
+  if (isPrimaryAdmin(user)) return [...PERMISSIONS];
+  if (Array.isArray(user.permissions)) return PERMISSIONS.filter(item => user.permissions.includes(item));
+  return isAdmin(user) ? [...legacyAdminPermissions] : [];
+}
+export const hasPermission = (user, permission) => {
+  if (!user) return false;
+  if (isPrimaryAdmin(user)) return true;
+  if (Array.isArray(user.permissions)) return user.permissions.includes(permission);
+  return isAdmin(user) && legacyAdminPermissions.includes(permission);
 };
+export const hasAnyPermission = (user, permissions = PERMISSIONS) =>
+  permissions.some(permission => hasPermission(user, permission));
+
+export const canManageConfig = user => hasPermission(user, 'manage_config');
+export const canManageDemands = user => hasPermission(user, 'manage_demands');
+export const canManageProjects = user => hasPermission(user, 'manage_projects');
+export const canManageTasks = user => hasPermission(user, 'manage_tasks');
+export const canApproveWorkflows = user => hasPermission(user, 'approve_workflows');
+export const canAutoApprove = user => hasPermission(user, 'auto_approve');
+export const canManagePeople = user => hasPermission(user, 'manage_people');
+export const isDemandApprover = user => canApproveWorkflows(user);
 export const now = () => new Date().toISOString();
 const cryptoOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const derivePassword = promisify(scrypt);
@@ -63,12 +93,14 @@ export function publicAutoPlan(user) {
   };
 }
 
-function publicAccount(user, db) {
+function publicAccount(user) {
   const { id, account, name, role, must_change_pwd, created_at } = user;
+  const permissions = userPermissions(user);
   return {
     id, account, name, role, must_change_pwd, created_at,
     is_primary_admin: isPrimaryAdmin(user),
-    can_approve_demands: isDemandApprover(user, db),
+    permissions,
+    can_approve_demands: permissions.includes('approve_workflows'),
     auto_plan: publicAutoPlan(user)
   };
 }
@@ -76,7 +108,7 @@ function publicAccount(user, db) {
 function addMemberAccount(db, account, name, passwordHash, mustChangePassword = false) {
   if (db.users.some(user => user.account === account)) throw new RequestError(409, '此登录账号已存在。');
   const user = {
-    id: db.seq.user++, account, name, role: '成员', ...passwordHash,
+    id: db.seq.user++, account, name, role: '成员', permissions: [], ...passwordHash,
     must_change_pwd: mustChangePassword, created_at: now()
   };
   db.users.push(user);
@@ -178,8 +210,26 @@ function configureAdmin(store, settings) {
   return adminCredentials;
 }
 
+function migrateUserPermissions(store) {
+  const { users, profiles } = store.read();
+  if (!users.some(user => !isPrimaryAdmin(user) && !Array.isArray(user.permissions))) return;
+  const empNoByUser = new Map((profiles ?? []).map(profile => [profile.owner_id, profile.emp_no]));
+  store.update(db => {
+    for (const user of db.users) {
+      if (isPrimaryAdmin(user) || Array.isArray(user.permissions)) continue;
+      if (isAdmin(user)) {
+        const isLegacyApprover = user.account === '800675' || empNoByUser.get(user.id) === '800675';
+        user.permissions = isLegacyApprover ? [...PERMISSIONS] : [...legacyAdminPermissions];
+      } else {
+        user.permissions = [];
+      }
+    }
+  });
+}
+
 export function openAccounts(store, settings, { guidelinesEnabled = false } = {}) {
   const adminCredentials = configureAdmin(store, settings);
+  migrateUserPermissions(store);
   const dummy = credentials(randomBytes(24).toString('base64url'));
   const registrationEnabled = settings.ALLOW_REGISTRATION !== '0';
 
@@ -257,7 +307,7 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
               emp_no: profile?.emp_no || account.account,
               team: profile?.team || '',
               duty: profile?.role || '',
-              role: isPrimaryAdmin(account) ? '超级管理员' : account.role,
+              role: isPrimaryAdmin(account) ? '超级管理员' : (userPermissions(account).length ? '已授权成员' : '成员'),
               status: profile?.status || '在职'
             };
           })
@@ -345,21 +395,31 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
       })) };
     },
 
+    setPermissions(actor, { userId, permissions }) {
+      if (!isPrimaryAdmin(actor)) throw new RequestError(403, '仅超级管理员可以调整成员权限。');
+      if (!Number.isSafeInteger(userId) || !Array.isArray(permissions)) {
+        throw new RequestError(400, '成员编号或权限参数无效。');
+      }
+      if (permissions.some(item => typeof item !== 'string' || !permissionSet.has(item))) {
+        throw new RequestError(400, '包含无效的权限项。');
+      }
+      const next = PERMISSIONS.filter(item => permissions.includes(item));
+      return store.update(db => {
+        const user = db.users.find(item => item.id === userId);
+        if (!user) throw new RequestError(404, '未找到成员账号。');
+        if (isPrimaryAdmin(user)) throw new RequestError(403, '超级管理员的权限由服务器配置管理。');
+        user.permissions = next;
+        user.role = next.length ? '管理员' : '成员';
+        return { user: publicAccount(user) };
+      });
+    },
+
     setAdminRole(actor, { userId, grant }) {
       if (!isPrimaryAdmin(actor)) throw new RequestError(403, '仅超级管理员可以调整管理员权限。');
       if (!Number.isSafeInteger(userId) || typeof grant !== 'boolean') {
         throw new RequestError(400, '成员编号或授权操作无效。');
       }
-      return store.update(db => {
-        const user = db.users.find(item => item.id === userId);
-        if (!user) throw new RequestError(404, '未找到成员账号。');
-        if (isPrimaryAdmin(user)) throw new RequestError(403, '超级管理员的权限由服务器配置管理。');
-        if (isAdmin(user) !== grant) {
-          user.role = grant ? '管理员' : '成员';
-          db.sessions = db.sessions.filter(session => session.user_id !== user.id);
-        }
-        return { user: publicAccount(user) };
-      });
+      return this.setPermissions(actor, { userId, permissions: grant ? legacyAdminPermissions : [] });
     },
 
     setWecomUserId(actor, { userId, wecomUserId }) {
@@ -423,9 +483,9 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
       });
     },
 
-    resetMember({ userId, account, name, password, resetPassword }) {
+    resetMember(actor, { userId, account, name, password, resetPassword }) {
       return store.update(db => {
-        const user = memberAccount(db, userId);
+        const user = memberAccount(db, userId, actor);
         const nextAccount = accountName(account ?? user.account);
         if (db.users.some(item => item.id !== user.id && item.account === nextAccount)) throw new RequestError(409, '此登录账号已存在。');
         user.account = nextAccount;
@@ -441,9 +501,9 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
       });
     },
 
-    deleteMember(userId) {
+    deleteMember(actor, userId) {
       store.update(db => {
-        const user = memberAccount(db, userId);
+        const user = memberAccount(db, userId, actor);
         db.users = db.users.filter(item => item.id !== user.id);
         db.profiles = db.profiles.filter(item => item.owner_id !== user.id);
         db.sessions = db.sessions.filter(item => item.user_id !== user.id);
@@ -455,9 +515,12 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
   };
 }
 
-function memberAccount(db, userId) {
+function memberAccount(db, userId, actor = null) {
   const user = db.users.find(item => item.id === Number(userId));
   if (!user) throw new RequestError(404, '未找到成员账号。');
-  if (isAdmin(user)) throw new RequestError(403, '管理员账号不支持此操作。');
+  if (isPrimaryAdmin(user)) throw new RequestError(403, '超级管理员账号不支持此操作。');
+  if (userPermissions(user).length && !isPrimaryAdmin(actor)) {
+    throw new RequestError(403, '仅超级管理员可以操作已授权账号。');
+  }
   return user;
 }
