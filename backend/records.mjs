@@ -28,7 +28,9 @@ const fields = {
 };
 const sequence = { profiles: 'profile', tasks: 'task', demands: 'demand' };
 const blockedTaskStatus = '等待前置';
-const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', blockedTaskStatus];
+const terminatedTaskStatus = '已终止';
+const isClosedTask = task => task?.status === '已完成' || task?.status === terminatedTaskStatus;
+const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', terminatedTaskStatus, blockedTaskStatus];
 const autoPlanMaxDefaultHours = 8;
 const autoPlanExcludedMemberStatuses = new Set(['已离职', '请假']);
 const defaultPriority = '中';
@@ -505,10 +507,14 @@ function taskResponseNotice(task) {
 
 function taskTimingFields(db, task) {
   const log = db.taskExceptions?.[task.id];
+  const planningAppliedMs = (log?.rows ?? [])
+    .filter(row => row.phase === 'planning' && row.outcome === 'resolved')
+    .reduce((sum, row) => sum + (Number(row.applied_ms) || 0), 0);
   return {
     first_assigned_at: firstTaskAssignment(task),
     exception_frozen_ms: log?.frozen_ms ?? 0,
-    exception_applied_ms: log?.applied_ms ?? 0
+    exception_applied_ms: log?.applied_ms ?? 0,
+    planning_exception_applied_ms: planningAppliedMs
   };
 }
 
@@ -656,8 +662,16 @@ function migrateDevelopmentTasksToPlanning(store) {
 }
 
 function canReportTaskException(user, task) {
-  return task.assignee_id === user.id && ACTIVE_TASK_STATUSES.includes(task.status) &&
+  if (task.assignee_id !== user.id) return false;
+  if (task.status === '待规划') return true;
+  return ACTIVE_TASK_STATUSES.includes(task.status) &&
     Number.isFinite(Date.parse(task.started_at)) && Number.isFinite(Date.parse(task.planned_due_at));
+}
+
+function canTerminateTask(user, task) {
+  if (!task || isClosedTask(task)) return false;
+  if (isPrimaryAdmin(user) || canApproveWorkflows(user)) return true;
+  return (task.creator_id ?? task.owner_id) === user.id;
 }
 
 function requireUnfrozenTask(db, task) {
@@ -704,9 +718,11 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
   const historyCount = (db.taskHistory?.[task.id]?.rows ?? []).length;
   const exceptions = db.taskExceptions?.[task.id];
   const activeException = activeTaskException(db, task.id);
-  const overdue = task.status === '已完成'
-    ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms }
-    : calculateTaskOverdue({ ...task, exception_active: activeException });
+  const overdue = task.status === terminatedTaskStatus
+    ? { is_overdue: false, overdue_ms: 0 }
+    : task.status === '已完成'
+      ? { is_overdue: task.is_overdue, overdue_ms: task.overdue_ms }
+      : calculateTaskOverdue({ ...task, exception_active: activeException });
   const predecessorTasks = Array.isArray(task.workflow_predecessors) && task.workflow_predecessors.length
     ? task.workflow_predecessors
         .map(predId => db.tasks.find(item => item.id === predId))
@@ -760,6 +776,7 @@ function publicTask(db, user, task, demand = db.demands.find(row => row.id === t
       id: activeException.id, started_at: activeException.started_at, overdue_ms: activeException.overdue_ms
     } : null,
     canReportException: !activeException && canReportTaskException(user, task),
+    canTerminate: canTerminateTask(user, task),
     canResolveException: Boolean(activeException && task.assignee_id === user.id),
     canRejectException: Boolean(activeException && canApproveWorkflows(user)),
     project_stage: resolvedProject ? (resolvedProject.stage || defaultProjectStage) : null,
@@ -982,6 +999,7 @@ function publicDemand(db, user, row, linkedTasks) {
     can_manage_files: canManageDemandFiles(db, user, row),
     can_delete: canDeleteDemand(db, user, row),
     can_resubmit: canResubmitDemand(db, user, row),
+    can_terminate_tasks: linkedTasks.some(task => canTerminateTask(user, task)),
     project_stage: resolvedProject ? (resolvedProject.stage || defaultProjectStage) : null,
     project_type: row.project_type ?? resolvedProject?.project_type ?? null,
     responsible: assigned?.display_name || row.responsible || null,
@@ -1207,11 +1225,11 @@ function queryTaskRows(db, user, params, at, sort = true) {
     const isHelperOnly = task.assignee_id !== user.id && isTaskHelper(user, task);
     const inScope = scoped === db.tasks || task.assignee_id === user.id || isHelperOnly;
     const countInPersonalQuick = scoped === db.tasks || task.assignee_id === user.id;
-    const dispatched = canSeeDispatched && task.status !== '已完成' && (task.creator_id ?? task.owner_id) === user.id;
+    const dispatched = canSeeDispatched && !isClosedTask(task) && (task.creator_id ?? task.owner_id) === user.id;
     if (dispatched) counts.dispatched++;
     if (!inScope && !(quick === 'dispatched' && dispatched)) continue;
     const facts = indexedTaskFields(db, index, task);
-    const active = task.status !== '已完成';
+    const active = !isClosedTask(task);
     const actionable = active && task.status !== blockedTaskStatus;
     const overdue = active ? calculateTaskOverdue({ ...task, exception_active: facts.exception_active }, at) : task;
     const flags = {
@@ -1241,12 +1259,12 @@ function queryTaskRows(db, user, params, at, sort = true) {
     const direction = params.direction === 'ascending' ? 1 : -1;
     for (const row of rows) {
       const { task, facts, overdue } = row;
-      const needsDeadline = key === 'dueTime' || (!key && task.status !== '已完成');
+      const needsDeadline = key === 'dueTime' || (!key && !isClosedTask(task));
       const dates = needsDeadline || key === 'startTime' || key === 'endTime' ? taskDateFields(task, at) : {};
       const deadline = needsDeadline ? taskDeadlineMs({ ...task, ...dates, exception_active: facts.exception_active }, at) : null;
       if (!key) {
         row.deadline = deadline ?? Infinity;
-        row.rank = task.status === '已完成' ? 4 : task.status === blockedTaskStatus ? 3 : row.late ? 0 : deadline !== null ? 1 : 2;
+        row.rank = task.status === terminatedTaskStatus ? 5 : task.status === '已完成' ? 4 : task.status === blockedTaskStatus ? 3 : row.late ? 0 : deadline !== null ? 1 : 2;
         row.created = Date.parse(task.created_at) || 0;
       } else if (timingSortFields.has(key)) {
         row.value = taskTimings({ ...task, ...taskTimingFields(db, task), exception_active: facts.exception_active }, at)[key];
@@ -1314,7 +1332,7 @@ function taskForComments(db, user, taskId) {
 }
 
 function canCommentOnTask(db, user, task) {
-  return task.status !== '已完成' && changeable(db, user, 'tasks', task, 'update', {});
+  return !isClosedTask(task) && changeable(db, user, 'tasks', task, 'update', {});
 }
 
 function changeable(db, user, table, row, op, patch) {
@@ -1399,6 +1417,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     if (task.status !== '待规划' && task.status !== blockedTaskStatus) {
       throw new RequestError(409, '任务已不在待规划或等待前置状态，请刷新后查看。');
     }
+    requireUnfrozenTask(db, task);
     return task;
   }
 
@@ -1839,6 +1858,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     const rolloutMs = Date.parse(db.autoPlanRolloutAt ?? '');
     const createdMs = Date.parse(task.created_at ?? '');
     if (!Number.isFinite(rolloutMs) || !Number.isFinite(createdMs) || createdMs < rolloutMs) return null;
+    if (activeTaskException(db, task.id)) return null;
     const dueMs = Date.parse(task.response_due_at ?? '');
     if (!Number.isFinite(dueMs) || dueMs > atMs) return null;
     const account = db.users.find(item => item.id === task.assignee_id);
@@ -1957,7 +1977,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const at = Date.now();
       const [from, to] = taskWeekRange(at);
       const mine = index.tasksByAssignee.get(user.id) ?? [];
-      const active = mine.filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus);
+      const active = mine.filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus);
       const weekly = mine.filter(task => {
         if (task.status !== '已完成') return false;
         const { endDate } = taskDateFields(task, at);
@@ -2005,7 +2025,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const tasks = db.tasks.filter(task => managesRecord(user, task) || task.assignee_id === user.id);
       const done = tasks.filter(task => task.status === '已完成');
       const due = done.map(task => taskDateFields(task)).filter(task => task.dueDate && task.endDate);
-      const active = tasks.filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus);
+      const active = tasks.filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus);
       const project = task => index.demands.has(task.demand_id) ? index.demands.get(task.demand_id).proj : task.proj;
       const hours = task => Number(task.hours) || 0;
       const activeHours = task => Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0;
@@ -2028,7 +2048,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       for (const profile of db.profiles) {
         if (profile.owner_id !== user.id && ((!canManagePeople(user) && !canManageTasks(user)) || index.users.get(profile.owner_id)?.primary_admin)) continue;
         const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
-          .filter(task => task.status !== '已完成' && task.status !== blockedTaskStatus && visibleTask(user, task));
+          .filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus && visibleTask(user, task));
         workload[profile.id] = {
           count: active.length,
           hours: roundHours(active.reduce((sum, task) => sum + (Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0), 0))
@@ -2133,8 +2153,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               ? '仅超级管理员可以删除任务。'
               : '你没有权限修改或删除这条记录。');
           }
-          if (table === 'tasks' && list[index].status === '已完成') {
-            if (op === 'update') throw new RequestError(409, '任务已完成，无法修改。');
+          if (table === 'tasks' && isClosedTask(list[index])) {
+            if (op === 'update') throw new RequestError(409, list[index].status === terminatedTaskStatus ? '任务已终止，无法修改。' : '任务已完成，无法修改。');
             if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以删除任务。');
           }
           if (op === 'delete') {
@@ -2621,7 +2641,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const task = db.tasks.find(item => item.id === id);
         if (!task || !visibleTask(user, task)) throw new RequestError(404, '未找到此任务。');
         if ((task.revision ?? 0) !== expectedVersion) throw new RequestError(409, '任务已变化，请刷新后重新转交。');
-        if (task.status === '已完成') throw new RequestError(409, '已完成的任务不能转交。');
+        if (isClosedTask(task)) throw new RequestError(409, '已完成或已终止的任务不能转交。');
         if (task.assignee_id === assigneeId) throw new RequestError(400, '请选择其他成员接手任务。');
         const prevAssigneeId = task.assignee_id ?? null;
         const prevOwner = taskOwnerName(db, task) || '未分配';
@@ -3798,8 +3818,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const timestamp = now();
         const at = Date.parse(timestamp);
         const actorName = displayName(db, user);
-        const previousDue = task.planned_due_at;
-        task.original_planned_due_at ??= previousDue;
+        const isPlanningPhase = reporting ? task.status === '待规划' : (active.phase === 'planning' || task.status === '待规划');
+        const previousDue = isPlanningPhase ? (task.response_due_at ?? null) : task.planned_due_at;
+        if (!isPlanningPhase && previousDue) task.original_planned_due_at ??= previousDue;
         db.taskExceptions ??= {};
         const log = (db.taskExceptions[task.id] ??= {
           task_code: task.code, rows: [], frozen_ms: 0, applied_ms: 0
@@ -3808,12 +3829,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (reporting) {
           log.rows.push({
             id: log.rows.length + 1,
+            phase: isPlanningPhase ? 'planning' : 'execution',
             reason: message,
             reported_by_id: user.id,
             reported_by_name: actorName,
             started_at: timestamp,
             previous_due_at: previousDue,
-            overdue_ms: taskDeliveryOverdue(task, at)
+            overdue_ms: isPlanningPhase ? calculateTaskOverdue({ ...task, exception_active: null }, at).overdue_ms : taskDeliveryOverdue(task, at)
           });
         } else {
           const start = Date.parse(active.started_at);
@@ -3821,9 +3843,17 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           const frozenMs = workingDuration(start, end);
           const appliedMs = rejecting ? 0 : frozenMs;
           if (!rejecting) {
-            const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
-            if (!due) throw new RequestError(409, '顺延后的交期超出可计算范围，请由审批人处理该异常。');
-            task.planned_due_at = due;
+            if (isPlanningPhase) {
+              if (previousDue) {
+                const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
+                if (!due) throw new RequestError(409, '顺延后的响应时间超出可计算范围，请由审批人处理该异常。');
+                task.response_due_at = due;
+              }
+            } else {
+              const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
+              if (!due) throw new RequestError(409, '顺延后的交期超出可计算范围，请由审批人处理该异常。');
+              task.planned_due_at = due;
+            }
           }
           Object.assign(active, {
             ended_at: new Date(end).toISOString(),
@@ -3833,7 +3863,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             note: message,
             frozen_ms: frozenMs,
             applied_ms: appliedMs,
-            final_due_at: task.planned_due_at
+            final_due_at: isPlanningPhase ? (task.response_due_at ?? null) : task.planned_due_at
           });
           log.frozen_ms += frozenMs;
           log.applied_ms += appliedMs;
@@ -3847,8 +3877,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const approver = db.users.find(account => account.id === approverId && canApproveWorkflows(account));
         const recipients = [task.creator_id ?? task.owner_id, ...(approver ? [approver.id] : demandApproverIds(db))];
         if (rejecting) recipients.push(task.assignee_id);
-        const update = reporting ? '交期已冻结。'
-          : `${rejecting ? '本次顺延已撤销' : '交期已恢复'}，计划完成时间为 ${formatPlanningTime(task.planned_due_at)}。`;
+        const update = reporting
+          ? (isPlanningPhase ? '响应计时已冻结。' : '交期已冻结。')
+          : isPlanningPhase
+            ? `${rejecting ? '本次顺延已撤销' : '响应计时已恢复'}${task.response_due_at ? `，响应截止时间为 ${formatPlanningTime(task.response_due_at)}` : ''}。`
+            : `${rejecting ? '本次顺延已撤销' : '交期已恢复'}，计划完成时间为 ${formatPlanningTime(task.planned_due_at)}。`;
         const noteLabel = reporting ? '异常原因' : rejecting ? '驳回原因' : '处理说明';
         const notePart = message ? `${noteLabel}：${message}` : '';
         notifyUsers(db, recipients.filter(recipientId => recipientId !== user.id), {
@@ -3863,6 +3896,170 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         return task;
       });
       return { task: publicTask(store.read(), user, updated) };
+    },
+
+    terminateTask(user, { taskId, reason, expectedVersion }) {
+      const id = recordId(taskId);
+      const note = optionalText(reason, 500);
+      if (!note) throw new RequestError(400, '请填写终止原因。');
+      const terminated = store.update(db => {
+        const task = db.tasks.find(row => row.id === id);
+        if (!task || !readableTask(db, user, task)) throw new RequestError(404, '未找到此任务。');
+        if (isClosedTask(task)) throw new RequestError(409, task.status === terminatedTaskStatus ? '该任务已终止，无需重复操作。' : '已完成的任务不可终止。');
+        if (!canTerminateTask(user, task)) throw new RequestError(403, '仅派发人、审批人或超级管理员可以终止此任务。');
+        if (expectedVersion != null && Number.isSafeInteger(expectedVersion) && (task.revision ?? 0) !== expectedVersion) {
+          throw new RequestError(409, '任务已变化，请刷新后重试。');
+        }
+        const timestamp = now();
+        const at = Date.parse(timestamp);
+        const actorName = displayName(db, user);
+        const prevStatus = task.status;
+        const activeException = activeTaskException(db, task.id);
+        if (activeException) {
+          const start = Date.parse(activeException.started_at);
+          const end = Math.max(start, at);
+          const frozenMs = workingDuration(start, end);
+          Object.assign(activeException, {
+            ended_at: new Date(end).toISOString(),
+            outcome: 'resolved',
+            closed_by_id: user.id,
+            closed_by_name: actorName,
+            note: '任务已终止，异常自动关闭。',
+            frozen_ms: frozenMs,
+            applied_ms: 0
+          });
+          const log = db.taskExceptions[task.id];
+          if (log) log.frozen_ms += frozenMs;
+        }
+        task.status = terminatedTaskStatus;
+        task.terminated_at = timestamp;
+        task.terminated_by_id = user.id;
+        task.terminated_by_name = actorName;
+        task.terminate_reason = note;
+        task.is_overdue = false;
+        task.overdue_ms = 0;
+        task.revision = (task.revision ?? 0) + 1;
+        task.updated_at = timestamp;
+        appendTaskHistory(db, user, task.id, `终止任务（状态：${prevStatus} → 已终止，原因：${note}）`);
+        const closedExtensions = closePendingExtensions(db, task.id, {
+          reason: '任务已终止，延期申请已自动关闭。',
+          closedById: user.id,
+          closedByName: actorName
+        });
+        for (const app of closedExtensions) {
+          if (validId(app.applicant_id) && app.applicant_id !== user.id) {
+            notifyUsers(db, [app.applicant_id], {
+              category: 'task_extension',
+              event: 'closed',
+              title: `延期申请已关闭：${task.code}`,
+              body: `${actorName} 已终止任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，你提交的延期申请已自动关闭。`,
+              actor_name: actorName,
+              target_type: 'task',
+              target_id: task.id
+            });
+          }
+        }
+        const recipients = [task.assignee_id, ...(Array.isArray(task.helper_ids) ? task.helper_ids : [])]
+          .filter(uid => validId(uid) && uid !== user.id);
+        notifyUsers(db, recipients, {
+          category: 'task_notice',
+          event: 'terminated',
+          title: `任务已终止：${task.code}`,
+          body: `${actorName} 已终止任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，无需继续推进。终止原因：${note}`,
+          actor_name: actorName,
+          target_type: 'task',
+          target_id: task.id
+        });
+        return task;
+      });
+      const db = store.read();
+      const demand = terminated.demand_id != null ? db.demands.find(row => row.id === terminated.demand_id) : null;
+      return {
+        task: publicTask(db, user, terminated, demand),
+        demand: demand ? publicRecord(db, user, 'demands', demand) : null
+      };
+    },
+
+    terminateDemandTasks(user, { demandId, reason }) {
+      const id = recordId(demandId);
+      const note = optionalText(reason, 500);
+      if (!note) throw new RequestError(400, '请填写终止原因。');
+      const { terminatedIds } = store.update(db => {
+        const demand = db.demands.find(row => row.id === id);
+        if (!demand) throw new RequestError(404, '未找到此需求。');
+        const linked = db.tasks.filter(row => row.demand_id === id);
+        const openTasks = linked.filter(row => !isClosedTask(row));
+        if (!openTasks.length) throw new RequestError(409, '该需求下没有可终止的未完成任务。');
+        const allowed = openTasks.filter(row => canTerminateTask(user, row));
+        if (!allowed.length) throw new RequestError(403, '你没有权限终止该需求下的任务。');
+        const timestamp = now();
+        const at = Date.parse(timestamp);
+        const actorName = displayName(db, user);
+        for (const task of allowed) {
+          const prevStatus = task.status;
+          const activeException = activeTaskException(db, task.id);
+          if (activeException) {
+            const start = Date.parse(activeException.started_at);
+            const end = Math.max(start, at);
+            const frozenMs = workingDuration(start, end);
+            Object.assign(activeException, {
+              ended_at: new Date(end).toISOString(),
+              outcome: 'resolved',
+              closed_by_id: user.id,
+              closed_by_name: actorName,
+              note: '任务已终止，异常自动关闭。',
+              frozen_ms: frozenMs,
+              applied_ms: 0
+            });
+            const log = db.taskExceptions[task.id];
+            if (log) log.frozen_ms += frozenMs;
+          }
+          task.status = terminatedTaskStatus;
+          task.terminated_at = timestamp;
+          task.terminated_by_id = user.id;
+          task.terminated_by_name = actorName;
+          task.terminate_reason = note;
+          task.is_overdue = false;
+          task.overdue_ms = 0;
+          task.revision = (task.revision ?? 0) + 1;
+          task.updated_at = timestamp;
+          appendTaskHistory(db, user, task.id, `终止任务（状态：${prevStatus} → 已终止，原因：${note}）`);
+          const closedExtensions = closePendingExtensions(db, task.id, {
+            reason: '任务已终止，延期申请已自动关闭。',
+            closedById: user.id,
+            closedByName: actorName
+          });
+          for (const app of closedExtensions) {
+            if (validId(app.applicant_id) && app.applicant_id !== user.id) {
+              notifyUsers(db, [app.applicant_id], {
+                category: 'task_extension',
+                event: 'closed',
+                title: `延期申请已关闭：${task.code}`,
+                body: `${actorName} 已终止任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，你提交的延期申请已自动关闭。`,
+                actor_name: actorName,
+                target_type: 'task',
+                target_id: task.id
+              });
+            }
+          }
+          const recipients = [task.assignee_id, ...(Array.isArray(task.helper_ids) ? task.helper_ids : [])]
+            .filter(uid => validId(uid) && uid !== user.id);
+          notifyUsers(db, recipients, {
+            category: 'task_notice',
+            event: 'terminated',
+            title: `任务已终止：${task.code}`,
+            body: `${actorName} 已终止需求「${demand.code}」下的任务「${task.code}」，无需继续推进。终止原因：${note}`,
+            actor_name: actorName,
+            target_type: 'task',
+            target_id: task.id
+          });
+        }
+        return { terminatedIds: allowed.map(t => t.id) };
+      });
+      const db = store.read();
+      const demand = db.demands.find(row => row.id === id);
+      const tasks = db.tasks.filter(row => terminatedIds.includes(row.id)).map(row => publicTask(db, user, row, demand));
+      return { count: tasks.length, tasks, demand: publicRecord(db, user, 'demands', demand) };
     },
 
     appendDemandAttachments(user, { demandId, files }) {

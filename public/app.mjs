@@ -20,8 +20,9 @@ const guidelinesDialog = $('#guidelines-dialog');
 const guidelinesBody = $('#guidelines-dialog-body');
 const guidelinesConfirm = $('#confirm-guidelines');
 const guidelinesScrollHint = $('#guidelines-scroll-hint');
-const STATUS = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', '等待前置'];
-const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', '已完成', '等待前置'];
+const STATUS = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已终止', '等待前置'];
+const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', '已完成', '已终止', '等待前置'];
+const isClosedTask = task => task?.status === '已完成' || task?.status === '已终止';
 const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
@@ -191,7 +192,7 @@ function isHelperOnTask(task) {
 function canEditTask(task) { return canManageTasks() || same(task.creator_id ?? task.owner_id, state.user.id); }
 function canUpdateTaskProgress(task) { return canEditTask(task) || assignedToMe(task); }
 function blocked(task) { return task?.status === '等待前置'; }
-function canTransferTask(task) { return task.status !== '已完成' && canManageTasks(); }
+function canTransferTask(task) { return !isClosedTask(task) && canManageTasks(); }
 function canEditProfile(person) {
   return same(person.owner_id, state.user.id) ||
     (canManagePeople() && !state.accounts.some(account => account.is_primary_admin && same(account.id, person.owner_id)));
@@ -754,7 +755,7 @@ function descCell(value) {
   const tooltip = value ? ` title="${text(value)}"` : '';
   return `<td class="list-desc-cell"><span class="list-desc"${tooltip}>${shown(value)}</span></td>`;
 }
-const statusVariants = { 待派发: 'pending-dispatch', 开发中: 'start', 测试验证: 'test', 已完成: 'done', 等待前置: 'blocked', 在职: 'done', 请假: 'test', 已离职: 'danger' };
+const statusVariants = { 待派发: 'pending-dispatch', 开发中: 'start', 测试验证: 'test', 已完成: 'done', 已终止: 'terminated', 等待前置: 'blocked', 在职: 'done', 请假: 'test', 已离职: 'danger' };
 function statusBadge(status) {
   return `<span class="tag ${statusVariants[status] || ''}">${shown(status)}</span>`;
 }
@@ -3092,17 +3093,19 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
   const demandSection = taskDemandSection(task, source, inDialog);
   const remarkItems = [
     ...(editable.desc ? [] : [`<div class="detail-item"><strong>任务描述</strong><p class="muted">${shown(task.desc)}</p></div>`]),
-    ...(isCompleted ? [`<div class="detail-item"><strong>完成结果</strong><p class="muted">${shown(task.result)}</p></div>`] : [])
+    ...(isCompleted ? [`<div class="detail-item"><strong>完成结果</strong><p class="muted">${shown(task.result)}</p></div>`] : []),
+    ...(task.status === '已终止' ? [`<div class="detail-item"><strong>终止信息</strong><p class="text-red">${shown(task.terminate_reason)}</p><p class="muted text-small">${shown(task.terminated_by_name)} · ${shown(task.terminated_at ? attachmentUploadTime(task.terminated_at) : null)}</p></div>`] : [])
   ].join('');
   const remarks = remarkItems ? `<div class="details-list">${remarkItems}</div>` : '';
   const exception = task.exception_active;
+  const isPlanningFreeze = task.status === '待规划';
   const freezeContext = inDialog ? 'dialog' : 'page';
   const freezePanel = exception ? `<section class="task-freeze-panel" aria-labelledby="task-freeze-heading-${freezeContext}">
     <div class="task-freeze-header">
-      <strong id="task-freeze-heading-${freezeContext}">交期已冻结</strong>
+      <strong id="task-freeze-heading-${freezeContext}">${isPlanningFreeze ? '响应计时已冻结' : '交期已冻结'}</strong>
       ${action('查看异常记录', 'task-exception-history', task.id, 'link')}
     </div>
-    <p id="task-freeze-note-${freezeContext}">解除或驳回异常后才可完成任务或延长交期。</p>
+    <p id="task-freeze-note-${freezeContext}">${isPlanningFreeze ? '解除或驳回异常后才可开始任务，冻结期间不计规划超时。' : '解除或驳回异常后才可完成任务或延长交期。'}</p>
     <dl>
       <div><dt>冻结开始</dt><dd>${shown(attachmentUploadTime(exception.started_at))}</dd></div>
       <div><dt>本次冻结工时</dt><dd>${taskFreezeClock(exception.started_at)}</dd></div>
@@ -3114,13 +3117,15 @@ function taskDialogLeadingActions(task) {
   const canDelete = primaryAdmin();
   const remove = canDelete
     ? `<button type="button" class="button danger" data-task-dialog-action="delete"${task.exception_active ? ' disabled title="请先结束当前异常"' : ''}>删除</button>` : '';
+  const terminate = task.canTerminate
+    ? '<button type="button" class="button danger" data-task-dialog-action="terminate">终止任务</button>' : '';
   const transfer = canTransferTask(task) ? '<button type="button" class="button" data-task-dialog-action="transfer">转交负责人</button>' : '';
   const extend = task.canExtend
     ? (task.hasPendingExtension
       ? '<button type="button" class="button" disabled title="该任务已有待审批的延期申请">延期审批中</button>'
       : '<button type="button" class="button" data-task-dialog-action="extend">延长交期</button>')
     : '';
-  return remove + transfer + extend;
+  return remove + terminate + transfer + extend;
 }
 function taskExceptionButtons(task) {
   return [
@@ -3155,7 +3160,7 @@ function taskDetail(id) {
   const hideOwner = (state.page === 'home' || state.page === 'tasks') && assignedToMe(task);
   const isAssignee = assignedToMe(task);
   const isHelper = Boolean(task.is_helper) || isHelperOnTask(task);
-  const canOperate = task.status !== '已完成' && (canUpdateTaskProgress(task) || (ACTIVE_TASK_STATUSES.includes(task.status) && isHelper));
+  const canOperate = !isClosedTask(task) && (canUpdateTaskProgress(task) || (ACTIVE_TASK_STATUSES.includes(task.status) && isHelper));
   const leadingActions = taskDialogLeadingActions(task);
   const helperButton = task.canManageHelpers
     ? `<button type="button" class="button" data-task-dialog-action="helpers">添加合作人${task.helpers?.length ? `（${task.helpers.length}）` : ''}</button>`
@@ -3168,6 +3173,9 @@ function taskDetail(id) {
       false, headingAside, true, titleAction);
     dialog.querySelector('[data-task-dialog-action="delete"]')?.addEventListener('click', () => {
       confirmDeleteTask(task, () => taskDetail(task.id));
+    });
+    dialog.querySelector('[data-task-dialog-action="terminate"]')?.addEventListener('click', () => {
+      taskTerminateForm(task.id, { returnToDetail: true });
     });
     bindTaskExceptionButtons(task.id);
     return;
@@ -3196,7 +3204,7 @@ function taskDetail(id) {
   const submitOptions = !isAssignee
     ? { hideSubmit: true }
     : isPlanning
-      ? { submit: '开始任务', submitClass: 'primary' }
+      ? { submit: '开始任务', submitClass: 'primary', submitDisabled: Boolean(task.exception_active) }
       : isWaitingStart
         ? { submit: '提前开始任务', submitClass: 'primary' }
         : { submit: '完成任务', submitClass: 'success', submitDisabled: Boolean(task.exception_active) };
@@ -3410,6 +3418,10 @@ function taskDetail(id) {
   form.querySelector('[data-task-dialog-action="delete"]')?.addEventListener('click', () => {
     confirmDeleteTask(getRow('tasks', task.id), () => taskDetail(task.id));
   });
+  form.querySelector('[data-task-dialog-action="terminate"]')?.addEventListener('click', async () => {
+    await saveQueue;
+    if (state.user) taskTerminateForm(task.id, { returnToDetail: true });
+  });
   form.querySelector('[data-task-dialog-action="transfer"]')?.addEventListener('click', async () => {
     await saveQueue;
     if (state.user) taskTransferForm(task.id, { returnToDetail: true });
@@ -3423,6 +3435,54 @@ function taskDetail(id) {
     if (state.user) taskHelpersForm(task.id);
   });
   bindTaskExceptionButtons(task.id, () => saveQueue);
+}
+
+function taskTerminateForm(id, { returnToDetail = false } = {}) {
+  const task = getRow('tasks', id);
+  if (!task.canTerminate) return;
+  modalForm(
+    `终止任务 · ${task.code}`,
+    '终止后该任务将归档为「已终止」，移出待办与进行中负载且不计入逾期统计，同时通知负责人。',
+    area('终止原因（必填）', 'reason', '', true),
+    async values => {
+      const reason = trimmed(values.reason);
+      if (!reason) throw new Error('请填写终止原因。');
+      const latest = getRow('tasks', id);
+      const result = await post('/api/tasks/terminate', {
+        taskId: latest.id,
+        reason,
+        expectedVersion: latest.version
+      });
+      await applySavedTask(result.task);
+      if (result.demand) updateRow('demands', result.demand);
+      toast('任务已终止并归档。');
+    },
+    { danger: true, submit: '确认终止', onCancel: returnToDetail ? () => taskDetail(id) : undefined }
+  );
+}
+
+function demandTerminateTasksForm(demandId, returnTask = null) {
+  const demand = getRow('demands', demandId);
+  const openCount = (demand.linked_tasks ?? []).filter(row => !isClosedTask(row)).length;
+  if (!demand.can_terminate_tasks || !openCount) return;
+  modalForm(
+    `终止全部未完成任务 · ${demand.code}`,
+    `将终止该需求下所有未完成任务（共 ${openCount} 项），归档为「已终止」并通知各自负责人。`,
+    area('终止原因（必填）', 'reason', '', true),
+    async values => {
+      const reason = trimmed(values.reason);
+      if (!reason) throw new Error('请填写终止原因。');
+      const result = await post('/api/demands/terminate', { demandId: demand.id, reason });
+      for (const task of result.tasks ?? []) {
+        await applySavedTask(task);
+      }
+      if (result.demand) updateRow('demands', result.demand);
+      toast(`已终止 ${result.count} 项未完成任务。`);
+      demandDetail(demand.id, returnTask);
+      return false;
+    },
+    { danger: true, submit: '确认全部终止', onCancel: () => demandDetail(demand.id, returnTask) }
+  );
 }
 
 function taskExtendForm(id, { returnToDetail = false } = {}) {
@@ -3643,7 +3703,7 @@ async function openTaskExceptionHistory(id) {
           ['处理时间', attachmentUploadTime(entry.ended_at)],
           ['处理人', entry.closed_by_name],
           ['本次生效顺延', formatWorkingDuration(entry.applied_ms)],
-          ['处理后交期', formatPlanningTime(entry.final_due_at)]
+          [entry.phase === 'planning' ? '处理后响应截止' : '处理后交期', entry.final_due_at ? formatPlanningTime(entry.final_due_at) : '—']
         ] : [])
       ], 'exception-entry-facts');
       return `<li class="task-exception-entry">
@@ -3686,7 +3746,13 @@ function openTaskException(id, kind) {
   const errorMessage = form.querySelector('.form-error');
   $('#task-exception-title').textContent = config.label;
   $('#task-exception-code').innerHTML = copyableCode(task.code, '任务');
-  $('#task-exception-description').textContent = config.description;
+  const isPlanningPhase = task.status === '待规划';
+  const planningDescriptions = {
+    report: '确认后立即冻结响应计时（冻结期间不计规划超时），并通知任务派发人和审批人。',
+    resolve: '确认后恢复响应计时，响应截止时间按本次冻结的工作时长顺延。',
+    reject: '确认后恢复响应计时并撤销本次顺延，冻结记录会保留。'
+  };
+  $('#task-exception-description').textContent = isPlanningPhase ? planningDescriptions[kind] : config.description;
   $('#task-exception-note-label').textContent = config.note;
   submit.className = `button ${kind === 'resolve' ? 'primary' : 'danger'}`;
   submit.textContent = config.submit;
@@ -5028,7 +5094,12 @@ function demandDetail(id, returnTask = null) {
   const filesSection = canManageFiles
     ? taskFileField('requirement') + uploadProgress + demandFilesList
     : (demand.attachments?.length ? `<div class="details-list"><div class="detail-item"><strong>需求文件</strong>${demandFilesList}</div></div>` : '');
-  const leading = canDelete ? '<div class="dialog-actions-start"><button type="button" class="button danger" data-demand-dialog-action="delete">删除</button></div>' : '';
+  const canTerminateTasks = Boolean(demand.can_terminate_tasks);
+  const leadingButtons = [
+    canDelete ? '<button type="button" class="button danger" data-demand-dialog-action="delete">删除</button>' : '',
+    canTerminateTasks ? '<button type="button" class="button danger" data-demand-dialog-action="terminate-tasks">终止全部未完成任务</button>' : ''
+  ].filter(Boolean).join('');
+  const leading = leadingButtons ? `<div class="dialog-actions-start">${leadingButtons}</div>` : '';
   const reviewBtns = canReview
     ? '<button type="button" class="button danger" data-demand-dialog-action="reject">驳回</button><button type="button" class="button success" data-demand-dialog-action="approve">通过</button>'
     : '';
@@ -5108,6 +5179,9 @@ function demandDetail(id, returnTask = null) {
       }
     });
   }
+  form.querySelector('[data-demand-dialog-action="terminate-tasks"]')?.addEventListener('click', () => {
+    demandTerminateTasksForm(demand.id, returnTask);
+  });
   form.querySelector('[data-demand-dialog-action="delete"]')?.addEventListener('click', () => {
     const current = getRow('demands', demand.id);
     if (current.linked_tasks?.length) {

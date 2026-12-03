@@ -870,3 +870,4 @@ dialog::backdrop { background: #0f183677; }
 .permission-item-body strong { font-size: .92rem; color: var(--ink); font-weight: 600; }
 .permission-item-body small { font-size: .78rem; line-height: 1.4; }
 .file-selected-open { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.tag.terminated { background: #eef1f5; color: #5b6577; text-decoration: line-through; }

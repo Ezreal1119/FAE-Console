@@ -121,8 +121,10 @@ export function taskTimings(task, at = Date.now()) {
     return { response_ms: null, execution_ms: null, delivery_ms: null, exception_ms: null };
   }
   const completed = task.status === '已完成';
+  const terminated = task.status === '已终止';
+  const closed = completed || terminated;
   const pending = task.status === '待规划';
-  const end = completed ? Date.parse(task.completed_at) : at;
+  const end = completed ? Date.parse(task.completed_at) : terminated ? Date.parse(task.terminated_at) : at;
   const assigned = Date.parse(task.first_assigned_at);
   const preciseCompletion = !completed || !/^\d{4}-\d{2}-\d{2}$/.test(task.completed_at);
   const deliveryMs = preciseCompletion && Number.isFinite(assigned) && Number.isFinite(end) && assigned <= end
@@ -133,17 +135,19 @@ export function taskTimings(task, at = Date.now()) {
   // Older tasks store the planning preview rounded to the minute.
   const planned = !task.planning_confirmed_at && recordedPlan < assigned && assigned - recordedPlan < minuteMs
     ? assigned : recordedPlan;
-  const activeFreeze = completed ? 0 : workingDuration(Date.parse(task.exception_active?.started_at), end);
-  const deduction = (task.exception_applied_ms ?? 0) + activeFreeze;
-  const executionDeduction = Math.max(0, deduction - (task.exception_applied_before_replan_ms ?? 0));
+  const activeFreeze = closed ? 0 : workingDuration(Date.parse(task.exception_active?.started_at), end);
+  const planningApplied = task.planning_exception_applied_ms ?? 0;
+  const responseDeduction = planningApplied + (pending && !closed ? activeFreeze : 0);
+  const executionApplied = Math.max(0, (task.exception_applied_ms ?? 0) - planningApplied);
+  const executionDeduction = Math.max(0, executionApplied + (!pending && !closed ? activeFreeze : 0) - (task.exception_applied_before_replan_ms ?? 0));
   const duration = (from, to, excluded = 0) =>
     Number.isFinite(from) && Number.isFinite(to) && from <= to
       ? Math.max(0, workingDuration(from, to) - excluded)
       : null;
 
   return {
-    response_ms: duration(assigned, pending ? end : planned),
-    execution_ms: pending ? null : duration(planned, end, executionDeduction),
+    response_ms: duration(assigned, pending || (terminated && !Number.isFinite(planned)) ? end : planned, responseDeduction),
+    execution_ms: pending || (terminated && !Number.isFinite(planned)) ? null : duration(planned, end, executionDeduction),
     delivery_ms: deliveryMs,
     exception_ms: (task.exception_frozen_ms ?? 0) + activeFreeze
   };
@@ -175,9 +179,15 @@ export function addWorkingDuration(startMs, durationMs) {
 }
 
 export function effectiveTaskDeadline(task, at = Date.now()) {
-  if (!task.exception_active) return task.planned_due_at;
+  if (!task.exception_active || !task.planned_due_at) return task.planned_due_at;
   const frozen = workingDuration(Date.parse(task.exception_active.started_at), at);
   return addWorkingDuration(Date.parse(task.planned_due_at), frozen) ?? task.planned_due_at;
+}
+
+export function effectiveResponseDeadline(task, at = Date.now()) {
+  if (!task.response_due_at || task.status !== '待规划' || !task.exception_active) return task.response_due_at ?? null;
+  const frozen = workingDuration(Date.parse(task.exception_active.started_at), at);
+  return addWorkingDuration(Date.parse(task.response_due_at), frozen) ?? task.response_due_at;
 }
 
 function overdueDuringWork(deadline, at) {
@@ -217,10 +227,15 @@ function legacyDeliveryWasLate(task, at) {
 export function calculateTaskOverdue(task, at = Date.now()) {
   // A task waiting for its predecessors has no clock running yet.
   if (task.status === '等待前置') return { is_overdue: null, overdue_ms: null };
+  // Terminated tasks are archived and never count as overdue.
+  if (task.status === '已终止') return { is_overdue: false, overdue_ms: 0 };
   // An early-started task does not incur overdue until all predecessors finish and anchor its deadline.
   if (task.early_started && !task.planned_due_at) return { is_overdue: false, overdue_ms: 0 };
   const pending = task.status === '待规划';
-  const planningEnd = pending ? at : Date.parse(task.planning_confirmed_at ?? task.started_at);
+  const pausedAt = pending ? Date.parse(task.exception_active?.started_at) : NaN;
+  const planningEnd = pending
+    ? (Number.isFinite(pausedAt) ? Math.min(at, pausedAt) : at)
+    : Date.parse(task.planning_confirmed_at ?? task.started_at);
   const planning = task.early_started || normalizeTaskPriority(task.pri) === '低'
     ? 0 : overdueDuringWork(task.response_due_at, planningEnd);
   const delivery = pending ? 0 : taskDeliveryOverdue(task, at);
