@@ -6,7 +6,7 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.cjs",
+    "check": "node --check main.cjs && node --check preload.cjs",
     "build:win": "electron-builder --win --x64 --publish never",
     "build:mac": "electron-builder --mac dir --publish never"
   },
@@ -15,6 +15,7 @@
     "productName": "工程小管家",
     "files": [
       "main.cjs",
+      "preload.cjs",
       "classic.css",
       "package.json"
     ],

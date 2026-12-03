@@ -2221,9 +2221,10 @@ function projectForm(initial = {}) {
     const listEl = form.querySelector(`[data-init-file-list="${CSS.escape(code)}"]`);
     if (!listEl) return;
     const files = selectedFiles.get(code) ?? [];
+    const openTip = typeof window.faeDesktop?.openLocalFile === 'function' ? '点击使用本机应用打开' : '点击下载查看';
     listEl.hidden = !files.length;
     listEl.innerHTML = files.map((file, index) => `<li>
-      <span>${text(file.name)}</span>
+      <button type="button" class="link file-selected-open" data-init-file-open="${text(code)}" data-index="${index}" title="${openTip}">${text(file.name)}</button>
       <button type="button" class="link danger" data-init-file-remove="${text(code)}" data-index="${index}">移除</button>
     </li>`).join('');
   }
@@ -2303,6 +2304,12 @@ function projectForm(initial = {}) {
     if (pick) {
       const code = pick.dataset.initFilePick;
       form.querySelector(`[data-init-file-input="${CSS.escape(code)}"]`)?.click();
+      return;
+    }
+    const open = event.target.closest('[data-init-file-open]');
+    if (open) {
+      const list = selectedFiles.get(open.dataset.initFileOpen) ?? [];
+      void openLocalSelectedFile(list[Number(open.dataset.index)]);
       return;
     }
     const remove = event.target.closest('[data-init-file-remove]');
@@ -3791,6 +3798,29 @@ const openTaskRequirementFiles = taskDetailLoader(task => {
   modal('需求文件', recordCodeText(task.code, '任务'), body, false, '', true);
 });
 
+async function openLocalSelectedFile(file) {
+  if (!file) return;
+  if (typeof window.faeDesktop?.openLocalFile === 'function') {
+    try {
+      const result = await window.faeDesktop.openLocalFile(file);
+      if (result?.ok) return;
+      toast(result?.error || '无法使用本机应用打开该文件。');
+      return;
+    } catch {
+      toast('无法使用本机应用打开该文件。');
+      return;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name || 'file';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 const uploadProgress = '<p class="muted text-small" data-upload-progress role="status" hidden></p>';
 function taskFileField(kind, required = false) {
   const title = attachmentLabels[kind] + '（' + (required ? '必填，' : '选填，') + '每次最多 12 个，每个最多 50 MB）';
@@ -3815,9 +3845,10 @@ function bindTaskFilePicker(form, { onFiles } = {}) {
   let selected = [];
 
   function renderSelected() {
+    const openTip = typeof window.faeDesktop?.openLocalFile === 'function' ? '点击使用本机应用打开' : '点击下载查看';
     list.hidden = !selected.length;
     list.innerHTML = selected.map((file, index) => `<li>
-      <span>${text(file.name)}</span>
+      <button type="button" class="link file-selected-open" data-file-open="${index}" title="${openTip}">${text(file.name)}</button>
       <button type="button" class="link danger" data-file-remove="${index}">移除</button>
     </li>`).join('');
   }
@@ -3886,6 +3917,11 @@ function bindTaskFilePicker(form, { onFiles } = {}) {
     addFiles(event.dataTransfer?.files || []);
   });
   list.addEventListener('click', event => {
+    const open = event.target.closest('[data-file-open]');
+    if (open) {
+      void openLocalSelectedFile(selected[Number(open.dataset.fileOpen)]);
+      return;
+    }
     const remove = event.target.closest('[data-file-remove]');
     if (!remove) return;
     selected.splice(Number(remove.dataset.fileRemove), 1);

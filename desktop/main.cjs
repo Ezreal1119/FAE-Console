@@ -1,15 +1,40 @@
-const { app, BrowserWindow, dialog, Menu, session } = require('electron');
-const { readFileSync } = require('node:fs');
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require('electron');
+const { readFileSync, statSync } = require('node:fs');
 const path = require('node:path');
 
 const workspace = new URL('https://fae-work-console.patrick-shenzhen.cn/');
 const desktopTheme = readFileSync(path.join(__dirname, 'classic.css'), 'utf8');
 const isMac = process.platform === 'darwin';
+const blockedOpenExtensions = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.vbs', '.vbe',
+  '.js', '.jse', '.wsf', '.wsh', '.ps1', '.psm1', '.reg', '.app',
+  '.command', '.sh', '.dll', '.cpl', '.hta', '.lnk'
+]);
 let mainWindow;
 
 function isWorkspace(url) {
   return URL.parse(url)?.origin === workspace.origin;
 }
+
+ipcMain.handle('open-local-file', async (event, filePath) => {
+  if (!isWorkspace(event.senderFrame?.url || event.sender.getURL())) {
+    return { ok: false, error: '仅允许在工作台页面打开本地文件。' };
+  }
+  if (typeof filePath !== 'string' || !filePath.trim() || !path.isAbsolute(filePath)) {
+    return { ok: false, error: '本地文件路径无效。' };
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  if (blockedOpenExtensions.has(ext)) {
+    return { ok: false, error: '出于安全限制，不支持直接运行可执行文件或脚本。' };
+  }
+  try {
+    if (!statSync(filePath).isFile()) return { ok: false, error: '找不到该本地文件。' };
+  } catch {
+    return { ok: false, error: '找不到该本地文件或无权限访问。' };
+  }
+  const openError = await shell.openPath(filePath);
+  return openError ? { ok: false, error: openError } : { ok: true };
+});
 
 async function loadWorkspace(window) {
   while (!window.isDestroyed()) {
@@ -49,6 +74,7 @@ function createWindow() {
     backgroundColor: '#f7f8fa',
     webPreferences: {
       session: workspaceSession,
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
