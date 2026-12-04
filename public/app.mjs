@@ -4405,6 +4405,7 @@ function dispatchDemandForm(demand) {
   const taskOptions = lockedDeviceType ? null : bindTaskOptions(form, { device_type: defaultDeviceType }, ['device_type']);
   const itemsHost = form.querySelector('[data-dispatch-items]');
   const templateSelect = form.elements.template_id;
+  const kindSelect = form.elements.task_kind;
   const addBtn = form.querySelector('[data-dispatch-add]');
 
   function refreshRowHeaders() {
@@ -4500,6 +4501,8 @@ function dispatchDemandForm(demand) {
     if (!selectedId) return;
     const tpl = loadedTemplates.find(row => String(row.id) === selectedId);
     if (!tpl) return;
+    kindSelect.value = 'W';
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
     if (tpl.default_pri && form.elements.pri) form.elements.pri.value = tpl.default_pri;
     replaceRows(tpl.nodes.map(node => ({
       title: node.title ?? '',
