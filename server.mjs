@@ -8,6 +8,7 @@ import {
   canApproveWorkflows, canManageConfig, canManagePeople, canManageProjects,
   isPrimaryAdmin, openAccounts, sessionSeconds
 } from './backend/accounts.mjs';
+import { loadAiHelp } from './backend/ai-help.mjs';
 import { openAttachments } from './backend/attachments.mjs';
 import { MEMBER_IMPORT_LIMIT_BYTES, readMemberWorkbook } from './backend/member-import.mjs';
 import { seedProjectRequirements, upgradeProjectRequirements } from './backend/project-requirements.mjs';
@@ -47,6 +48,8 @@ const guidelines = await readFile(guidelinesFile, 'utf8').then(source => {
   return null;
 });
 const accounts = openAccounts(store, process.env, { guidelinesEnabled: guidelines !== null });
+const aiHelp = await loadAiHelp(process.env);
+const aiHelpCapability = aiHelp ? { aiHelpEnabled: true } : {};
 const storage = openSftpStorage(process.env);
 const attachments = openAttachments(store, storage);
 let directConfig;
@@ -67,6 +70,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/ai-help.mjs', ['ai-help.mjs', 'text/javascript; charset=utf-8']],
   ['/task-planning.mjs', ['task-planning.mjs', 'text/javascript; charset=utf-8']],
   ['/pinyin.mjs', ['pinyin.mjs', 'text/javascript; charset=utf-8']],
   ['/export.mjs', ['export.mjs', 'text/javascript; charset=utf-8']]
@@ -83,6 +87,7 @@ const apiRoutes = new Map([
   ['/api/version', 'GET'],
   ['/api/auth-options', 'GET'], ['/api/login', 'POST'], ['/api/register', 'POST'], ['/api/logout', 'POST'],
   ['/api/me', 'GET'], ['/api/password', 'POST'], ['/api/first-password', 'POST'],
+  ['/api/ai/help', 'POST'],
   ['/api/switch-users', 'GET'], ['/api/switch-user', 'POST'],
   ['/api/guidelines', 'GET'], ['/api/guidelines/acknowledge', 'POST'],
   ['/api/admin/accounts', 'GET'], ['/api/admin/add-member', 'POST'],
@@ -141,6 +146,7 @@ class RateLimit {
   }
 }
 const authAttempts = new RateLimit();
+const aiHelpAttempts = aiHelp ? new RateLimit() : null;
 
 function sendJson(res, status, data, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
@@ -165,8 +171,8 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-async function readJson(req) {
-  const raw = await readBody(req, 128 * 1024);
+async function readJson(req, limit = 128 * 1024) {
+  const raw = await readBody(req, limit);
   try {
     const data = raw.length ? JSON.parse(raw) : {};
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
@@ -285,9 +291,9 @@ async function download(res, file) {
 function privateApi(url, session, body) {
   const path = url.pathname;
   switch (path) {
-    case '/api/me': return accounts.me(session);
+    case '/api/me': return { ...accounts.me(session), ...aiHelpCapability };
     case '/api/switch-users': return accounts.listSwitchUsers(session);
-    case '/api/switch-user': return accounts.switchUser(session, body);
+    case '/api/switch-user': return { ...accounts.switchUser(session, body), ...aiHelpCapability };
     case '/api/guidelines': return { guidelines };
     case '/api/guidelines/acknowledge':
       accounts.acknowledgeGuidelines(session);
@@ -376,13 +382,23 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
     authAttempts.attempt(key, signIn ? 30 : 10);
     const { token, user, guidelinesPending } = signIn ? accounts.signIn(body) : accounts.register(body);
     if (signIn) authAttempts.clear(key);
-    return sendJson(res, 200, { ok: true, user, guidelinesPending }, { 'Set-Cookie': sessionHeader(token) });
+    return sendJson(res, 200, { ok: true, user, guidelinesPending, ...aiHelpCapability }, { 'Set-Cookie': sessionHeader(token) });
   }
 
   const session = sessionFor(req, path);
   if (path === '/api/logout') {
     accounts.signOut(session);
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionHeader() });
+  }
+  if (path === '/api/ai/help') {
+    if (!aiHelp) throw new RequestError(404, 'AI 问答尚未启用。');
+    const { messages } = await readJson(req, 160 * 1024);
+    const current = sessionFor(req, path);
+    if (res.destroyed) return;
+    aiHelpAttempts.attempt(current.actorUser.id, 30);
+    const result = await streamResponse(res, signal => aiHelp(messages, signal));
+    if (!res.destroyed) return sendJson(res, 200, { ok: true, ...result });
+    return;
   }
   if (attachmentRoute) return await download(res, records.attachmentForDownload(session.user, attachmentRoute[1], attachmentRoute[2]));
   if (demandAttachmentRoute) return await download(res, records.demandAttachmentForDownload(session.user, demandAttachmentRoute[1], demandAttachmentRoute[2]));

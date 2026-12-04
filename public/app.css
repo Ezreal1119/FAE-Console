@@ -184,6 +184,7 @@ select { appearance: none; padding-right: 30px; background-image: linear-gradien
   transition: background-color .15s ease, color .15s ease, border-color .15s ease;
 }
 .topbar-bell svg { width: 19px; height: 19px; }
+.ai-help-trigger { font-weight: 750; color: var(--brand-dark); }
 .topbar-bell:hover { background: #f2f5fb; color: var(--ink); }
 .topbar-bell.active { background: #eaf0ff; border-color: #d6e2ff; color: var(--brand-dark); }
 .topbar-bell-badge {
@@ -696,6 +697,31 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .demand-task-item { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
 dialog { width: min(calc(100% - 30px), 620px); max-height: min(90dvh, 820px); border: 1px solid var(--line); border-radius: 16px; padding: 22px; color: var(--ink); box-shadow: 0 20px 80px #17244038; }
 dialog::backdrop { background: #0f183677; }
+.ai-help-dialog { width: min(calc(100% - 30px), 680px); height: min(84dvh, 700px); }
+.ai-help-dialog[open] { display: flex; flex-direction: column; }
+.ai-help-transcript { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; position: relative; }
+.ai-help-intro { padding: 12px 0; }
+.ai-help-log { display: grid; gap: 14px; }
+.ai-help-message { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
+.ai-help-question { background: var(--page); }
+.ai-help-question .ai-help-message-body { white-space: pre-wrap; }
+.ai-help-message > strong { display: block; margin-bottom: 6px; font-size: .85rem; color: var(--muted); }
+.ai-help-answer .ai-help-message-body > * + * { margin-top: .65em; }
+.ai-help-message-body :is(h1, h2, h3, h4, h5, h6) { font-size: 1.05rem; letter-spacing: normal; }
+.ai-help-message-body :is(ol, ul) { padding-inline-start: 1.5em; margin-bottom: 0; }
+.ai-help-message-body blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--line); }
+.ai-help-message-body a { color: var(--brand-dark); }
+.ai-help-message-body code { background: var(--page); padding: 1px 4px; border-radius: 4px; }
+.ai-help-message-body pre { overflow-x: auto; padding: 10px; background: var(--page); border-radius: 6px; }
+.ai-help-message-body pre code { padding: 0; }
+.ai-help-table { overflow-x: auto; }
+.ai-help-table table { width: auto; min-width: 100%; }
+.ai-help-table :is(th, td) { border: 1px solid var(--line); white-space: normal; }
+.ai-help-form { display: grid; gap: 7px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--line); }
+.ai-help-form textarea { resize: vertical; max-height: 25dvh; }
+.ai-help-footer { display: flex; gap: 12px; align-items: start; justify-content: space-between; }
+.ai-help-footer .button { flex-shrink: 0; }
+.ai-help-feedback:empty { display: none; }
 .dialog-heading { display: flex; gap: 10px; justify-content: space-between; align-items: start; margin-bottom: 13px; }
 .dialog-heading-text { min-width: 0; overflow-wrap: anywhere; }
 .dialog-title-row { display: flex; align-items: center; gap: 6px; }

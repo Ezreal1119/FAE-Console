@@ -1,5 +1,6 @@
 export const PRIORITY_RESPONSE_HOURS = { 低: null, 中: 8, 高: 4, 很高: 2, 立即: 1 };
 export const TASK_PRIORITIES = Object.keys(PRIORITY_RESPONSE_HOURS);
+export const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
 export const ACTIVE_TASK_STATUSES = ['开发中', '测试验证'];
 export const normalizeTaskPriority = priority => priority === '极高' ? '很高' : priority;
 
@@ -7,9 +8,11 @@ const minuteMs = 60_000;
 const dayMinutes = 24 * 60;
 const shanghaiOffset = 8 * 60;
 const workPeriods = [[9 * 60, 12 * 60], [13 * 60 + 30, 18 * 60]];
+const workingWeekdays = [1, 2, 3, 4, 5];
+const monthlyWorkingWeekday = 6;
 const gregorianCycleDays = 146_097;
 const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + closes - opens, 0);
-const cycleWorkMinutes = (gregorianCycleDays / 7 * 5 + 400 * 12) * workdayMinutes;
+const cycleWorkMinutes = (gregorianCycleDays / 7 * workingWeekdays.length + 400 * 12) * workdayMinutes;
 const dayMs = dayMinutes * minuteMs;
 const offsetMs = shanghaiOffset * minuteMs;
 const cycleMs = gregorianCycleDays * dayMs;
@@ -17,6 +20,15 @@ const cycleWorkMs = cycleWorkMinutes * minuteMs;
 
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const weekPrefixes = ['本', '下', '下下'];
+
+export function describeWorkSchedule() {
+  const formatTime = minutes => [Math.floor(minutes / 60), minutes % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
+  return [
+    '工作日：' + workingWeekdays.map(day => weekdays[day]).join('、') + '及每月最后一个' + weekdays[monthlyWorkingWeekday],
+    '工作时段（北京时间）：' + workPeriods.map(period => period.map(formatTime).join('–')).join('、')
+  ].join('\n');
+}
 
 function shanghaiMondayDay(date) {
   const dayIndex = Math.floor(date.getTime() / (dayMinutes * minuteMs));
@@ -87,8 +99,8 @@ export function taskResponseDeadline(assignedAt, priority) {
 function isWorkingDay(day) {
   const date = new Date(day);
   const weekday = date.getUTCDay();
-  return (weekday > 0 && weekday < 6) ||
-    (weekday === 6 && date.getUTCMonth() !== new Date(day + 7 * dayMs).getUTCMonth());
+  return workingWeekdays.includes(weekday) ||
+    (weekday === monthlyWorkingWeekday && date.getUTCMonth() !== new Date(day + 7 * dayMs).getUTCMonth());
 }
 
 export function workingDuration(startMs, endMs) {

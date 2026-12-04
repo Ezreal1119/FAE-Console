@@ -1,8 +1,9 @@
 import { attachmentLabels, exportWeek } from './export.mjs';
+import { bindAiHelp } from './ai-help.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime,
   formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
-  taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, workingDuration
+  TASK_KINDS, taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, workingDuration
 } from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
 
@@ -23,7 +24,7 @@ const guidelinesScrollHint = $('#guidelines-scroll-hint');
 const STATUS = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已终止', '等待前置'];
 const TASK_STATUS_FILTERS = ['待规划', ...ACTIVE_TASK_STATUSES, '未完成', '已完成', '已终止', '等待前置'];
 const isClosedTask = task => task?.status === '已完成' || task?.status === '已终止';
-const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };
+const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
 const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
@@ -211,6 +212,7 @@ function storeCatalog() { localStorage.setItem('yxt-web-catalog-' + state.user.i
 
 function showAuth(error = '') {
   const entering = $('#auth-view').hidden;
+  setAiHelpEnabled(false);
   state.user = null;
   state.tasks = [];
   state.demands = [];
@@ -376,8 +378,9 @@ function clearDeepLinkParams() {
   }
   if (changed) history.replaceState(null, '', url);
 }
-async function enter(user, guidelinesPending) {
+async function enter({ user, guidelinesPending, aiHelpEnabled }) {
   state.user = user;
+  setAiHelpEnabled(aiHelpEnabled === true);
   state.filters.taskScope = admin() ? 'all' : 'mine';
   state.guidelinesPending = guidelinesPending === true;
   state.catalog = loadCatalog();
@@ -5752,6 +5755,7 @@ const actions = {
 let switchingUser = false;
 async function applyUserSessionSwitch(result, targetUserId) {
   state.user = result.user;
+  setAiHelpEnabled(result.aiHelpEnabled === true);
   state.tasks = [];
   state.demands = [];
   state.profiles = [];
@@ -6136,7 +6140,7 @@ $('#auth-form').addEventListener('submit', async event => {
     const result = await post(mode === 'register' ? '/api/register' : '/api/login', { ...values, account: trimmed(values.account) });
     if (!result?.user) throw new Error('服务器没有返回账号信息。');
     form.reset();
-    await enter(result.user, result.guidelinesPending);
+    await enter(result);
   } catch (error) {
     showAuth(error.message);
     if (mode !== 'login') {
@@ -6333,7 +6337,7 @@ enhanceSelectsIn(document.body);
 
 try {
   const result = await request('/api/me', { silentSession: true });
-  if (result?.user) await enter(result.user, result.guidelinesPending);
+  if (result?.user) await enter(result);
   else showAuth();
 } catch (error) {
   showAuth(error.message);

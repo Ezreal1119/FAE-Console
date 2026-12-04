@@ -33,6 +33,18 @@ npm start
 - systemd 配置要求通过 HTTPS 使用登录会话。用本地端口检查服务时，首页仍可访问。
 - 需求文件和交付文件单文件最多 50 MiB，每批最多 12 个。周任务可导出 ZIP，内含 CSV 和有权限下载的文件。原桌面版的本地附件需从原电脑重新上传。
 
+## AI 使用助手
+
+在服务的 `.env` 中按需设置以下变量，重启后登录即可在顶栏消息铃铛旁看到入口。留空 `API_KEY` 时隐藏入口。
+
+```dotenv
+BASE_URL=https://api.deepseek.com
+MODEL_ID=deepseek-flash
+API_KEY=
+```
+
+服务器会把功能说明、通用规则和当前问答内容发给配置的 AI 服务。应用只在打开的对话框内保留对话。功能说明维护在 `docs/ai-help.md`，和代码一起发布，重启服务后生效。
+
 ## 附件存储
 
 在现有的服务环境文件中设置 `SFTP_HOST`、`SFTP_PORT`、`SFTP_USERNAME`、`SFTP_PASSWORD` 和 `SFTP_HOST_FINGERPRINT`。根目录 `SFTP_ROOT` 默认为 `/FAE-Console`。当前公司端点还需要 `SFTP_LEGACY_SSH=1`。部署时运行 `node --env-file=.env backend/attachment-maintenance.mjs prepare` 初始化目录。

@@ -75,6 +75,7 @@
       <header class="topbar">
         <span>研发工程部</span>
         <div class="topbar-right">
+          <button type="button" class="topbar-bell ai-help-trigger" id="nav-ai-help" aria-label="AI 使用助手" aria-haspopup="dialog" title="AI 使用助手" hidden>AI</button>
           <button type="button" class="topbar-bell" data-page="messages" aria-label="消息中心" title="消息中心">
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M10 2.75a4.5 4.5 0 0 0-4.5 4.5v2.2c0 .8-.3 1.55-.82 2.15l-.88 1.02c-.43.5-.07 1.38.6 1.38h11.2c.67 0 1.03-.88.6-1.38l-.88-1.02a3.2 3.2 0 0 1-.82-2.15v-2.2a4.5 4.5 0 0 0-4.5-4.5Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
@@ -91,6 +92,28 @@
   </div>
 
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="ai-help-dialog" class="ai-help-dialog" aria-labelledby="ai-help-title">
+    <div class="dialog-heading">
+      <h2 id="ai-help-title">AI 使用助手</h2>
+      <button type="button" class="dialog-close" aria-label="关闭">×</button>
+    </div>
+    <div class="ai-help-transcript">
+      <p class="ai-help-intro muted">可以问我如何使用工程小管家，例如「任务逾期怎么算？」</p>
+      <div class="ai-help-log" role="log" aria-label="问答记录"></div>
+    </div>
+    <form class="ai-help-form">
+      <label for="ai-help-question">你的问题</label>
+      <textarea id="ai-help-question" rows="2" maxlength="2000" placeholder="问一个操作或规则问题" aria-describedby="ai-help-note" required autofocus></textarea>
+      <div class="ai-help-footer">
+        <div>
+          <p class="muted text-small" id="ai-help-note">提问会发送给 AI 服务。请勿输入敏感信息。关闭后清空对话。</p>
+          <p class="muted text-small ai-help-feedback" role="status"></p>
+          <p class="form-error ai-help-feedback" role="alert"></p>
+        </div>
+        <button type="submit" class="button primary">发送</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="project-template-confirm-dialog" aria-labelledby="project-template-confirm-title" aria-describedby="project-template-confirm-note">
     <div class="dialog-heading"><div class="dialog-heading-text">
       <h2 id="project-template-confirm-title"></h2>
