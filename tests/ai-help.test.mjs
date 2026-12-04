@@ -5,6 +5,7 @@ import { describeWorkSchedule, TASK_KINDS } from '../public/task-planning.mjs';
 
 const question = { role: 'user', content: '如何看任务的响应时间？' };
 const signal = new AbortController().signal;
+const member = { role: '成员' };
 
 test('AI stays disabled without a key, even with an invalid base URL', async () => {
   const result = await loadAiHelp({ API_KEY: ' ', BASE_URL: 'invalid' },
@@ -33,7 +34,7 @@ test('AI sends the current rules and conversation, and safely renders rich Markd
     assert.deepEqual(history, [question]);
     return Response.json({ choices: [{ message: { content: answer } }] });
   });
-  const result = await ask([question], signal);
+  const result = await ask(member, [question], signal);
   assert.equal(result.answer, answer);
   for (const html of ['<h2>', '<table>', '<ul>', '<blockquote>', '<pre>', '<strong>', 'href="https://example.org"', '&lt;img']) {
     assert.ok(result.html.includes(html), html);
@@ -47,9 +48,25 @@ test('AI validates chat history and keeps upstream failures out of the response'
     upstreamCalls++;
     return new Response('private upstream error details', { status: 401 });
   });
-  await assert.rejects(ask([{ ...question, role: 'system' }], signal), { status: 400 });
-  await assert.rejects(ask([{ ...question, content: '字'.repeat(2001) }], signal), { status: 400 });
+  await assert.rejects(ask(member, [{ ...question, role: 'system' }], signal), { status: 400 });
+  await assert.rejects(ask(member, [{ ...question, content: '字'.repeat(2001) }], signal), { status: 400 });
   assert.equal(upstreamCalls, 0);
-  await assert.rejects(ask([question], signal), { status: 502, message: 'AI 暂时无法回答，请稍后重试。' });
+  await assert.rejects(ask(member, [question], signal), { status: 502, message: 'AI 暂时无法回答，请稍后重试。' });
   assert.equal(upstreamCalls, 1);
+});
+
+test('AI receives the effective role and granted permissions for each request', async () => {
+  const prompts = [];
+  const ask = await loadAiHelp({ API_KEY: 'test-key' }, async (_url, options) => {
+    prompts.push(JSON.parse(options.body).messages[0].content.split('## 当前用户的实际权限\n').at(-1));
+    return Response.json({ choices: [{ message: { content: '请打开任务中心。' } }] });
+  });
+  await ask(member, [question], signal);
+  await ask({ ...member, account: 'private-account', permissions: ['manage_demands'] }, [question], signal);
+  await ask({ role: '管理员', primary_admin: true }, [question], signal);
+  assert.deepEqual(prompts, [
+    '角色：普通成员\n已授予的功能权限：无额外授权',
+    '角色：已授权成员\n已授予的功能权限：需求管理',
+    '角色：超级管理员\n已授予的功能权限：基础配置、需求管理、项目管理、任务管理、流程审批、自动审批、人员管理'
+  ]);
 });

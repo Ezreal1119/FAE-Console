@@ -396,7 +396,7 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
     const current = sessionFor(req, path);
     if (res.destroyed) return;
     aiHelpAttempts.attempt(current.actorUser.id, 30);
-    const result = await streamResponse(res, signal => aiHelp(messages, signal));
+    const result = await streamResponse(res, signal => aiHelp(current.user, messages, signal));
     if (!res.destroyed) return sendJson(res, 200, { ok: true, ...result });
     return;
   }
