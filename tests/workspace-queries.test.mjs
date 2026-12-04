@@ -33,6 +33,10 @@ function fixture(t) {
       };
     });
     Object.assign(db.tasks[1], { demand_id: 1, initial_receiver_id: member.id, requirement_owner_id: admin.id });
+    Object.assign(db.tasks[0], { task_kind: 'P', code: 'P-001' });
+    db.tasks[1].code = 'WS-002A';
+    db.tasks[2].code = 'STD-003A';
+    Object.assign(db.tasks[23], { task_kind: 'L', code: 'L-024' });
     Object.assign(db.tasks[12], { initial_receiver_id: member.id, transfer_history: [{ from_id: member.id, to_id: admin.id, at: now }] });
     db.attachments.push({ id: 'fixture', task_id: 2, kind: 'delivery', state: 'bound', name: '交付.pdf' });
     db.messages = [{ id: 1, recipient_id: 2 }, { id: 2, recipient_id: 1 }, { id: 3, recipient_id: 2, read_at: now }];
@@ -50,6 +54,11 @@ test('task pagination, searching and quick counts use the full authorized scope'
   assert.equal(records.taskList(admin, { page: 99 }).page, 3);
   assert.deepEqual(records.taskList(admin, { scope: 'mine' }).stages, ['EVT']);
   assert.equal(records.taskList(admin, { scope: 'mine', quick: 'dispatched' }).total, 24);
+  const work = records.taskList(admin, { kind: 'W', page: 3 });
+  assert.equal(work.total, 22);
+  assert.deepEqual(work.items.map(row => row.code), ['STD-003A', 'WS-002A']);
+  assert.equal(records.taskList(member, { kind: 'P', status: '待规划' }).total, 1);
+  assert.equal(records.taskList(member, { kind: 'L' }).total, 0);
 
   const match = records.taskList(admin, { q: 'req-by-number', team: '验证组' }).items[0];
   assert.equal(match.id, 2);
@@ -60,7 +69,7 @@ test('task pagination, searching and quick counts use the full authorized scope'
   const filtered = records.taskList(member, { scope: 'all', quick: 'dispatched' });
   assert.equal(filtered.total, 12);
   assert(filtered.items.every(row => row.assignee_id === member.id));
-  assert.equal(records.taskList(member, { q: 'W-024' }).total, 0);
+  assert.equal(records.taskList(member, { q: 'L-024' }).total, 0);
   store.update(db => { db.tasks.find(row => row.id === 2).assignee_id = admin.id; });
   assert.equal(records.taskList(member).total, 11);
   assert.equal(records.taskList(member, { q: 'REQ-BY-NUMBER' }).total, 0);
@@ -84,5 +93,5 @@ test('workspace, export, workload and badges preserve their own scope and totals
   assert.equal(records.taskBoard(member).total, 12);
   assert.equal(records.taskBoard(admin).total, 24);
   assert.deepEqual(records.taskExport(member).items.map(task => task.id), [1]);
-  assert.equal(records.taskExport(member, { q: 'W-024', scope: 'all' }).items.length, 0);
+  assert.equal(records.taskExport(member, { q: 'L-024', scope: 'all' }).items.length, 0);
 });

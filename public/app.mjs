@@ -36,7 +36,7 @@ const projectPages = ['projects', 'projectDetail', 'projectConfig'];
 const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfig: 'project-config' };
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
-  taskQuery: '', taskStatus: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
+  taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
   demandQuery: '', demandProgress: '', demandType: '', approvalQuery: '', approvalStatus: '',
   projectApprovalQuery: '', projectApprovalStatus: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
@@ -568,9 +568,9 @@ function resetPageData() {
 }
 
 function taskQueryParams(scope = state.filters.taskScope) {
-  const { taskQuery, taskStatus, taskPriority, taskStage, taskTeam, taskQuick } = state.filters;
+  const { taskQuery, taskStatus, taskKind, taskPriority, taskStage, taskTeam, taskQuick } = state.filters;
   return {
-    q: taskQuery.trim().slice(0, 200), status: taskStatus, priority: taskPriority, stage: taskStage, team: taskTeam,
+    q: taskQuery.trim().slice(0, 200), status: taskStatus, kind: taskKind, priority: taskPriority, stage: taskStage, team: taskTeam,
     scope, quick: taskQuick, sort: state.taskSort?.key ?? '', direction: state.taskSort?.direction ?? ''
   };
 }
@@ -1133,11 +1133,15 @@ function syncTaskFilters() {
 }
 function tasksPage() {
   const scope = admin() ? `<select aria-label="任务范围" data-filter="taskScope">${option('all', state.filters.taskScope, '所有任务')}${option('mine', state.filters.taskScope, '我负责的任务')}</select>` : '';
+  const kind = `<select aria-label="按任务类型筛选" data-filter="taskKind">
+    ${option('', state.filters.taskKind, '全部任务类型')}
+    ${Object.entries(TASK_KINDS).map(([value, label]) => option(value, state.filters.taskKind, label)).join('')}
+  </select>`;
   const priority = filterSelect('taskPriority', '按优先级筛选', PRIORITY, '全部优先级');
   const stage = filterSelect('taskStage', '按项目阶段筛选', unique([...(state.taskList?.stages ?? []), state.filters.taskStage]), '全部阶段');
   const team = admin() ? filterSelect('taskTeam', '按负责人团队筛选', unique([...(state.taskList?.teams ?? []), state.filters.taskTeam]), '全部团队') : '';
   const placeholder = admin() ? '搜索任务编号、需求编号、描述、项目、设备类型、负责人或工号' : '搜索任务编号、描述、项目或设备类型';
-  const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${priority}${stage}${team}${scope}</div>`;
+  const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${kind}${priority}${stage}${team}${scope}</div>`;
   const autoPlanEnabled = state.user?.auto_plan?.enabled === true;
   const autoPlanBtn = `<button type="button" class="button${autoPlanEnabled ? ' primary' : ''}" data-action="task-auto-plan">${autoPlanEnabled ? '自动规划 · 已开启' : '自动规划'}</button>`;
   return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options') + autoPlanBtn
@@ -5568,6 +5572,7 @@ const actions = {
     if (next) {
       state.filters.taskQuery = '';
       state.filters.taskStatus = '';
+      state.filters.taskKind = '';
       state.filters.taskPriority = '';
       state.filters.taskStage = '';
       state.filters.taskTeam = '';
@@ -5890,7 +5895,7 @@ function updateFilter(event) {
   const key = event.target.dataset.filter;
   if (!Object.hasOwn(state.filters, key)) return;
   state.filters[key] = event.target.value;
-  if (['taskStatus', 'taskPriority', 'taskStage', 'taskTeam'].includes(key) && state.filters.taskQuick) {
+  if (['taskStatus', 'taskKind', 'taskPriority', 'taskStage', 'taskTeam'].includes(key) && state.filters.taskQuick) {
     state.filters.taskQuick = '';
     refreshTaskQuickFilterBar();
   } else if (key === 'taskScope') {

@@ -1244,6 +1244,7 @@ function queryTaskRows(db, user, params, at, sort = true) {
     }
     if (quick ? (!flags[quick] || (quick !== 'dispatched' && !countInPersonalQuick)) : (
       (params.status && (params.status === '未完成' ? !active : task.status !== params.status)) ||
+      (params.kind && task.task_kind !== params.kind) ||
       (params.priority && TASK_PRIORITIES[taskPriorityIndex(task)] !== params.priority) ||
       (params.stage && facts.project_stage !== params.stage) ||
       (canViewAll && params.team && facts.team !== params.team)
