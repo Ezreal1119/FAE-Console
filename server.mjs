@@ -296,7 +296,7 @@ function privateApi(url, session, body) {
     case '/api/first-password':
       accounts.changePassword(session, body, path === '/api/first-password');
       return {};
-    case '/api/admin/accounts': return accounts.list();
+    case '/api/admin/accounts': return accounts.list(session.user);
     case '/api/admin/member-wecom': return accounts.setWecomUserId(session.user, body);
     case '/api/admin/member-role': return accounts.setAdminRole(session.user, body);
     case '/api/admin/member-permissions': return accounts.setPermissions(session.user, body);

@@ -2082,8 +2082,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       }
       if (op === 'select') {
         const db = store.read();
-        if (table === 'profiles' && !canManagePeople(user)) {
-          return { data: db.profiles.map(row => row.owner_id === user.id ? row : directoryProfile(row)) };
+        if (table === 'profiles') {
+          const primaryId = db.users.find(isPrimaryAdmin)?.id;
+          const canManage = canManagePeople(user);
+          return {
+            data: db.profiles.filter(row => row.owner_id !== primaryId || row.owner_id === user.id)
+              .map(row => canManage || row.owner_id === user.id ? row : directoryProfile(row))
+          };
         }
         if (table === 'tasks') {
           const index = readIndex(db);

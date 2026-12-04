@@ -49,6 +49,18 @@ function setupWorkspace() {
   return { dir, store, accounts: migratedAccounts, records };
 }
 
+test('the primary admin profile and account are only returned to the primary admin', t => {
+  const { dir, store, accounts, records } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [primary, , peopleAdmin, member] = store.read().users;
+  const profiles = user => records.query(user, { table: 'profiles', op: 'select' }).data;
+  assert.deepEqual(profiles(member).map(profile => profile.id), [2, 3, 4]);
+  assert.deepEqual(profiles(peopleAdmin).map(profile => profile.id), [2, 3, 4]);
+  assert.deepEqual(accounts.list(peopleAdmin).accounts.map(account => account.id), [2, 3, 4]);
+  assert(profiles(primary).some(profile => profile.owner_id === primary.id));
+  assert(accounts.list(primary).accounts.some(account => account.id === primary.id));
+});
+
 test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict destructive ops to primary admin', () => {
   const { dir, store, accounts, records } = setupWorkspace();
   try {

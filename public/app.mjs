@@ -2647,7 +2647,8 @@ function peopleRows() {
   const { peopleQuery, peopleTeam } = state.filters;
   const accounts = new Map(state.accounts.map(account => [account.id, account]));
   const showActions = canManagePeople() || primaryAdmin();
-  return state.profiles.filter(person => (!peopleTeam || person.team === peopleTeam) &&
+  return state.profiles.filter(person => !(primaryAdmin() && same(person.owner_id, state.user.id)) &&
+    (!peopleTeam || person.team === peopleTeam) &&
     hasText(peopleQuery, person.display_name, person.emp_no, person.team, person.role, person.duty)).map(person => {
     const self = same(person.owner_id, state.user.id);
     const editable = canEditProfile(person);

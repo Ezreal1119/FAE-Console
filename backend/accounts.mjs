@@ -389,10 +389,11 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
       });
     },
 
-    list() {
-      return { accounts: store.read().users.map(user => ({
-        ...publicAccount(user), wecom_userid: user.wecom_userid ?? null
-      })) };
+    list(actor) {
+      return {
+        accounts: store.read().users.filter(user => !isPrimaryAdmin(user) || user.id === actor.id)
+          .map(user => ({ ...publicAccount(user), wecom_userid: user.wecom_userid ?? null }))
+      };
     },
 
     setPermissions(actor, { userId, permissions }) {
