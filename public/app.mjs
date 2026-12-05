@@ -38,7 +38,7 @@ const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfi
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
-  demandQuery: '', demandProgress: '', demandType: '', approvalQuery: '', approvalStatus: '',
+  demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '',
   projectApprovalQuery: '', projectApprovalStatus: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
@@ -101,7 +101,7 @@ const canManageTasks = () => hasPerm('manage_tasks');
 const demandApprover = () => hasPerm('approve_workflows');
 const canAutoApprove = () => hasPerm('auto_approve');
 const canManagePeople = () => hasPerm('manage_people');
-const canAccessDemands = () => canManageDemands() || demandApprover();
+const canViewAllDemands = () => canManageDemands() || demandApprover();
 const admin = () => canManageTasks();
 const canSwitchUser = () => state.user?.can_switch_user === true;
 const isImpersonating = () => Boolean(state.user?.impersonating);
@@ -318,7 +318,6 @@ function showWorkspace() {
   $('#loading-view').hidden = true;
   $('#auth-view').hidden = true;
   $('#workspace').hidden = false;
-  $('[data-page="demands"]').hidden = !canAccessDemands();
   $('[data-page="demandCatalog"]').hidden = !canManageConfig();
   $('[data-page="demandApprovals"]').hidden = !demandApprover();
   $('#sidebar-switch-user').hidden = !canSwitchUser();
@@ -407,7 +406,6 @@ function consumeRestorePage() {
     if (!saved) return null;
     sessionStorage.removeItem(UPDATE_RESTORE_PAGE_KEY);
     if (!Object.hasOwn(pages, saved)) return null;
-    if (saved === 'demands' && !canAccessDemands()) return null;
     if ((saved === 'demandCatalog' || saved === 'projectConfig') && !canManageConfig()) return null;
     if (saved === 'demandApprovals' && !demandApprover()) return null;
     return saved;
@@ -474,7 +472,7 @@ async function enterWorkspace() {
     state.page = 'demandApprovals';
     state.approvalTab = ['demands', 'projects', 'extensions'].includes(deepLink.tab) ? deepLink.tab : 'demands';
   } else if (deepLink.demand !== null) {
-    state.page = canAccessDemands() ? 'demands' : 'home';
+    state.page = 'demands';
   } else {
     const restored = consumeRestorePage();
     if (restored) state.page = restored;
@@ -599,7 +597,7 @@ function currentPageRequests(force) {
       return [['taskList', '任务', read('tasks:' + params, '/api/tasks/list?' + params)]];
     }
     case 'taskLink': return [['taskLink', '任务', fetchTaskDetails(linkedTaskId(), force)]];
-    case 'demands': return [['demands', '需求', records('demands')]];
+    case 'demands': return [['demands', '需求', canViewAllDemands() ? records('demands') : read('demands', '/api/demands/mine')]];
     case 'demandApprovals': {
       if (state.approvalTab === 'demands') return [['demands', '需求审批', records('demands')]];
       const field = state.approvalTab === 'projects' ? 'projectApplications' : 'taskExtensions';
@@ -1189,9 +1187,13 @@ function demandOwner(taskOrTasks) {
   const first = list[0];
   return first.id && canTransferTask(first) ? action(label || '设置负责人', 'task-transfer', first.id, 'link') : shown(label);
 }
-const isProjectDemandRow = row => Boolean(row?.is_project_demand) || row?.proposer === '项目';
+const isMemberDemandRow = row => row?.submission_kind === 'member';
+const isProjectDemandRow = row => !isMemberDemandRow(row) && (Boolean(row?.is_project_demand) || row?.proposer === '项目');
 function filteredDemands() {
   return state.demands.filter(row => {
+    if ((!canViewAllDemands() || state.filters.demandScope === 'mine') && !same(row.creator_id ?? row.owner_id, state.user.id)) return false;
+    if (state.filters.demandScope === 'dispatch' &&
+      (!row.can_dispatch || row.linked_tasks?.length || !same(row.dispatcher_id, state.user.id))) return false;
     if (state.filters.demandProgress && demandProgressLabel(row) !== state.filters.demandProgress) return false;
     if (state.filters.demandType === '项目需求' && !isProjectDemandRow(row)) return false;
     if (state.filters.demandType === '非项目需求' && isProjectDemandRow(row)) return false;
@@ -1222,8 +1224,13 @@ function demandRows(demands) {
 function demandsPage() {
   const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已驳回', '等待前置'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
-  const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${progressFilter}${demandType}</div>`;
-  const actionsHtml = action('刷新', 'refresh') + (canManageDemands() ? action('＋ 新建需求', 'demand-new', '', 'button primary') : '');
+  const scopeFilter = canViewAllDemands() ? `<select aria-label="需求范围" data-filter="demandScope">
+    ${option('', state.filters.demandScope, '全部需求')}${option('mine', state.filters.demandScope, '我提交的需求')}
+    ${canManageDemands() ? option('dispatch', state.filters.demandScope, '待我派发') : ''}</select>` : '';
+  const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${scopeFilter}${progressFilter}${demandType}</div>`;
+  const actionsHtml = action('刷新', 'refresh') +
+    (canManageDemands() ? action('新建需求', 'demand-new', '', 'button') : '') +
+    action('＋ 提交需求', 'member-demand-new', '', 'button primary');
   return heading('需求中心', '登记需求、派发任务并跟踪进度。', actionsHtml) +
     pagedListPanel('demands', toolbar);
 }
@@ -1414,7 +1421,7 @@ function handledTaskRows(tasks) {
 const pagedLists = {
   home: { id: 'handled', title: '我经手的任务', headers: ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '当前负责人', '任务描述'], rows: handledTaskRows, empty: '暂无经手任务。' },
   tasks: { id: 'task', title: '任务列表', get headers() { return visibleTaskColumns(); }, rows: taskRows, empty: '没有匹配的任务。' },
-  demands: { id: 'demand', title: '需求列表', headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
+  demands: { id: 'demand', get title() { return canViewAllDemands() ? '需求列表' : '我提交的需求'; }, headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
   demandApprovals: { id: 'approval', title: '需求审批列表', headers: demandApprovalHeaders, items: filteredDemandApprovals, rows: demandApprovalRows, empty: '暂无需求审批记录。' },
   projectApprovals: { id: 'project-approval', title: '项目审批列表', headers: projectApprovalHeaders, items: filteredProjectApprovals, rows: projectApprovalRows, empty: '暂无项目审批记录。' },
   extensionApprovals: { id: 'extension-approval', title: '延期审批列表', headers: extensionApprovalHeaders, items: filteredExtensionApprovals, rows: extensionApprovalRows, empty: '暂无延期审批记录。' },
@@ -2811,7 +2818,6 @@ function render() {
 }
 function navigate(page) {
   if (!Object.hasOwn(pages, page) ||
-    (page === 'demands' && !canAccessDemands()) ||
     ((page === 'demandCatalog' || page === 'projectConfig' || page === 'workflowEditor') && !canManageConfig())) return;
   if (state.page === 'workflowEditor' && page !== 'workflowEditor') {
     state.workflowDraft = null;
@@ -2936,8 +2942,8 @@ function getRow(key, id) {
   const row = state[key].find(record => same(record.id, id))
     ?? (key === 'tasks' ? [...(state.workspace?.todo ?? []), ...(state.workspace?.handled.items ?? [])].find(record => same(record.id, id)) : null);
   if (key === 'demands') {
-    if (row) return row;
     if (detail) return detail;
+    if (row) return row;
     throw new Error('找不到这条记录，请刷新后重试。');
   }
   if (detail && (!row || key !== 'tasks' || (detail.version ?? 0) >= (row.version ?? 0))) return detail;
@@ -4310,6 +4316,7 @@ function bindPlanHours(input, preview) {
 
 function dispatchDemandForm(demand) {
   const isProjectDemand = isProjectDemandRow(demand);
+  const defaultDescription = demand.dispatch_description ?? demand.descr ?? '';
   const defaultKind = isProjectDemand ? 'P' : '';
   const lockedDeviceType = isProjectDemand && demand.project_device_type ? demand.project_device_type : null;
   const defaultEstimatedHours = isProjectDemand && demand.planned_hours > 0
@@ -4376,7 +4383,7 @@ function dispatchDemandForm(demand) {
           task_kind: values.task_kind,
           assignee_id: first.assignee_id
         };
-        if (first.desc !== optional(demand.descr)) patch.desc = first.desc;
+        if (first.desc !== optional(defaultDescription)) patch.desc = first.desc;
         const result = await post('/api/demands/dispatch', {
           demandId: demand.id, dispatchKey, files: [], task: patch, estimatedHours: first.estimated_hours
         });
@@ -4494,7 +4501,7 @@ function dispatchDemandForm(demand) {
     for (const item of list) addDispatchRow(item);
   }
 
-  addDispatchRow({ estimatedHours: defaultEstimatedHours, desc: demand.descr ?? '' });
+  addDispatchRow({ assigneeId: demand.suggested_assignee_id ?? null, estimatedHours: defaultEstimatedHours, desc: defaultDescription });
   addBtn?.addEventListener('click', () => {
     const entry = addDispatchRow();
     entry?.card.querySelector('input[role="combobox"]')?.focus();
@@ -4797,12 +4804,12 @@ function peopleChoices(people) {
 
 const choiceStatus = '<div data-choice-retry hidden><button type="button" class="link">重新加载可选项</button></div>';
 
-function prepareFormChoices(form, applyChoices) {
+function prepareFormChoices(form, applyChoices, url = '/api/demand-options') {
   const submitButtons = form.querySelectorAll('[type=submit]');
   const retry = form.querySelector('[data-choice-retry]');
   const message = form.querySelector('.form-error');
   async function loadChoices() {
-    const result = await request('/api/demand-options');
+    const result = await request(url);
     if (form.isConnected && dialog.open) applyChoices(result);
   }
   async function prepareChoices() {
@@ -5049,8 +5056,9 @@ function approveDemand(id, onCancel) {
 function rejectDemand(id, onCancel) {
   const demand = getRow('demands', id);
   if (!demandApprover() || demand.approval_status !== 'pending') return;
+  const requiresReason = isMemberDemandRow(demand);
   modalForm('驳回需求申请', recordCodeText(demand.code, '需求', '确定驳回需求「', '」？'),
-    area('驳回原因（选填）', 'reason', '', false), async values => {
+    area(requiresReason ? '驳回原因（必填）' : '驳回原因（选填）', 'reason', '', requiresReason), async values => {
       const result = await post('/api/admin/demands/review', { demandId: demand.id, decision: 'reject', reason: optional(values.reason) });
       updateRow('demands', result.demand);
       toast('需求申请已驳回。');
@@ -5090,6 +5098,7 @@ function demandDetail(id, returnTask = null) {
     ['创建人', demandCreator(demand), true],
     ['创建时间', demand.created_at ? attachmentUploadTime(demand.created_at) : null],
     ['派发人', demandDispatcher(demand), true],
+    ...(isMemberDemandRow(demand) ? [['建议负责人', demand.suggested_assignee_name]] : []),
     ['派发时间', task?.dispatched_at ? attachmentUploadTime(task.dispatched_at) : null],
     ...(demand.approved_by_name ? [['审批人', demand.approved_by_name]] : []),
     ...(demand.approved_at ? [['审批时间', attachmentUploadTime(demand.approved_at)]] : []),
@@ -5099,6 +5108,8 @@ function demandDetail(id, returnTask = null) {
   const rejectBlock = demand.approval_status === 'rejected' && demand.reject_reason
     ? `<div class="detail-item"><strong>驳回原因</strong><p class="text-red">${shown(demand.reject_reason)}</p></div>` : '';
   const descriptionBlock = `<div class="details-list"><div class="detail-item"><strong>需求说明</strong><p class="muted">${shown(demand.descr)}</p></div>${rejectBlock}</div>`;
+  const deliveryBlock = isMemberDemandRow(demand)
+    ? `<div class="details-list"><div class="detail-item"><strong>交付内容</strong><p class="muted">${shown(demand.delivery_description)}</p></div></div>` : '';
   const emptyLinkedText = demand.approval_status === 'pending' ? '待审批' : demand.approval_status === 'rejected' ? '已驳回' : '待派发';
   const linkedBlock = `<div class="details-list"><div class="detail-item"><strong>关联任务</strong>${items || `<p class="muted">${emptyLinkedText}</p>`}</div></div>`;
   const demandFilesList = '<div class="upload-history-list" data-demand-files></div>';
@@ -5120,7 +5131,7 @@ function demandDetail(id, returnTask = null) {
   const returnButton = returnTask?.id
     ? `<button type="button" class="button demand-return-btn" data-demand-return-task="${text(returnTask.id)}"${returnTask.code ? ` title="返回 ${text(returnTask.code)}"` : ''}>← 返回任务</button>`
     : '';
-  const body = `<form id="dialog-form"><div class="stack">${info}${descriptionBlock}${linkedBlock}${filesSection}</div><p class="form-error" role="alert" hidden></p>${footer}</form>`;
+  const body = `<form id="dialog-form"><div class="stack">${info}${descriptionBlock}${deliveryBlock}${linkedBlock}${filesSection}</div><p class="form-error" role="alert" hidden></p>${footer}</form>`;
   modal(demand.code, demand.title, body, false, returnButton, true, codeCopyButton(demand.code, '需求'));
   dialog.querySelector('[data-demand-return-task]')?.addEventListener('click', () => {
     void openLinkedTask(returnTask.id);
@@ -5213,8 +5224,71 @@ function demandDetail(id, returnTask = null) {
   });
   form.querySelector('[data-demand-dialog-action="resubmit"]')?.addEventListener('click', () => {
     const current = getRow('demands', demand.id);
-    if (current.can_resubmit && !current.linked_tasks?.length) demandForm(current);
+    if (current.can_resubmit && !current.linked_tasks?.length) {
+      if (isMemberDemandRow(current)) memberDemandForm(current);
+      else demandForm(current);
+    }
   });
+}
+
+function memberDemandForm(existing = null) {
+  const account = state.user;
+  const myLabel = myName() || account.name;
+  const form = modalForm(existing ? '修改并重提需求' : '提交需求',
+    '审批通过后，系统会通知你指定的派发人。',
+    `<div class="form-grid">
+      ${choiceField('项目', 'project_id', { required: true })}
+      ${choiceField('派发人', 'dispatcher_id', { required: true })}
+      ${choiceField('需求提出方', 'proposer', { allowCustom: true, required: true })}
+      ${choiceField('建议负责人', 'suggested_assignee_id')}
+    </div>` +
+    area('需求说明（必填）', 'descr', existing?.descr ?? '', true) +
+    area('交付内容（必填）', 'delivery_description', existing?.delivery_description ?? '', true) +
+    taskFileField('requirement', false) + uploadProgress + choiceStatus, async values => {
+      const selectedProject = project.value();
+      const selectedDispatcher = dispatcher.value();
+      if (!selectedProject || !selectedDispatcher) throw new Error('请选择项目和派发人。');
+      if (!optional(values.descr) || !optional(values.delivery_description)) throw new Error('请填写需求说明和交付内容。');
+      const files = await upload('requirement');
+      if (state.user !== account || !dialog.open || !dialog.contains(form)) return false;
+      try {
+        const { demand } = await post(existing ? '/api/demands/resubmit' : '/api/demands/submit', {
+          demandId: existing?.id, project_id: selectedProject, dispatcher_id: selectedDispatcher,
+          proposer: proposer.value(), suggested_assignee_id: assignee.value(),
+          descr: values.descr, delivery_description: values.delivery_description, files
+        });
+        if (state.page === 'demands' && state.filters.demandScope === 'dispatch') state.filters.demandScope = 'mine';
+        updateRow('demands', demand);
+        toast('需求已提交，等待审批。');
+      } catch (error) {
+        if (error.status === 409) await loadChoices().catch(() => {});
+        throw error;
+      }
+    }, { submit: existing ? '重新提交审批' : '提交审批', onCancel: existing ? () => demandDetail(existing.id) : null });
+  const picker = bindTaskFilePicker(form);
+  const upload = bindFileUploads(form, () => picker.files());
+  const choice = (key, value, label, options) =>
+    bindChoice(form.querySelector(`[data-choice="${key}"]`), { value, label }, options);
+  const project = choice('project_id', existing?.project_id ?? null, existing?.proj ?? '', { clearable: false });
+  const dispatcher = choice('dispatcher_id', existing?.dispatcher_id ?? null, existing?.dispatcher_name ?? '', { clearable: false });
+  const proposerName = existing?.proposer || myLabel;
+  const proposer = choice('proposer', proposerName, proposerName, { allowCustom: true, clearable: false });
+  const defaultAssignee = existing ? existing.suggested_assignee_id : primaryAdmin() ? null : account.id;
+  const assignee = choice('suggested_assignee_id', defaultAssignee ?? null, existing ? existing.suggested_assignee_name ?? '' : myLabel);
+  const personOptions = list => peopleChoices(list).map(({ id, label, search }) => ({ value: id, label, search }));
+  const loadChoices = prepareFormChoices(form, ({ projects, dispatchers, people, proposers }) => {
+    project.setOptions(projects.map(item => ({
+      value: item.id, label: item.project_type ? `${item.name} · ${item.project_type}` : item.name, search: pinyinSearchText(item.name)
+    })));
+    dispatcher.setOptions(personOptions(dispatchers));
+    proposer.setOptions(catalogChoiceEntries(proposers));
+    assignee.setOptions(personOptions(people));
+    if (!projects.some(item => item.id === project.value())) project.setValue(null);
+    if (!dispatchers.some(item => item.id === dispatcher.value())) dispatcher.setValue(null);
+    if (!people.some(item => item.id === assignee.value())) assignee.setValue(null);
+    if (!projects.length) throw new Error('暂无可选项目，请联系有项目管理权限的同事。');
+    if (!dispatchers.length) throw new Error('暂无可选派发人，请联系管理员。');
+  }, '/api/demands/submission-options');
 }
 
 function demandForm(existing = null) {
@@ -5591,7 +5665,7 @@ const actions = {
     return loadPageData({ partial: true });
   },
   'task-transfer': taskDetailLoader(task => taskTransferForm(task.id)),
-  'demand-new': () => demandForm(), 'demand-detail': demandDetail,
+  'demand-new': () => demandForm(), 'member-demand-new': () => memberDemandForm(), 'demand-detail': demandDetail,
   /* Legacy separate workflow dispatch action (commented out)
   'dispatch-workflow': id => {
     const demand = getRow('demands', id);
@@ -5783,7 +5857,6 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.catalog = loadCatalog();
   state.hiddenTaskFields = loadHiddenTaskFields();
   if (!Object.hasOwn(pages, state.page) ||
-      (state.page === 'demands' && !canAccessDemands()) ||
       ((state.page === 'demandCatalog' || state.page === 'projectConfig') && !canManageConfig()) ||
       (state.page === 'demandApprovals' && !demandApprover())) {
     state.page = 'home';
