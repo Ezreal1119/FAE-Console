@@ -1188,12 +1188,17 @@ function demandOwner(taskOrTasks) {
   return first.id && canTransferTask(first) ? action(label || '设置负责人', 'task-transfer', first.id, 'link') : shown(label);
 }
 const isMemberDemandRow = row => row?.submission_kind === 'member';
-const isProjectDemandRow = row => !isMemberDemandRow(row) && (Boolean(row?.is_project_demand) || row?.proposer === '项目');
+const isMemberProjectDemandRow = row => row?.project_npi_dispatch === true;
+const isProjectDemandRow = row => Boolean(row?.is_project_demand) || (!isMemberDemandRow(row) && row?.proposer === '项目');
+const canViewDispatchQueue = () => canManageDemands() || state.demands.some(row =>
+  isMemberProjectDemandRow(row) && row.can_dispatch && same(row.dispatcher_id, state.user.id));
 function filteredDemands() {
   return state.demands.filter(row => {
-    if ((!canViewAllDemands() || state.filters.demandScope === 'mine') && !same(row.creator_id ?? row.owner_id, state.user.id)) return false;
-    if (state.filters.demandScope === 'dispatch' &&
-      (!row.can_dispatch || row.linked_tasks?.length || !same(row.dispatcher_id, state.user.id))) return false;
+    if (state.filters.demandScope === 'dispatch') {
+      if (!row.can_dispatch || row.linked_tasks?.length || !same(row.dispatcher_id, state.user.id)) return false;
+    } else if ((!canViewAllDemands() || state.filters.demandScope === 'mine') && !same(row.creator_id ?? row.owner_id, state.user.id)) {
+      return false;
+    }
     if (state.filters.demandProgress && demandProgressLabel(row) !== state.filters.demandProgress) return false;
     if (state.filters.demandType === '项目需求' && !isProjectDemandRow(row)) return false;
     if (state.filters.demandType === '非项目需求' && isProjectDemandRow(row)) return false;
@@ -1224,9 +1229,12 @@ function demandRows(demands) {
 function demandsPage() {
   const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已驳回', '等待前置'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
-  const scopeFilter = canViewAllDemands() ? `<select aria-label="需求范围" data-filter="demandScope">
-    ${option('', state.filters.demandScope, '全部需求')}${option('mine', state.filters.demandScope, '我提交的需求')}
-    ${canManageDemands() ? option('dispatch', state.filters.demandScope, '待我派发') : ''}</select>` : '';
+  const canViewAll = canViewAllDemands();
+  const showDispatchQueue = canViewDispatchQueue();
+  const scope = state.filters.demandScope || (canViewAll ? '' : 'mine');
+  const scopeFilter = canViewAll || showDispatchQueue ? `<select aria-label="需求范围" data-filter="demandScope">
+    ${canViewAll ? option('', scope, '全部需求') : ''}${option('mine', scope, '我提交的需求')}
+    ${showDispatchQueue ? option('dispatch', scope, '待我派发') : ''}</select>` : '';
   const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${scopeFilter}${progressFilter}${demandType}</div>`;
   const actionsHtml = action('刷新', 'refresh') +
     (canManageDemands() ? action('新建需求', 'demand-new', '', 'button') : '') +
@@ -1240,6 +1248,7 @@ function filteredDemandApprovals() {
   const targetStatus = approvalStatusFilterMap[state.filters.approvalStatus] || '';
   return state.demands
     .filter(row => {
+      if (isMemberProjectDemandRow(row)) return false;
       if (targetStatus && (row.approval_status || 'approved') !== targetStatus) return false;
       return hasText(state.filters.approvalQuery, row.code, row.proj, row.project_stage, row.proposer, row.owner_name, row.dispatcher_name, row.descr);
     })
@@ -1421,7 +1430,7 @@ function handledTaskRows(tasks) {
 const pagedLists = {
   home: { id: 'handled', title: '我经手的任务', headers: ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '当前负责人', '任务描述'], rows: handledTaskRows, empty: '暂无经手任务。' },
   tasks: { id: 'task', title: '任务列表', get headers() { return visibleTaskColumns(); }, rows: taskRows, empty: '没有匹配的任务。' },
-  demands: { id: 'demand', get title() { return canViewAllDemands() ? '需求列表' : '我提交的需求'; }, headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
+  demands: { id: 'demand', get title() { return canViewAllDemands() || canViewDispatchQueue() ? '需求列表' : '我提交的需求'; }, headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
   demandApprovals: { id: 'approval', title: '需求审批列表', headers: demandApprovalHeaders, items: filteredDemandApprovals, rows: demandApprovalRows, empty: '暂无需求审批记录。' },
   projectApprovals: { id: 'project-approval', title: '项目审批列表', headers: projectApprovalHeaders, items: filteredProjectApprovals, rows: projectApprovalRows, empty: '暂无项目审批记录。' },
   extensionApprovals: { id: 'extension-approval', title: '延期审批列表', headers: extensionApprovalHeaders, items: filteredExtensionApprovals, rows: extensionApprovalRows, empty: '暂无延期审批记录。' },
@@ -4316,6 +4325,7 @@ function bindPlanHours(input, preview) {
 
 function dispatchDemandForm(demand) {
   const isProjectDemand = isProjectDemandRow(demand);
+  const lockedTaskKind = isMemberProjectDemandRow(demand) ? 'P' : null;
   const defaultDescription = demand.dispatch_description ?? demand.descr ?? '';
   const defaultKind = isProjectDemand ? 'P' : '';
   const lockedDeviceType = isProjectDemand && demand.project_device_type ? demand.project_device_type : null;
@@ -4323,7 +4333,8 @@ function dispatchDemandForm(demand) {
     ? String(Number(Number(demand.planned_hours).toFixed(2))) : '';
   const priority = taskPriority();
   const dispatchKey = crypto.randomUUID();
-  const kindField = `<label>任务类型（必填）<select name="task_kind" required>
+  const kindField = lockedTaskKind ? field('任务类型', 'task_kind', TASK_KINDS[lockedTaskKind], 'readonly')
+    : `<label>任务类型（必填）<select name="task_kind" required>
     <option value=""${defaultKind ? '' : ' selected'} disabled>请选择任务类型</option>
     ${Object.entries(TASK_KINDS).map(([value, label]) => option(value, defaultKind, label)).join('')}</select></label>`;
   const priorityField = `<label>优先级（必填）<select name="pri" required>${PRIORITY.map(item => {
@@ -4350,7 +4361,8 @@ function dispatchDemandForm(demand) {
   const form = modalForm('派发任务', recordCodeText(demand.code, '需求'), fields, async values => {
     const formUser = state.user;
     const selectedDeviceType = lockedDeviceType ?? taskOptions.value('device_type');
-    if (!Object.hasOwn(TASK_KINDS, values.task_kind)) throw new Error('请选择有效的任务类型。');
+    const selectedKind = lockedTaskKind ?? values.task_kind;
+    if (!Object.hasOwn(TASK_KINDS, selectedKind)) throw new Error('请选择有效的任务类型。');
     if (!selectedDeviceType) throw new Error('请填写设备类型。');
     if (!rowsState.length) throw new Error('请至少添加一位负责人。');
     const items = rowsState.map((entry, index) => {
@@ -4380,7 +4392,7 @@ function dispatchDemandForm(demand) {
         const patch = {
           device_type: selectedDeviceType,
           pri: values.pri,
-          task_kind: values.task_kind,
+          task_kind: selectedKind,
           assignee_id: first.assignee_id
         };
         if (first.desc !== optional(defaultDescription)) patch.desc = first.desc;
@@ -4395,7 +4407,7 @@ function dispatchDemandForm(demand) {
           dispatchKey,
           files: [],
           batch: {
-            task_kind: values.task_kind,
+            task_kind: selectedKind,
             pri: values.pri,
             device_type: selectedDeviceType,
             template_id: templateId,
@@ -4512,8 +4524,10 @@ function dispatchDemandForm(demand) {
     if (!selectedId) return;
     const tpl = loadedTemplates.find(row => String(row.id) === selectedId);
     if (!tpl) return;
-    kindSelect.value = 'W';
-    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!lockedTaskKind) {
+      kindSelect.value = 'W';
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     if (tpl.default_pri && form.elements.pri) form.elements.pri.value = tpl.default_pri;
     replaceRows(tpl.nodes.map(node => ({
       title: node.title ?? '',
@@ -5094,7 +5108,7 @@ function demandDetail(id, returnTask = null) {
     ['项目', demand.proj],
     ['项目阶段', `<span data-demand-project-stage>${shown(demand.project_stage)}</span>`, true],
     ['需求提出方', demand.proposer],
-    ['审批状态', approvalStatusBadge(demand.approval_status), true],
+    ['审批状态', isMemberProjectDemandRow(demand) ? '<span class="tag done">免审批</span>' : approvalStatusBadge(demand.approval_status), true],
     ['创建人', demandCreator(demand), true],
     ['创建时间', demand.created_at ? attachmentUploadTime(demand.created_at) : null],
     ['派发人', demandDispatcher(demand), true],
@@ -5234,11 +5248,14 @@ function demandDetail(id, returnTask = null) {
 function memberDemandForm(existing = null) {
   const account = state.user;
   const myLabel = myName() || account.name;
-  const form = modalForm(existing ? '修改并重提需求' : '提交需求',
-    '审批通过后，系统会通知你指定的派发人。',
+  let projectChoices = [];
+  const form = modalForm(existing ? '修改并重提需求' : '提交项目需求',
+    existing ? '审批通过后，系统会通知你指定的派发人。' : '目前仅支持提交项目需求。提交后由项目 NPI 直接派发。',
     `<div class="form-grid">
       ${choiceField('项目', 'project_id', { required: true })}
-      ${choiceField('派发人', 'dispatcher_id', { required: true })}
+      ${existing ? choiceField('派发人', 'dispatcher_id', { required: true })
+    : `<div>${field('派发人（项目 NPI）', 'project_npi', '', 'readonly placeholder="请先选择项目" aria-describedby="member-demand-npi-error"')}
+      <p id="member-demand-npi-error" class="form-error" hidden></p></div>`}
       ${choiceField('需求提出方', 'proposer', { allowCustom: true, required: true })}
       ${choiceField('建议负责人', 'suggested_assignee_id')}
     </div>` +
@@ -5246,8 +5263,12 @@ function memberDemandForm(existing = null) {
     area('交付内容（必填）', 'delivery_description', existing?.delivery_description ?? '', true) +
     taskFileField('requirement', false) + uploadProgress + choiceStatus, async values => {
       const selectedProject = project.value();
-      const selectedDispatcher = dispatcher.value();
-      if (!selectedProject || !selectedDispatcher) throw new Error('请选择项目和派发人。');
+      const selectedDispatcher = dispatcher?.value();
+      if (!selectedProject) throw new Error('请选择项目。');
+      if (existing && !selectedDispatcher) throw new Error('请选择派发人。');
+      if (!existing && !projectChoices.find(item => item.id === selectedProject)?.npi_name) {
+        throw new Error('该项目暂无有效的 NPI，请联系项目管理员配置。');
+      }
       if (!optional(values.descr) || !optional(values.delivery_description)) throw new Error('请填写需求说明和交付内容。');
       const files = await upload('requirement');
       if (state.user !== account || !dialog.open || !dialog.contains(form)) return false;
@@ -5259,35 +5280,46 @@ function memberDemandForm(existing = null) {
         });
         if (state.page === 'demands' && state.filters.demandScope === 'dispatch') state.filters.demandScope = 'mine';
         updateRow('demands', demand);
-        toast('需求已提交，等待审批。');
+        toast(existing ? '需求已提交，等待审批。' : '项目需求已提交，等待项目 NPI 派发。');
       } catch (error) {
         if (error.status === 409) await loadChoices().catch(() => {});
         throw error;
       }
-    }, { submit: existing ? '重新提交审批' : '提交审批', onCancel: existing ? () => demandDetail(existing.id) : null });
+    }, { submit: existing ? '重新提交审批' : '提交需求', onCancel: existing ? () => demandDetail(existing.id) : null });
   const picker = bindTaskFilePicker(form);
   const upload = bindFileUploads(form, () => picker.files());
   const choice = (key, value, label, options) =>
     bindChoice(form.querySelector(`[data-choice="${key}"]`), { value, label }, options);
-  const project = choice('project_id', existing?.project_id ?? null, existing?.proj ?? '', { clearable: false });
-  const dispatcher = choice('dispatcher_id', existing?.dispatcher_id ?? null, existing?.dispatcher_name ?? '', { clearable: false });
+  function showProjectNpi(projectId) {
+    if (existing) return;
+    const selected = projectChoices.find(item => item.id === projectId);
+    form.elements.project_npi.value = selected?.npi_name ?? '';
+    formError(form.querySelector('#member-demand-npi-error'),
+      selected && !selected.npi_name ? '该项目暂无有效的 NPI，请联系项目管理员配置。' : '');
+  }
+  const project = choice('project_id', existing?.project_id ?? null, existing?.proj ?? '', { clearable: false, onChange: showProjectNpi });
+  const dispatcher = existing
+    ? choice('dispatcher_id', existing.dispatcher_id ?? null, existing.dispatcher_name ?? '', { clearable: false })
+    : null;
   const proposerName = existing?.proposer || myLabel;
   const proposer = choice('proposer', proposerName, proposerName, { allowCustom: true, clearable: false });
   const defaultAssignee = existing ? existing.suggested_assignee_id : primaryAdmin() ? null : account.id;
   const assignee = choice('suggested_assignee_id', defaultAssignee ?? null, existing ? existing.suggested_assignee_name ?? '' : myLabel);
   const personOptions = list => peopleChoices(list).map(({ id, label, search }) => ({ value: id, label, search }));
   const loadChoices = prepareFormChoices(form, ({ projects, dispatchers, people, proposers }) => {
+    projectChoices = projects;
     project.setOptions(projects.map(item => ({
       value: item.id, label: item.project_type ? `${item.name} · ${item.project_type}` : item.name, search: pinyinSearchText(item.name)
     })));
-    dispatcher.setOptions(personOptions(dispatchers));
+    dispatcher?.setOptions(personOptions(dispatchers));
     proposer.setOptions(catalogChoiceEntries(proposers));
     assignee.setOptions(personOptions(people));
     if (!projects.some(item => item.id === project.value())) project.setValue(null);
-    if (!dispatchers.some(item => item.id === dispatcher.value())) dispatcher.setValue(null);
+    if (dispatcher && !dispatchers.some(item => item.id === dispatcher.value())) dispatcher.setValue(null);
     if (!people.some(item => item.id === assignee.value())) assignee.setValue(null);
     if (!projects.length) throw new Error('暂无可选项目，请联系有项目管理权限的同事。');
-    if (!dispatchers.length) throw new Error('暂无可选派发人，请联系管理员。');
+    if (existing && !dispatchers.length) throw new Error('暂无可选派发人，请联系管理员。');
+    showProjectNpi(project.value());
   }, '/api/demands/submission-options');
 }
 

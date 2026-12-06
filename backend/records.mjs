@@ -945,10 +945,17 @@ function demandApprovalStatus(row) {
 }
 
 const isMemberDemand = row => row?.submission_kind === 'member';
+const isMemberProjectDemand = row => isMemberDemand(row) && row.project_npi_dispatch === true;
 const demandCreatorId = row => row.creator_id ?? row.owner_id;
 
 function demandTaskDescription(row) {
   return isMemberDemand(row) ? `${row.descr}\n\n交付内容：${row.delivery_description}` : row.descr ?? null;
+}
+
+function demandTaskKind(demand, task) {
+  if (!isMemberProjectDemand(demand)) return taskKind(task);
+  if (task.task_kind != null && task.task_kind !== 'P') throw new RequestError(400, '这类需求只能派发项目任务。');
+  return 'P';
 }
 
 function demandDispatcherId(row) {
@@ -968,6 +975,7 @@ function demandDispatcherName(db, row) {
 
 function canDispatchDemand(db, user, row) {
   if (demandApprovalStatus(row) !== 'approved') return false;
+  if (isMemberProjectDemand(row)) return isPrimaryAdmin(user) || isMemberProjectDispatcher(db, user, row);
   if (isMemberDemand(row)) {
     return isPrimaryAdmin(user) || (demandDispatcherId(row) === user.id && canManageDemands(user) &&
       !db.profiles.some(profile => profile.owner_id === user.id && profile.status === '已离职'));
@@ -976,9 +984,14 @@ function canDispatchDemand(db, user, row) {
   return canManageDemands(user) && demandDispatcherId(row) === user.id;
 }
 
+function isMemberProjectDispatcher(db, user, row) {
+  return isMemberProjectDemand(row) && demandDispatcherId(row) === user.id &&
+    db.profiles.some(profile => profile.owner_id === user.id && profile.status !== '已离职' && profile.display_name);
+}
+
 function requireDemandDispatch(db, user, row) {
   if (!row || (isMemberDemand(row) && demandCreatorId(row) !== user.id &&
-      !canManageDemands(user) && !canApproveWorkflows(user))) {
+      !canManageDemands(user) && !canApproveWorkflows(user) && !isMemberProjectDispatcher(db, user, row))) {
     throw new RequestError(404, '未找到此需求。');
   }
   if (demandApprovalStatus(row) !== 'approved') throw new RequestError(409, '该需求尚未审批通过，暂不能派发。');
@@ -987,8 +1000,8 @@ function requireDemandDispatch(db, user, row) {
 
 function canManageDemandFiles(db, user, row) {
   if (canApproveWorkflows(user)) return true;
-  if (!canManageDemands(user)) return false;
   if (isMemberDemand(row)) return canDispatchDemand(db, user, row);
+  if (!canManageDemands(user)) return false;
   return demandDispatcherId(row) === user.id || demandCreatorId(row) === user.id;
 }
 
@@ -1004,14 +1017,18 @@ function canResubmitDemand(user, row) {
   return canApproveWorkflows(user) || (canManageDemands(user) && demandCreatorId(row) === user.id);
 }
 
-function memberDemandFields(db, user, input) {
+function memberDemandFields(db, user, input, { useProjectNpi = false } = {}) {
   const project = validId(input.project_id) && (db.projects ?? []).find(row => row.id === input.project_id);
   if (!project) throw new RequestError(409, '请选择现有项目。');
-  const dispatcher = activeAdmins(db).find(item => item.id === input.dispatcher_id && !item.is_primary_admin);
+  const people = activePeople(db);
+  const dispatcher = useProjectNpi
+    ? people.find(item => item.id === project.npi_manager_id)
+    : activeAdmins(db).find(item => item.id === input.dispatcher_id && !item.is_primary_admin);
+  if (!dispatcher && useProjectNpi) throw new RequestError(409, '该项目暂无有效的 NPI，请联系项目管理员配置。');
   if (!dispatcher) throw new RequestError(409, '请选择在职且有需求管理权限的派发人。');
   const suggestedId = input.suggested_assignee_id ?? null;
   if (suggestedId !== null) {
-    const assignee = activePeople(db).find(item => item.id === suggestedId);
+    const assignee = people.find(item => item.id === suggestedId);
     if (!assignee || isPrimaryAdmin(db.users.find(item => item.id === suggestedId))) {
       throw new RequestError(409, '建议负责人已不可选，请重新选择。');
     }
@@ -1121,10 +1138,9 @@ function visibleTask(user, task) {
 
 function isProjectTask(db, task) {
   if (!task) return false;
-  if (task.task_kind === 'P') return true;
-  if (task.demand_id == null) return false;
+  if (task.demand_id == null) return task.task_kind === 'P';
   const demand = db.demands.find(row => row.id === task.demand_id);
-  return isProjectDemand(demand);
+  return !isMemberProjectDemand(demand) && (task.task_kind === 'P' || isProjectDemand(demand));
 }
 
 function isTaskHelper(user, task) {
@@ -1347,7 +1363,8 @@ function summedGroups(rows, label, value) {
 }
 
 function isProjectDemand(demand) {
-  return Boolean(demand && !isMemberDemand(demand) && (demand.is_project_demand || demand.proposer === '项目'));
+  return isMemberProjectDemand(demand) ||
+    Boolean(demand && !isMemberDemand(demand) && (demand.is_project_demand || demand.proposer === '项目'));
 }
 
 function visibleDemandInList(user, linkedTasks) {
@@ -1355,10 +1372,11 @@ function visibleDemandInList(user, linkedTasks) {
   return linkedTasks.some(task => task.assignee_id === user.id);
 }
 
-function readableDemand(user, demand, linkedTasks) {
+function readableDemand(db, user, demand, linkedTasks) {
   if (canManageDemands(user) || canApproveWorkflows(user)) return true;
   if (isMemberDemand(demand) && demandCreatorId(demand) === user.id) return true;
-  if (isProjectDemand(demand)) return true;
+  if (isMemberProjectDispatcher(db, user, demand)) return true;
+  if (!isMemberDemand(demand) && isProjectDemand(demand)) return true;
   return linkedTasks.some(task => task.assignee_id === user.id || taskHandledAt(user, task) !== null);
 }
 
@@ -1553,7 +1571,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         demand_id: demandId,
         project_id: source.project_id ?? source.source_project_id ?? null,
         project_type: source.project_type ?? null,
-        task_kind: 'W',
+        task_kind: isMemberProjectDemand(source) ? 'P' : 'W',
         requirement_owner_id: source.creator_id ?? source.owner_id,
         dispatch_key: dispatchKey,
         workflow_batch_id: batchId,
@@ -1626,7 +1644,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       throw new RequestError(409, '这条需求已经派发。');
     }
     if (!input || typeof input !== 'object') throw new RequestError(400, '派发内容无效。');
-    const kind = taskKind(input);
+    const kind = demandTaskKind(source, input);
     const pri = normalizeTaskPriority(optionalText(input.pri, fields.tasks.pri));
     if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, '请选择优先级。');
     const project = resolveProjectForRecord(db, source.project_id ?? source.source_project_id, source.proj);
@@ -2161,7 +2179,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             const demand = index.demands.get(id);
             if (!demand) return { data: [] };
             const linkedTasks = index.tasksByDemand.get(id) ?? [];
-            return { data: readableDemand(user, demand, linkedTasks) ? [publicDemand(db, user, demand, linkedTasks)] : [] };
+            return { data: readableDemand(db, user, demand, linkedTasks) ? [publicDemand(db, user, demand, linkedTasks)] : [] };
           }
           const links = readIndex(db).tasksByDemand;
           return {
@@ -2623,7 +2641,6 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!patch.assignee_id) throw new RequestError(400, '派发任务需要选择负责人。');
       if (!optionalText(task.pri, fields.tasks.pri)) throw new RequestError(400, '请选择优先级。');
       if (!patch.device_type) throw new RequestError(400, '请填写设备类型。');
-      const kind = taskKind(task);
       if (estimatedHours != null && (!Number.isFinite(estimatedHours) || estimatedHours !== Number(estimatedHours.toFixed(2)) ||
           !plannedCompletion(now(), estimatedHours))) {
         throw new RequestError(400, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
@@ -2632,6 +2649,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const { created, demand } = store.update(db => {
         const source = db.demands.find(row => row.id === id);
         requireDemandDispatch(db, user, source);
+        const kind = demandTaskKind(source, task);
         const existing = db.tasks.find(row => row.demand_id === id);
         if (existing) {
           if (existing.creator_id === user.id && existing.dispatch_key === dispatchKey) return { created: existing, demand: source };
@@ -2761,11 +2779,15 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     memberDemandChoices() {
       const db = store.read();
       const primaryId = db.users.find(isPrimaryAdmin)?.id;
+      const people = activePeople(db);
+      const npiNames = new Map(people.map(({ id, name }) => [id, name]));
       return {
-        projects: (db.projects ?? []).map(({ id, name, project_type }) => ({ id, name, project_type })),
+        projects: (db.projects ?? []).map(({ id, name, project_type, npi_manager_id }) => ({
+          id, name, project_type, npi_name: npiNames.get(npi_manager_id) ?? null
+        })),
         dispatchers: activeAdmins(db).filter(item => !item.is_primary_admin)
           .map(({ id, name, emp_no }) => ({ id, name, emp_no })),
-        people: activePeople(db).filter(item => item.id !== primaryId),
+        people: people.filter(item => item.id !== primaryId),
         proposers: db.demandOptions.proposer
       };
     },
@@ -2774,23 +2796,23 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const db = store.read();
       const links = readIndex(db).tasksByDemand;
       return {
-        data: db.demands.filter(row => demandCreatorId(row) === user.id)
+        data: db.demands.filter(row => demandCreatorId(row) === user.id || isMemberProjectDispatcher(db, user, row))
           .map(row => publicDemand(db, user, row, links.get(row.id) ?? []))
       };
     },
 
     submitMemberDemand(user, input) {
       const row = store.update(db => {
-        const { descr, proj, proposer, ...details } = memberDemandFields(db, user, input);
+        const { descr, proj, proposer, ...details } = memberDemandFields(db, user, input, { useProjectNpi: true });
         const { row } = insertRecord(db, user, 'demands', { descr, proj, proposer }, recordTaskChange, {
-          ...details, approval_status: 'pending'
+          ...details, project_npi_dispatch: true, approval_status: 'approved'
         });
         bindAttachments(db, user, row, 'requirement', input.files, { targetKey: 'demand_id' });
         const applicantName = displayName(db, user);
-        notifyUsers(db, demandApproverIds(db), {
-          category: 'demand_approval', event: 'submitted',
-          title: `新的需求审批申请：${row.code}`,
-          body: `${applicantName} 提交了「${row.proj}」的需求申请（提出方：${row.proposer}），请前往审批中心处理。`,
+        notifyUsers(db, [row.dispatcher_id], {
+          category: 'demand_approval', event: 'delegated',
+          title: `收到待派发项目需求：${row.code}`,
+          body: `${applicantName} 提交了「${row.proj}」的项目需求，请在需求中心的「待我派发」中处理。`,
           actor_name: applicantName, target_type: 'demand', target_id: row.id
         });
         return row;
@@ -4268,7 +4290,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const db = store.read();
       const demand = db.demands.find(row => row.id === id);
       const linkedTasks = demand ? db.tasks.filter(task => task.demand_id === id) : [];
-      if (!demand || !readableDemand(user, demand, linkedTasks)) throw new RequestError(404, '未找到此需求。');
+      if (!demand || !readableDemand(db, user, demand, linkedTasks)) throw new RequestError(404, '未找到此需求。');
       const file = demandRequirementAttachments(db, id, linkedTasks).find(row => row.id === fileId);
       if (!file) throw new RequestError(404, '这条需求没有这份可下载的文件。');
       return file;
