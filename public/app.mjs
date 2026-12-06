@@ -852,6 +852,7 @@ const taskColumns = [
   { key: 'status', label: '状态', cell: task => `<td>${taskStatusBadges(task, true)}</td>` },
   { key: 'pri', label: '优先级', sortKey: 'pri', cell: task => `<td>${priorityBadge(task.pri)}</td>` },
   { key: 'owner_name', label: '负责人', adminOnly: true, cell: task => `<td>${shown(task.owner_name)}</td>` },
+  { key: 'desc', label: '任务描述', cell: task => descCell(task.desc) },
   { key: 'startTime', label: '开始时间', sortKey: 'startTime', cell: task => `<td class="task-date">${shown(task.startTime)}</td>` },
   { key: 'dueTime', label: '计划完成时间', sortKey: 'dueTime', cell: taskDeadlineCell },
   { key: 'endDate', label: '完成时间', sortKey: 'endTime', cell: task => `<td class="task-date">${shown(task.endTime)}</td>` },
@@ -859,7 +860,6 @@ const taskColumns = [
     key, label, sortKey: key, cell: (task, _isOverdue, _at, timings) =>
       `<td class="task-date">${taskTimingValue(task, key, timings[key])}</td>`
   })),
-  { key: 'desc', label: '任务描述', cell: task => descCell(task.desc) },
   { key: 'demand_proposer', label: '需求来源', cell: task => `<td>${shown(task.demand_proposer)}</td>` },
   { key: 'demand_creator_name', label: '需求创建人', cell: task => `<td>${shown(task.demand_creator_name)}</td>` },
   { key: 'dispatched_by_name', label: '需求派发人', cell: task => `<td>${shown(task.dispatched_by_name)}</td>` },
