@@ -218,3 +218,48 @@ test('regular demand creation and project stage auto-dispatch keep their existin
   assert.equal(task.response_due_at, null);
   assert.equal(demandDetail(records, other, demand.id).id, demand.id);
 });
+
+test('authorized members create and directly dispatch a project demand once', t => {
+  const { records, store } = fixture(t);
+  const creator = { ...engineer, permissions: ['create_project_demands'] };
+  const file = pendingFile(store, creator);
+  const input = { ...submission, dispatchKey: randomUUID(), files: [file] };
+  assert.throws(() => records.createProjectDemand(engineer, input), { status: 403 });
+  assert.throws(() => records.createProjectDemand(dispatcher, input), { status: 403 });
+  assert.equal(records.memberDemandChoices(creator).projects[0].npi_id, npi.id);
+  const { demand, task } = records.createProjectDemand(creator, input);
+  assert.equal(demand.approval_status, 'approved');
+  assert.equal(demand.is_project_demand, true);
+  assert.equal(demand.dispatcher_id, creator.id);
+  assert.equal(demand.can_dispatch, false);
+  assert.equal(demand.attachments[0].id, file.id);
+  assert.equal(demand.linked_tasks[0].id, task.id);
+  assert.equal(task.project_id, 1);
+  assert.equal(task.task_kind, 'P');
+  assert.equal(task.assignee_id, npi.id);
+  assert.equal(task.status, '待规划');
+  assert.equal(task.pri, '低');
+  assert.equal(task.response_due_at, null);
+  assert.equal(task.desc, '核对接口定义\n\n交付内容：接口清单');
+  assert.equal(records.attachmentForDownload(npi, task.id, file.id).id, file.id);
+  assert.equal(records.myDemands(creator).data[0].id, demand.id);
+  assert.equal(demandDetail(records, other, demand.id), undefined);
+  assert.deepEqual(records.query(other, { table: 'tasks', op: 'select', eq: ['id', task.id] }).data, []);
+  assert.deepEqual(records.listMessages(approver).messages, []);
+  assert.equal(records.createProjectDemand(creator, input).task.id, task.id);
+  assert.deepEqual(records.listMessages(npi).messages.map(message => message.target_id), [task.id]);
+});
+
+test('direct project demands accept a selected active assignee and roll back on invalid inputs', t => {
+  const { records, store } = fixture(t);
+  store.update(db => { db.profiles.find(row => row.owner_id === npi.id).status = '已离职'; });
+  const input = { ...submission, dispatchKey: randomUUID() };
+  const file = pendingFile(store, other);
+  assert.throws(() => records.createProjectDemand(primary, input), { status: 409 });
+  assert.throws(() => records.createProjectDemand(primary, { ...input, assignee_id: engineer.id, files: [file] }), { status: 400 });
+  assert.equal(store.read().demands.length, 0);
+  assert.equal(store.read().tasks.length, 0);
+  assert.equal(store.read().attachments[0].state, 'pending');
+  const { task } = records.createProjectDemand(primary, { ...input, assignee_id: engineer.id });
+  assert.equal(task.assignee_id, engineer.id);
+});

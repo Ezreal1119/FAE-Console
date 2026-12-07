@@ -104,6 +104,7 @@ const apiRoutes = new Map([
   ['/api/admin/projects/requirement-template', 'GET'], ['/api/admin/projects/requirement-template/change', 'POST'],
   ['/api/demand-options', 'GET'], ['/api/admin/demand-options', 'POST'], ['/api/demands/dispatch', 'POST'],
   ['/api/demands/mine', 'GET'], ['/api/demands/submission-options', 'GET'], ['/api/demands/submit', 'POST'],
+  ['/api/demands/create-project', 'POST'],
   ['/api/admin/workflows', 'GET'], ['/api/admin/workflows/change', 'POST'], ['/api/workflows', 'GET'],
   ['/api/demands/resubmit', 'POST'],
   ['/api/admin/demands/review', 'POST'],
@@ -331,8 +332,9 @@ function privateApi(url, session, body) {
     case '/api/admin/workflows/change': return records.changeWorkflowTemplate(session.user, body);
     case '/api/workflows': return records.workflowChoices();
     case '/api/demands/mine': return records.myDemands(session.user);
-    case '/api/demands/submission-options': return records.memberDemandChoices();
+    case '/api/demands/submission-options': return records.memberDemandChoices(session.user);
     case '/api/demands/submit': return records.submitMemberDemand(session.user, body);
+    case '/api/demands/create-project': return records.createProjectDemand(session.user, body);
     case '/api/demands/dispatch': return records.dispatchDemand(session.user, body);
     case '/api/demands/resubmit': return records.resubmitDemand(session.user, body);
     case '/api/admin/demands/review': return records.reviewDemand(session.user, body);

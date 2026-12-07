@@ -7,6 +7,7 @@ export const sessionSeconds = 30 * 86400;
 export const PERMISSIONS = [
   'manage_config',
   'manage_demands',
+  'create_project_demands',
   'manage_projects',
   'delete_projects',
   'manage_tasks',
@@ -38,6 +39,7 @@ export const hasAnyPermission = (user, permissions = PERMISSIONS) =>
 
 export const canManageConfig = user => hasPermission(user, 'manage_config');
 export const canManageDemands = user => hasPermission(user, 'manage_demands');
+export const canCreateProjectDemands = user => hasPermission(user, 'create_project_demands');
 export const canManageProjects = user => hasPermission(user, 'manage_projects');
 export const canDeleteProjects = user => hasPermission(user, 'delete_projects');
 export const canManageTasks = user => hasPermission(user, 'manage_tasks');
