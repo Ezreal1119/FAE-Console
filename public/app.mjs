@@ -3,7 +3,7 @@ import { bindAiHelp } from './ai-help.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime,
   formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
-  TASK_KINDS, taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, workingDuration
+  TASK_KINDS, taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, WORKDAY_HOURS, workingDuration
 } from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
 
@@ -939,17 +939,16 @@ function taskAutoPlanDialog() {
       <span><strong>开启自动规划</strong><small class="muted">响应截止时间结束时若仍未手动开始规划，自动进入开发中</small></span>
     </label>
     <div class="field auto-plan-field" data-auto-plan-field>
-      <label for="auto-plan-default-hours">未设定预计工时时的默认工时（小时，选填，上限 8 小时）</label>
-      <input id="auto-plan-default-hours" name="default_hours" type="number" min="0.01" max="8" step="0.01" inputmode="decimal" value="${current.default_hours ?? ''}" placeholder="留空则仅对派发人已设定预计工时的任务生效">
+      ${workDurationField('未设定预计工时时的默认工时（选填，上限 8 小时）', 'default_hours', current.default_hours, {
+        max: 8, placeholder: '留空则仅对派发人已设定预计工时的任务生效'
+      })}
       <p class="muted text-small" style="margin:4px 0 0;">若派发人已设定预计工时，将优先按派发人设定的预计工时自动开始（不受 8 小时上限限制）；若派发人未设定，填写此处后将按默认工时自动开始，留空则不自动规划。</p>
     </div>
   </div>`;
   const form = modalForm('自动规划', '响应截止前未手动规划时由系统自动进入开发中', fields, async values => {
     const enabled = Object.hasOwn(values, 'enabled');
-    const rawHours = String(form.elements.default_hours.value ?? '').trim();
-    let defaultHours = null;
-    if (rawHours !== '') {
-      defaultHours = Number(rawHours);
+    const defaultHours = workDurationHours(form.elements.default_hours);
+    if (defaultHours !== null) {
       if (!Number.isFinite(defaultHours) || defaultHours < 0.01 || defaultHours > 8 ||
           defaultHours !== Number(defaultHours.toFixed(2))) {
         throw new Error('默认工时须在 0.01 到 8 小时之间，最多两位小数。');
@@ -965,6 +964,7 @@ function taskAutoPlanDialog() {
   const defaultWrap = form.querySelector('[data-auto-plan-field]');
   const syncState = () => {
     defaultInput.disabled = !enabledBox.checked;
+    defaultWrap.querySelector('[data-work-duration-unit]').disabled = !enabledBox.checked;
     defaultWrap?.classList.toggle('is-dimmed', !enabledBox.checked);
   };
   enabledBox.addEventListener('change', syncState);
@@ -1710,7 +1710,10 @@ function workflowEditorPage() {
       <div class="tpl-row-3">
         <label>任务标题（必填）<input data-wf-field="title" data-wf-node="${text(node.key)}" maxlength="60" value="${text(node.title)}" placeholder="例如：样机拆机改造"></label>
         <label>默认负责人（选填）<select data-wf-field="assignee_id" data-wf-node="${text(node.key)}">${assigneeOptions}</select></label>
-        <label>预计工时（小时，选填）<input data-wf-field="estimated_hours" data-wf-node="${text(node.key)}" type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${node.estimated_hours ?? ''}" placeholder="留空不预设"></label>
+        ${workDurationField('预计工时（选填）', 'estimated_hours', node.estimated_hours, {
+          id: 'workflow-hours-' + node.key, max: 9999, placeholder: '留空不预设',
+          attributes: `data-wf-field="estimated_hours" data-wf-node="${text(node.key)}"`
+        })}
       </div>
       <label>任务描述（必填）<textarea data-wf-field="desc" data-wf-node="${text(node.key)}" rows="2" maxlength="2000" placeholder="写清楚要交付什么">${text(node.desc)}</textarea></label>
     </div>`;
@@ -1747,7 +1750,7 @@ function updateWorkflowField(input) {
   if (field === 'desc') { node.desc = input.value; return; }
   if (field === 'assignee_id') { node.assignee_id = input.value ? Number(input.value) : null; return; }
   if (field === 'estimated_hours') {
-    node.estimated_hours = input.value.trim() === '' ? null : Number(input.value);
+    node.estimated_hours = workDurationHours(input);
   }
 }
 
@@ -2410,7 +2413,7 @@ function projectForm(initial = {}) {
       const { initRequirement: operation, id } = draftButton.dataset;
       if (operation === 'save') {
         if (!form.elements.hours.reportValidity()) return;
-        const values = projectRequirementValues(Object.fromEntries(new FormData(form)));
+        const values = projectRequirementValues(Object.fromEntries(new FormData(form)), form.elements.hours);
         if (!trimmed(values.description) && !trimmed(values.deliverable)) {
           formError(container.querySelector('[data-init-requirement-editor] .form-error'), '请填写需求说明或交付内容。');
           return;
@@ -2623,11 +2626,11 @@ function confirmProjectTemplateChange(label, subtitle) {
 function projectRequirementFields(row, hasStepName) {
   return (hasStepName ? field('步骤名', 'step_name', row?.step_name, 'maxlength="500"') : '') +
     area('需求说明', 'description', row?.description) + area('交付内容', 'deliverable', row?.deliverable) +
-    field('计划投入工时（小时）', 'hours', row?.planned_hours, 'type="number" min="0" step="any" inputmode="decimal"');
+    workDurationField('计划投入工时', 'hours', row?.planned_hours, { min: 0, step: 'any' });
 }
 
-function projectRequirementValues({ step_name, description, deliverable, hours }) {
-  return { step_name, description, deliverable, planned_hours: hours ? Number(hours) : null };
+function projectRequirementValues({ step_name, description, deliverable }, hoursInput) {
+  return { step_name, description, deliverable, planned_hours: workDurationHours(hoursInput) };
 }
 
 function projectRequirementForm(code) {
@@ -2651,7 +2654,7 @@ function projectRequirementForm(code) {
     const result = await post(endpoint, {
       ...(isTemplate ? { project_type: templateType } : { projectId: project.id }),
       stage, action, code: row?.code, revision: row?.revision,
-      ...projectRequirementValues(values)
+      ...values
     });
     if (state.page === page && (isTemplate ? state.projectTemplate : state.projectDetail) === detail) {
       if (isTemplate) {
@@ -2672,18 +2675,19 @@ function projectRequirementForm(code) {
   const form = modalForm(row ? '编辑阶段需求' : '新增阶段需求', subtitle, fields, async (values, remove) => {
     if (!remove && !trimmed(values.description) && !trimmed(values.deliverable)) throw new Error('请填写需求说明或交付内容。');
     const operation = remove ? 'remove' : row ? 'update' : 'add';
+    const requirement = remove ? undefined : projectRequirementValues(values, form.elements.hours);
     if (isTemplate) {
       const session = state.user;
       const approved = await confirmProjectTemplateChange(remove ? '删除' : row ? '保存' : '新增', subtitle);
       if (!approved || state.user !== session || state.page !== page || state.projectTemplate !== detail ||
           !dialog.open || !dialog.contains(form)) return false;
-      return save(operation, remove ? undefined : values);
+      return save(operation, requirement);
     }
     if (remove) {
       confirmDelete('删除阶段需求', recordCodeText(row.code, '需求', `确定删除「${subtitlePrefix}`, '」？'), () => save('remove'));
       return false;
     }
-    return save(operation, values);
+    return save(operation, requirement);
   }, {
     secondarySubmit: row ? '删除' : undefined,
     hideCancel: !isTemplate,
@@ -2966,6 +2970,54 @@ function details(entries, className = 'form-grid') {
 function field(label, name, value = '', attributes = '') {
   return `<label>${label}<input name="${name}" value="${text(value)}" ${attributes}></label>`;
 }
+const convertedWorkHours = new WeakMap();
+
+function workDurationField(label, name, hours, { id = name, min = 0.01, max, step = '0.01', placeholder = '', attributes = '', actionHtml } = {}) {
+  const control = `<div class="work-duration-control" data-work-duration>
+    <input id="${text(id)}" name="${text(name)}" type="number" inputmode="decimal" value="${text(hours ?? '')}"
+      min="${min}"${max == null ? '' : ` max="${max}"`} step="${step}" placeholder="${text(placeholder)}" ${attributes}>
+    <select data-work-duration-unit aria-label="${text(label)}单位" title="1 天 = ${WORKDAY_HOURS} 小时">
+      <option value="hours">小时</option><option value="days">天</option>
+    </select>
+  </div>`;
+  return `<div class="work-duration-field"><label for="${text(id)}">${text(label)}</label>
+    ${actionHtml ? `<div class="work-duration-action">${control}${actionHtml}</div>` : control}</div>`;
+}
+
+function workDurationHours(input, unit = input.closest('[data-work-duration]').querySelector('[data-work-duration-unit]').value) {
+  if (input.validity.badInput) return NaN;
+  if (!input.value) return null;
+  const converted = convertedWorkHours.get(input);
+  if (converted?.value === input.value) return converted.hours;
+  const amount = input.valueAsNumber;
+  return unit === 'days' ? Number((amount * WORKDAY_HOURS).toFixed(2)) : amount;
+}
+
+function applyWorkDurationUnit(input, unit) {
+  input.dataset.hourMin ??= input.min;
+  input.dataset.hourMax ??= input.max;
+  input.dataset.hourStep ??= input.step;
+  input.min = unit === 'days' ? '0' : input.dataset.hourMin;
+  input.max = unit === 'days' ? '' : input.dataset.hourMax;
+  input.step = unit === 'days' ? 'any' : input.dataset.hourStep;
+}
+
+document.addEventListener('input', event => convertedWorkHours.delete(event.target), true);
+document.addEventListener('change', event => {
+  const select = event.target;
+  if (!select.matches('[data-work-duration-unit]')) return;
+  const input = select.closest('[data-work-duration]').querySelector('input');
+  const hours = workDurationHours(input, select.dataset.previousUnit ?? 'hours');
+  applyWorkDurationUnit(input, select.value);
+  select.dataset.previousUnit = select.value;
+  if (Number.isFinite(hours)) {
+    input.value = select.value === 'days' ? String(Number((hours / WORKDAY_HOURS).toPrecision(8))) : String(hours);
+    convertedWorkHours.set(input, { value: input.value, hours });
+  }
+  input.setCustomValidity('');
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
 function area(label, name, value, required = false) {
   return `<label>${label}<textarea name="${name}" rows="3" maxlength="10000"${required ? ' required' : ''}>${text(value)}</textarea></label>`;
 }
@@ -3319,7 +3371,10 @@ function taskDetail(id) {
   const optionKinds = [];
   const needsChoices = canEditProject;
   const estimateField = canEditEstimate
-    ? `<div class="field"><label for="task-detail-estimated-hours">预计工时（小时，选填）</label><div style="display:flex;gap:8px;align-items:center;"><input id="task-detail-estimated-hours" name="estimated_hours" type="number" min="0.01" step="0.01" inputmode="decimal" value="${task.estimated_hours ?? ''}" placeholder="留空由负责人开始规划时填写" style="flex:1;"><button type="button" class="button primary" data-action-save-estimate>修改工时</button></div><p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击“修改工时”生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
+    ? `<div class="field">${workDurationField('预计工时（选填）', 'estimated_hours', task.estimated_hours, {
+      placeholder: '留空由负责人开始规划时填写',
+      actionHtml: '<button type="button" class="button primary" data-action-save-estimate>修改工时</button>'
+    })}<p class="muted text-small" style="margin:4px 0 0;">负责人开始规划前可随时修改或留空，点击“修改工时”生效；填写后负责人规划时将锁定不可修改，留空则由负责人自由填写。</p></div>`
     : '';
   const fields = taskDetails(task, {
     editable: { proj: canEditProject, desc: canEditDetails },
@@ -3459,10 +3514,8 @@ function taskDetail(id) {
       let latest;
       try { latest = getRow('tasks', task.id); } catch { return; }
       formError(formMessage, '');
-      const raw = estField.value.trim();
-      let nextVal = null;
-      if (raw) {
-        nextVal = Number(raw);
+      const nextVal = workDurationHours(estField);
+      if (nextVal !== null) {
         if (!Number.isFinite(nextVal) || nextVal < 0.01 || nextVal !== Number(nextVal.toFixed(2))) {
           formError(formMessage, '请填写有效的预计工时，最小 0.01 小时，最多两位小数。');
           return;
@@ -4380,18 +4433,19 @@ function updateStartDialogDuePreview() {
   const dueDisplay = $('#task-start-due');
   if (!startDialogContext) return;
   const estimatedStart = estimatedTaskStart();
+  const hours = workDurationHours(input);
   $('#task-start-time').textContent = formatPlanningTime(estimatedStart);
   if (startDialogContext.earlyStart) {
-    const hours = input.valueAsNumber;
     dueDisplay.textContent = Number.isFinite(hours) && hours > 0 ? `前置完成后 +${hours}h` : '前置完成后按工时起算';
     return;
   }
-  const due = plannedCompletion(estimatedStart, input.valueAsNumber);
+  const due = plannedCompletion(estimatedStart, hours);
   dueDisplay.textContent = formatPlanningTime(due) || planDueHint;
 }
 
 function confirmTaskStart(plan, task, draftHours) {
   const input = taskStartDialog.querySelector('[name=plan_hours]');
+  const unit = taskStartDialog.querySelector('[data-work-duration-unit]');
   const hoursField = $('#task-start-hours-field');
   const lockedBox = $('#task-start-locked-hours');
   const lockedValue = $('#task-start-locked-value');
@@ -4407,6 +4461,10 @@ function confirmTaskStart(plan, task, draftHours) {
     ? '前置任务尚未完成。提前开始后响应用时为 0，任务工时从现在起算；计划完成时间与逾期将在前置任务全部完成后按计划投入工时起算。'
     : '确认后，系统按计划投入工时计算完成时间。请在计划完成时间前完成任务，超时将计入逾期。';
   $('#task-start-priority').innerHTML = priorityBadge(priority);
+  unit.value = unit.dataset.previousUnit = 'hours';
+  applyWorkDurationUnit(input, 'hours');
+  convertedWorkHours.delete(input);
+  unit.dispatchEvent(new Event('change'));
   if (lockedHours != null) {
     input.value = String(lockedHours);
     input.readOnly = true;
@@ -4432,7 +4490,7 @@ function confirmTaskStart(plan, task, draftHours) {
   taskStartDialog.returnValue = 'cancel';
   return new Promise(resolve => {
     taskStartDialog.addEventListener('close', () => {
-      const hours = input.valueAsNumber;
+      const hours = workDurationHours(input);
       startDialogContext = null;
       resolve(taskStartDialog.returnValue === 'start' ? { plannedHours: hours } : null);
     }, { once: true });
@@ -4441,20 +4499,32 @@ function confirmTaskStart(plan, task, draftHours) {
 }
 
 function bindPlanHours(input, preview) {
+  const unit = input.closest('[data-work-duration]').querySelector('[data-work-duration-unit]');
+  unit.title = `1 天 = ${WORKDAY_HOURS} 小时`;
+  const buttons = input.parentElement.querySelectorAll('[data-plan-step]');
   function adjust(delta) {
     const current = input.valueAsNumber;
     if (!Number.isFinite(current) && delta < 0) return;
-    const hundredths = Number.isFinite(current) ? Math.round(current * 100) : 0;
-    input.value = String(Math.max(1, hundredths + delta * 100) / 100);
+    const days = unit.value === 'days';
+    const min = days ? 0.01 / WORKDAY_HOURS : 0.01;
+    const next = (Number.isFinite(current) ? current : 0) + delta;
+    input.value = String(Number(Math.max(min, next).toFixed(days ? 6 : 2)));
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
   input.addEventListener('input', preview);
+  input.addEventListener('change', preview);
   input.addEventListener('keydown', event => {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     event.preventDefault();
     adjust(event.key === 'ArrowUp' ? 1 : -1);
   });
-  for (const button of input.parentElement.querySelectorAll('[data-plan-step]')) {
+  unit.addEventListener('change', () => {
+    for (const button of buttons) {
+      const verb = Number(button.dataset.planStep) > 0 ? '增加' : '减少';
+      button.setAttribute('aria-label', verb + ' 1 ' + (unit.value === 'days' ? '天' : '小时'));
+    }
+  });
+  for (const button of buttons) {
     button.addEventListener('click', () => adjust(Number(button.dataset.planStep)));
   }
 }
@@ -4507,10 +4577,8 @@ function dispatchDemandForm(demand) {
       if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
         throw new Error(`请为${label}选择负责人。`);
       }
-      const rawHours = entry.hoursInput.value.trim();
-      let estimatedHours = null;
-      if (rawHours !== '') {
-        estimatedHours = Number(rawHours);
+      const estimatedHours = workDurationHours(entry.hoursInput);
+      if (estimatedHours !== null) {
         if (!Number.isFinite(estimatedHours) || estimatedHours < 0.01 || estimatedHours > 9999 ||
             estimatedHours !== Number(estimatedHours.toFixed(2))) {
           throw new Error(`${label}的预计工时无效，最小 0.01 小时，最大 9999 小时，最多两位小数。`);
@@ -4595,7 +4663,9 @@ function dispatchDemandForm(demand) {
     </div>
     <div class="form-grid">
       ${choiceField('负责人', key, { required: true })}
-      <label>预计工时（小时，选填）<input data-dispatch-hours type="number" min="0.01" max="9999" step="0.01" inputmode="decimal" value="${text(estimatedHours ?? '')}" placeholder="留空由负责人开始任务时填写"></label>
+      ${workDurationField('预计工时（选填）', key + '_hours', estimatedHours, {
+        max: 9999, placeholder: '留空由负责人开始任务时填写', attributes: 'data-dispatch-hours'
+      })}
     </div>
     <label>任务描述（必填）<textarea data-dispatch-desc rows="2" maxlength="10000" placeholder="写清楚这位负责人要交付什么">${text(desc ?? '')}</textarea></label>`;
     if (insertAfter) insertAfter.card.after(card);
@@ -4621,7 +4691,7 @@ function dispatchDemandForm(demand) {
       const copied = addDispatchRow({
         title: entry.title,
         assigneeId: null,
-        estimatedHours: entry.hoursInput.value.trim(),
+        estimatedHours: workDurationHours(entry.hoursInput),
         desc: entry.descInput.value
       }, entry);
       copied?.card.querySelector('input[role="combobox"]')?.focus();
@@ -6412,7 +6482,7 @@ bindPlanHours(taskStartDialog.querySelector('[name=plan_hours]'), updateStartDia
 taskStartDialog.querySelector('[data-start-cancel]').addEventListener('click', () => taskStartDialog.close('cancel'));
 taskStartDialog.addEventListener('submit', event => {
   const input = event.target.elements.plan_hours;
-  if (startDialogContext && plannedCompletion(estimatedTaskStart(), input.valueAsNumber)) return;
+  if (startDialogContext && plannedCompletion(estimatedTaskStart(), workDurationHours(input))) return;
   event.preventDefault();
   input.setCustomValidity('请填写有效的计划投入工时，至少为 1 分钟。');
   input.reportValidity();

@@ -12,6 +12,7 @@ const workingWeekdays = [1, 2, 3, 4, 5];
 const monthlyWorkingWeekday = 6;
 const gregorianCycleDays = 146_097;
 const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + closes - opens, 0);
+export const WORKDAY_HOURS = workdayMinutes / 60;
 const cycleWorkMinutes = (gregorianCycleDays / 7 * workingWeekdays.length + 400 * 12) * workdayMinutes;
 const dayMs = dayMinutes * minuteMs;
 const offsetMs = shanghaiOffset * minuteMs;
@@ -26,7 +27,8 @@ export function describeWorkSchedule() {
     .map(value => String(value).padStart(2, '0')).join(':');
   return [
     '工作日：' + workingWeekdays.map(day => weekdays[day]).join('、') + '及每月最后一个' + weekdays[monthlyWorkingWeekday],
-    '工作时段（北京时间）：' + workPeriods.map(period => period.map(formatTime).join('–')).join('、')
+    '工作时段（北京时间）：' + workPeriods.map(period => period.map(formatTime).join('–')).join('、'),
+    '工时单位：1 个工作日 = ' + WORKDAY_HOURS + ' 小时'
   ].join('\n');
 }
 
