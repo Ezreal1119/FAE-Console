@@ -67,6 +67,6 @@ test('AI receives the effective role and granted permissions for each request', 
   assert.deepEqual(prompts, [
     '角色：普通成员\n已授予的功能权限：无额外授权',
     '角色：已授权成员\n已授予的功能权限：需求管理',
-    '角色：超级管理员\n已授予的功能权限：基础配置、需求管理、项目管理、任务管理、流程审批、自动审批、人员管理'
+    '角色：超级管理员\n已授予的功能权限：基础配置、需求管理、项目管理、删除项目、任务管理、流程审批、自动审批、人员管理'
   ]);
 });

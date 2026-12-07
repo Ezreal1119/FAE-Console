@@ -8,6 +8,7 @@ export const PERMISSIONS = [
   'manage_config',
   'manage_demands',
   'manage_projects',
+  'delete_projects',
   'manage_tasks',
   'approve_workflows',
   'auto_approve',
@@ -15,6 +16,8 @@ export const PERMISSIONS = [
 ];
 const permissionSet = new Set(PERMISSIONS);
 const legacyAdminPermissions = ['manage_config', 'manage_demands', 'manage_projects', 'manage_tasks', 'manage_people'];
+const legacyApproverPermissions = PERMISSIONS.filter(permission =>
+  legacyAdminPermissions.includes(permission) || permission === 'approve_workflows' || permission === 'auto_approve');
 
 export const isAdmin = user => user?.role === '管理员';
 export const isPrimaryAdmin = user => isAdmin(user) && user?.primary_admin === true;
@@ -36,6 +39,7 @@ export const hasAnyPermission = (user, permissions = PERMISSIONS) =>
 export const canManageConfig = user => hasPermission(user, 'manage_config');
 export const canManageDemands = user => hasPermission(user, 'manage_demands');
 export const canManageProjects = user => hasPermission(user, 'manage_projects');
+export const canDeleteProjects = user => hasPermission(user, 'delete_projects');
 export const canManageTasks = user => hasPermission(user, 'manage_tasks');
 export const canApproveWorkflows = user => hasPermission(user, 'approve_workflows');
 export const canAutoApprove = user => hasPermission(user, 'auto_approve');
@@ -219,7 +223,7 @@ function migrateUserPermissions(store) {
       if (isPrimaryAdmin(user) || Array.isArray(user.permissions)) continue;
       if (isAdmin(user)) {
         const isLegacyApprover = user.account === '800675' || empNoByUser.get(user.id) === '800675';
-        user.permissions = isLegacyApprover ? [...PERMISSIONS] : [...legacyAdminPermissions];
+        user.permissions = isLegacyApprover ? [...legacyApproverPermissions] : [...legacyAdminPermissions];
       } else {
         user.permissions = [];
       }

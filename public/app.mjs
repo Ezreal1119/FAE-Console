@@ -89,6 +89,7 @@ const PERMISSION_ITEMS = [
   { key: 'manage_config', label: '授权基础配置', desc: '访问基础配置，维护选项、任务模板、项目经理名单、项目标准需求模板及团队/岗位选项' },
   { key: 'manage_demands', label: '授权需求管理', desc: '访问需求中心，查看需求、新建需求、派发任务及管理需求文件' },
   { key: 'manage_projects', label: '授权项目管理', desc: '新建项目、推进项目阶段、维护/推送项目需求及管理项目文件' },
+  { key: 'delete_projects', label: '授权删除项目', desc: '删除项目及其阶段需求清单和项目文件，已有任务和需求会保留' },
   { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
   { key: 'approve_workflows', label: '授权审批', desc: '访问审批中心，审批需求/项目/延期申请、驳回任务异常并接收审批通知' },
   { key: 'auto_approve', label: '授权自动审批', desc: '自己发起的需求、项目、延期等所有流程无需审批，直接通过' },
@@ -99,6 +100,7 @@ const hasPerm = key => primaryAdmin() || Boolean(state.user?.permissions?.includ
 const canManageConfig = () => hasPerm('manage_config');
 const canManageDemands = () => hasPerm('manage_demands');
 const canManageProjects = () => hasPerm('manage_projects');
+const canDeleteProjects = () => hasPerm('delete_projects');
 const canManageTasks = () => hasPerm('manage_tasks');
 const demandApprover = () => hasPerm('approve_workflows');
 const canAutoApprove = () => hasPerm('auto_approve');
@@ -1916,11 +1918,10 @@ function projectNpiOptions(people, currentId, currentName) {
 function projectDetailPage() {
   const isAdminUser = canManageProjects();
   const canBulkPush = canAutoApprove();
-  const detailActions = primaryAdmin() && state.projectDetail
-    ? action('重命名项目', 'project-rename', state.projectDetail.project.id) +
-      action('删除项目', 'project-remove', state.projectDetail.project.id, 'button danger') +
-      action('返回项目中心', 'project-list')
-    : action('返回项目中心', 'project-list');
+  const projectId = state.projectDetail?.project.id;
+  const detailActions = (projectId && primaryAdmin() ? action('重命名项目', 'project-rename', projectId) : '') +
+    (projectId && canDeleteProjects() ? action('删除项目', 'project-remove', projectId, 'button danger') : '') +
+    action('返回项目中心', 'project-list');
   const titleName = state.projectDetail?.project.name || (/^\d+$/.test(linkedProjectName() || '') ? PAGE_TITLES.projectDetail : linkedProjectName()) || PAGE_TITLES.projectDetail;
   const typeBadge = state.projectDetail?.project
     ? `<span class="tag start" style="vertical-align:middle;margin-left:10px;font-weight:500;">${text(state.projectDetail.project.project_type || '标准项目')}</span>`
@@ -2583,9 +2584,9 @@ async function deleteProjectFile(button) {
 }
 
 function projectDeleteForm(projectId) {
-  if (!primaryAdmin() || !projectId || !state.projectDetail) return;
+  if (!canDeleteProjects() || !same(state.projectDetail?.project.id, projectId)) return;
   const name = state.projectDetail.project.name;
-  modalForm('删除项目', `确定删除「${name}」及其阶段需求清单？已有任务和需求会保留项目名称。`,
+  modalForm('删除项目', `确定删除「${name}」及其阶段需求清单和项目文件？已有任务和需求会保留项目名称。`,
     field('请输入「我确定」以确认删除', 'confirm', '', 'required autocomplete="off" placeholder="请输入：我确定"'), async values => {
       if (trimmed(values.confirm) !== '我确定') throw new Error('请输入「我确定」后再确认删除。');
       await changeProject('remove', projectId);

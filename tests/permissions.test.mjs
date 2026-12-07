@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  PERMISSIONS, canApproveWorkflows, canAutoApprove, canManageConfig,
+  PERMISSIONS, canApproveWorkflows, canAutoApprove, canDeleteProjects, canManageConfig,
   canManageDemands, canManagePeople, canManageProjects, canManageTasks, openAccounts
 } from '../backend/accounts.mjs';
 import { openRecords } from '../backend/records.mjs';
@@ -61,7 +61,7 @@ test('the primary admin profile and account are only returned to the primary adm
   assert(accounts.list(primary).accounts.some(account => account.id === primary.id));
 });
 
-test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict destructive ops to primary admin', () => {
+test('granular permissions migrate legacy accounts without granting project deletion', () => {
   const { dir, store, accounts, records } = setupWorkspace();
   try {
     const getUser = id => store.read().users.find(u => u.id === id);
@@ -71,7 +71,8 @@ test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict
     const member = getUser(4);         // 805887
 
     // 1. Migration check
-    assert.deepEqual(legacyApprover.permissions, PERMISSIONS);
+    const originalPermissions = PERMISSIONS.filter(permission => permission !== 'delete_projects');
+    assert.deepEqual(legacyApprover.permissions, originalPermissions);
     assert.equal(canApproveWorkflows(legacyApprover), true);
     assert.equal(canAutoApprove(legacyApprover), true);
     assert.equal(canApproveWorkflows(legacyAdmin), false);
@@ -108,9 +109,8 @@ test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict
     });
     assert.equal(autoDemand.approval_status, 'approved');
 
-    // 3. Destructive ops (delete task, rename/remove project) are strictly super-admin only
-    // Even if user 3 is granted ALL 7 permissions, they still cannot delete tasks or rename/remove projects
-    accounts.setPermissions(superAdmin, { userId: 3, permissions: [...PERMISSIONS] });
+    // The original grants do not include project deletion.
+    accounts.setPermissions(superAdmin, { userId: 3, permissions: originalPermissions });
     const fullPermUser = getUser(3);
 
     const dispatched = records.dispatchDemand(autoMember, {
@@ -125,18 +125,17 @@ test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict
     });
     const taskId = dispatched.tasks[0].id;
 
-    // Non-primary admin with all 7 perms CANNOT delete task
+    // Task deletion and project renaming still require the primary administrator.
     assert.throws(() => records.query(fullPermUser, {
       table: 'tasks', op: 'delete', eq: ['id', taskId]
     }), /仅超级管理员可以删除任务/);
 
-    // Non-primary admin with all 7 perms CANNOT rename or remove project
     assert.throws(() => records.changeProject(fullPermUser, {
       action: 'rename', projectId: 1, newName: 'SQ27M-NEW'
     }), /仅超级管理员可以重命名项目/);
     assert.throws(() => records.changeProject(fullPermUser, {
       action: 'remove', projectId: 1
-    }), /仅超级管理员可以删除项目/);
+    }), /无删除项目权限/);
 
     // 4. Linked task attachment_count counts only bound delivery attachments (not shared requirement files)
     store.update(db => {
@@ -158,4 +157,35 @@ test('granular permissions migrate cleanly, remove 800675 hardcode, and restrict
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('only the primary admin can grant or revoke independent project deletion access', t => {
+  const { dir, store, accounts, records } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [primary, legacyApprover] = store.read().users;
+  const member = () => store.read().users.find(user => user.id === 4);
+  const remove = { action: 'remove', projectId: 1 };
+  const grant = { userId: member().id, permissions: ['delete_projects'] };
+
+  assert.equal(canDeleteProjects(legacyApprover), false);
+  assert.throws(() => accounts.setPermissions(legacyApprover, grant), { status: 403 });
+  assert.throws(() => records.changeProject(member(), remove), { status: 403 });
+  accounts.setPermissions(primary, grant);
+  assert.equal(canDeleteProjects(member()), true);
+  assert.equal(canManageProjects(member()), false);
+  assert.throws(() => records.changeProject(member(), { action: 'update', projectId: 1, description: 'changed' }), { status: 403 });
+  assert.throws(() => records.changeProject(member(), { action: 'rename', projectId: 1, newName: '新名字' }), { status: 403 });
+
+  accounts.setPermissions(primary, { ...grant, permissions: [] });
+  assert.throws(() => records.changeProject(member(), remove), { status: 403 });
+  accounts.setPermissions(primary, grant);
+  store.update(db => {
+    db.demands.push({ id: 1, project_id: 1, proj: 'SQ27M' });
+    db.tasks.push({ id: 1, demand_id: 1, project_id: 1, proj: 'SQ27M' });
+  });
+  records.changeProject(member(), remove);
+  const db = store.read();
+  assert.equal(db.projects.some(project => project.id === 1), false);
+  assert.equal(db.demands[0].proj, 'SQ27M');
+  assert.equal(db.tasks[0].proj, 'SQ27M');
 });

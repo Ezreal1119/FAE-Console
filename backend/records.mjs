@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { attachmentKind, bindAttachments } from './attachments.mjs';
 import {
-  canApproveWorkflows, canAutoApprove, canManageDemands, canManagePeople,
+  canApproveWorkflows, canAutoApprove, canDeleteProjects, canManageDemands, canManagePeople,
   canManageProjects, canManageTasks, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
 } from './accounts.mjs';
 import {
@@ -3122,6 +3122,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       project_manager: manager, npi_manager_id: npiId, initiation_files: initiationFiles, initiation_requirements: initiationRequirements = []
     } = {}) {
       if (!['create', 'update', 'rename', 'remove'].includes(action)) throw new RequestError(400, '项目操作无效。');
+      if (action === 'remove') {
+        if (!canDeleteProjects(user)) throw new RequestError(403, '无删除项目权限。');
+      } else if (!canManageProjects(user)) {
+        throw new RequestError(403, '无项目管理权限。');
+      }
       if (action === 'create') {
         name = optionalText(name);
         deviceType = optionalText(deviceType);
@@ -3372,7 +3377,6 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               }
             }
           } else if (action === 'remove') {
-            if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以删除项目。');
             db.projects = db.projects.filter(item => item.id !== project.id);
             syncDemandOptionProjects(db);
             if (db.projectRequirements) delete db.projectRequirements[String(project.id)];

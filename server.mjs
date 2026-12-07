@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  canApproveWorkflows, canManageConfig, canManagePeople, canManageProjects,
+  canApproveWorkflows, canDeleteProjects, canManageConfig, canManagePeople, canManageProjects,
   isPrimaryAdmin, openAccounts, sessionSeconds
 } from './backend/accounts.mjs';
 import { loadAiHelp } from './backend/ai-help.mjs';
@@ -235,8 +235,12 @@ function checkAdminRoutePermission(path, user) {
     if (!canManageConfig(user) && !canManageProjects(user)) throw new RequestError(403, '无基础配置或项目管理权限。');
     return;
   }
+  if (path === '/api/admin/projects/change') {
+    if (!canManageProjects(user) && !canDeleteProjects(user)) throw new RequestError(403, '无项目管理或删除项目权限。');
+    return;
+  }
   if ([
-    '/api/admin/projects', '/api/admin/projects/detail', '/api/admin/projects/change',
+    '/api/admin/projects', '/api/admin/projects/detail',
     '/api/admin/projects/requirements/change', '/api/admin/projects/requirements/push',
     '/api/admin/projects/requirements/push-stage', '/api/admin/projects/attachments',
     '/api/admin/projects/attachments/delete'
