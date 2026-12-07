@@ -38,7 +38,7 @@ const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfi
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
-  demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '',
+  demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '待审批',
   projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
@@ -1267,6 +1267,8 @@ function filteredDemandApprovals() {
     })
     .toSorted((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id);
 }
+const pendingDemandApprovals = () => filteredDemandApprovals().filter(row => row.approval_status === 'pending');
+
 function demandApprovalRows(demands) {
   return demands.map(demand => {
     const isPending = demand.approval_status === 'pending';
@@ -1392,7 +1394,8 @@ function demandApprovalsPage() {
     return header + pagedListPanel('extensionApprovals', toolbar);
   }
   const statusFilter = filterSelect('approvalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回', '已终止'], '全部状态');
-  const toolbar = `<div class="toolbar">${search('approvalQuery', '搜索需求编码、项目、申请人或说明')}${statusFilter}</div>`;
+  const approveButton = `<button type="button" class="button primary" data-action="demand-approve-batch"${pendingDemandApprovals().length ? '' : ' disabled'}>一键审批</button>`;
+  const toolbar = `<div class="toolbar">${search('approvalQuery', '搜索需求编码、项目、申请人或说明')}${statusFilter}${approveButton}</div>`;
   return header + pagedListPanel('demandApprovals', toolbar);
 }
 
@@ -1493,6 +1496,10 @@ function updatePagedList(key) {
   pager.querySelector('[data-page-label]').textContent = page.pageLabel;
   pager.querySelector('[data-list-step="-1"]').disabled = page.previousDisabled;
   pager.querySelector('[data-list-step="1"]').disabled = page.nextDisabled;
+  if (key === 'demandApprovals') {
+    const approveButton = content.querySelector('[data-action="demand-approve-batch"]');
+    if (approveButton) approveButton.disabled = !pendingDemandApprovals().length;
+  }
   return pager;
 }
 
@@ -5207,6 +5214,21 @@ function approveDemand(id, onCancel) {
   }, { submit: '确认通过', submitClass: 'success', onCancel });
 }
 
+function approveFilteredDemands() {
+  if (!demandApprover()) return;
+  const demandIds = pendingDemandApprovals().map(row => row.id);
+  if (!demandIds.length) return;
+  const session = state.user;
+  modalForm('一键审批',
+    `确认通过当前筛选结果中的 ${demandIds.length} 条待审批需求（含其他页）？通过后由对应派发人派发。`,
+    '', async () => {
+      const { approvedCount, skippedCount } = await post('/api/admin/demands/approve-batch', { demandIds });
+      if (state.user !== session) return false;
+      for (const id of demandIds) demandDetailsCache.delete(String(id));
+      toast(`已通过 ${approvedCount} 条需求${skippedCount ? `，已跳过 ${skippedCount} 条状态已变化或已移除的需求` : ''}。`);
+    }, { submit: '确认全部通过', submitClass: 'success' });
+}
+
 function rejectDemand(id, onCancel) {
   const demand = getRow('demands', id);
   if (!demandApprover() || demand.approval_status !== 'pending') return;
@@ -5929,6 +5951,7 @@ const actions = {
     if (demand) taskForm(demand);
   },
   'demand-approve': id => approveDemand(id),
+  'demand-approve-batch': approveFilteredDemands,
   'demand-reject': id => rejectDemand(id),
   'approval-tab': tab => {
     state.approvalTab = tab === 'projects' ? 'projects' : tab === 'extensions' ? 'extensions' : 'demands';

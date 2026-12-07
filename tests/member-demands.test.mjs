@@ -98,6 +98,32 @@ test('member demand goes through approval before the selected person can dispatc
   assert.equal(store.read().tasks.filter(row => row.demand_id === demand.id).length, 1);
 });
 
+test('bulk approval only approves requested pending demands and sends the usual notices once', t => {
+  const { records, store } = fixture(t);
+  const legacy = existingApprovalDemand(records, store);
+  const submitRegular = descr => records.query(dispatcher, {
+    table: 'demands', op: 'insert', payload: { proj: '项目甲', proposer: '客户', descr }
+  }).data[0];
+  const regular = submitRegular('一起审批');
+  const rejected = submitRegular('已驳回');
+  const outside = submitRegular('不在筛选范围');
+  records.reviewDemand(approver, { demandId: rejected.id, decision: 'reject' });
+  const batch = { demandIds: [legacy.id, regular.id, regular.id, rejected.id, 999] };
+  assert.throws(() => records.approveDemands(dispatcher, batch), { status: 403 });
+  assert.throws(() => records.approveDemands(approver, { demandIds: [regular.id, null] }), { status: 400 });
+  assert.equal(demandDetail(records, approver, regular.id).approval_status, 'pending');
+  assert.deepEqual(records.approveDemands(approver, batch), { approvedCount: 2, skippedCount: 2 });
+  assert.equal(demandDetail(records, approver, legacy.id).approved_by_id, approver.id);
+  assert.equal(demandDetail(records, dispatcher, legacy.id).can_dispatch, true);
+  assert.equal(demandDetail(records, approver, regular.id).approval_status, 'approved');
+  assert.equal(demandDetail(records, approver, rejected.id).approval_status, 'rejected');
+  assert.equal(demandDetail(records, approver, outside.id).approval_status, 'pending');
+  assert.deepEqual(records.approveDemands(approver, batch), { approvedCount: 0, skippedCount: 4 });
+  assert.deepEqual(records.listMessages(engineer).messages.map(message => message.event), ['approved']);
+  assert.equal(records.listMessages(dispatcher).messages.filter(message => message.event === 'delegated').length, 1);
+  assert.equal(store.read().tasks.length, 0);
+});
+
 test('only the creator can correct and resubmit a rejected member demand, keeping its files', t => {
   const { records, store } = fixture(t);
   const file = pendingFile(store, engineer);

@@ -108,6 +108,7 @@ const apiRoutes = new Map([
   ['/api/admin/workflows', 'GET'], ['/api/admin/workflows/change', 'POST'], ['/api/workflows', 'GET'],
   ['/api/demands/resubmit', 'POST'],
   ['/api/admin/demands/review', 'POST'],
+  ['/api/admin/demands/approve-batch', 'POST'],
   ['/api/admin/project-applications', 'GET'], ['/api/admin/project-applications/review', 'POST'],
   ['/api/admin/task-extensions', 'GET'], ['/api/admin/task-extensions/review', 'POST'],
   ['/api/messages', 'GET'], ['/api/messages/read', 'POST'],
@@ -250,7 +251,7 @@ function checkAdminRoutePermission(path, user) {
     return;
   }
   if ([
-    '/api/admin/demands/review', '/api/admin/project-applications', '/api/admin/project-applications/review',
+    '/api/admin/demands/review', '/api/admin/demands/approve-batch', '/api/admin/project-applications', '/api/admin/project-applications/review',
     '/api/admin/task-extensions', '/api/admin/task-extensions/review'
   ].includes(path)) {
     if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
@@ -338,6 +339,7 @@ function privateApi(url, session, body) {
     case '/api/demands/dispatch': return records.dispatchDemand(session.user, body);
     case '/api/demands/resubmit': return records.resubmitDemand(session.user, body);
     case '/api/admin/demands/review': return records.reviewDemand(session.user, body);
+    case '/api/admin/demands/approve-batch': return records.approveDemands(session.user, body);
     case '/api/admin/project-applications': return records.listProjectApplications(session.user, url.searchParams.get('id'));
     case '/api/admin/project-applications/review': return records.reviewProjectApplication(session.user, body);
     case '/api/admin/task-extensions': return records.listTaskExtensions(session.user, url.searchParams.get('id'));

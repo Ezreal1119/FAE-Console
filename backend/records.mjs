@@ -1562,6 +1562,43 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     return row;
   }
 
+  function applyDemandReview(db, user, demand, decision, rejectReason = null) {
+    const timestamp = now();
+    demand.approval_status = decision === 'approve' ? 'approved' : 'rejected';
+    demand.approved_by_id = user.id;
+    demand.approved_by_name = displayName(db, user);
+    demand.approved_at = timestamp;
+    demand.reject_reason = rejectReason;
+    demand.updated_at = timestamp;
+    const recipientId = demandCreatorId(demand);
+    const memberSubmission = isMemberDemand(demand);
+    if (validId(recipientId)) {
+      notifyUsers(db, [recipientId], {
+        category: 'demand_approval',
+        event: decision === 'approve' ? 'approved' : 'rejected',
+        title: decision === 'approve' ? `需求申请已通过：${demand.code}` : `需求申请已驳回：${demand.code}`,
+        body: decision === 'approve'
+          ? `${demand.approved_by_name} 已审批通过你提交的需求「${demand.code}」（${demand.proj}），${memberSubmission ? '等待指定派发人派发' : '现在可以进行派发'}。`
+          : `${demand.approved_by_name} 驳回了你提交的需求「${demand.code}」（${demand.proj}）${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
+        actor_name: demand.approved_by_name,
+        target_type: 'demand',
+        target_id: demand.id
+      });
+    }
+    if (memberSubmission && decision === 'approve') {
+      const confirmed = activeAdmins(db).find(item => item.id === demand.dispatcher_id);
+      const dispatcherId = confirmed?.id ?? db.users.find(isPrimaryAdmin)?.id;
+      notifyUsers(db, [dispatcherId], {
+        category: 'demand_approval', event: 'delegated',
+        title: `收到委托待派发需求：${demand.code}`,
+        body: confirmed
+          ? `需求「${demand.code}」（${demand.proj}）已审批通过，请在需求中心的「待我派发」中处理。`
+          : `需求「${demand.code}」（${demand.proj}）已审批通过，原派发人已不可用，请协助派发。`,
+        actor_name: demand.approved_by_name, target_type: 'demand', target_id: demand.id
+      });
+    }
+  }
+
   function planningTask(db, user, id) {
     const task = db.tasks.find(row => row.id === id);
     if (!task) throw new RequestError(404, '未找到此任务。');
@@ -2904,43 +2941,28 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (isMemberDemand(demand) && decision === 'reject' && !rejectReason) {
           throw new RequestError(400, '请填写驳回原因，方便提交人修改后重提。');
         }
-        const timestamp = now();
-        demand.approval_status = decision === 'approve' ? 'approved' : 'rejected';
-        demand.approved_by_id = user.id;
-        demand.approved_by_name = displayName(db, user);
-        demand.approved_at = timestamp;
-        demand.reject_reason = rejectReason;
-        demand.updated_at = timestamp;
-        const recipientId = demandCreatorId(demand);
-        const memberSubmission = isMemberDemand(demand);
-        if (validId(recipientId)) {
-          notifyUsers(db, [recipientId], {
-            category: 'demand_approval',
-            event: decision === 'approve' ? 'approved' : 'rejected',
-            title: decision === 'approve' ? `需求申请已通过：${demand.code}` : `需求申请已驳回：${demand.code}`,
-            body: decision === 'approve'
-              ? `${demand.approved_by_name} 已审批通过你提交的需求「${demand.code}」（${demand.proj}），${memberSubmission ? '等待指定派发人派发' : '现在可以进行派发'}。`
-              : `${demand.approved_by_name} 驳回了你提交的需求「${demand.code}」（${demand.proj}）${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
-            actor_name: demand.approved_by_name,
-            target_type: 'demand',
-            target_id: demand.id
-          });
-        }
-        if (memberSubmission && decision === 'approve') {
-          const confirmed = activeAdmins(db).find(item => item.id === demand.dispatcher_id);
-          const dispatcherId = confirmed?.id ?? db.users.find(isPrimaryAdmin)?.id;
-          notifyUsers(db, [dispatcherId], {
-            category: 'demand_approval', event: 'delegated',
-            title: `收到委托待派发需求：${demand.code}`,
-            body: confirmed
-              ? `需求「${demand.code}」（${demand.proj}）已审批通过，请在需求中心的「待我派发」中处理。`
-              : `需求「${demand.code}」（${demand.proj}）已审批通过，原派发人已不可用，请协助派发。`,
-            actor_name: demand.approved_by_name, target_type: 'demand', target_id: demand.id
-          });
-        }
+        applyDemandReview(db, user, demand, decision, rejectReason);
         return demand;
       });
       return { demand: publicRecord(store.read(), user, 'demands', row) };
+    },
+
+    approveDemands(user, { demandIds }) {
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+      if (!Array.isArray(demandIds) || !demandIds.length || !demandIds.every(validId)) {
+        throw new RequestError(400, '请选择要审批的需求。');
+      }
+      const ids = new Set(demandIds);
+      return store.update(db => {
+        let approvedCount = 0;
+        for (const demand of db.demands) {
+          if (!ids.has(demand.id) || demandApprovalStatus(demand) !== 'pending' ||
+              isMemberProjectDemand(demand) || isDirectProjectDemand(demand)) continue;
+          applyDemandReview(db, user, demand, 'approve');
+          approvedCount++;
+        }
+        return { approvedCount, skippedCount: ids.size - approvedCount };
+      });
     },
 
     resubmitDemand(user, input) {
