@@ -1155,14 +1155,15 @@ function tasksPage() {
 }
 
 const demandHeaders = ['需求编码', '项目', '项目阶段', '任务进度', '当前负责人', '提出方', '派发人', '创建人', '需求说明'];
-const approvalStatusLabels = { pending: '待审批', approved: '已通过', rejected: '已驳回' };
-const approvalStatusFilterMap = { 待审批: 'pending', 已通过: 'approved', 已驳回: 'rejected' };
+const approvalStatusLabels = { pending: '待审批', approved: '已通过', rejected: '已驳回', terminated: '已终止' };
+const approvalStatusFilterMap = { 待审批: 'pending', 已通过: 'approved', 已驳回: 'rejected', 已终止: 'terminated' };
 function approvalStatusBadge(status) {
   const key = status || 'approved';
-  const cls = key === 'pending' ? 'test' : key === 'rejected' ? 'danger' : 'done';
+  const cls = key === 'pending' ? 'test' : key === 'rejected' ? 'danger' : key === 'terminated' ? 'terminated' : 'done';
   return `<span class="tag ${cls}">${text(approvalStatusLabels[key] || '已通过')}</span>`;
 }
 function demandProgressLabel(demand) {
+  if (demand.approval_status === 'terminated') return '已终止';
   if (demand.approval_status === 'pending') return '待审批';
   if (demand.approval_status === 'rejected') return '已驳回';
   const tasks = demand.linked_tasks ?? [];
@@ -1174,6 +1175,7 @@ function demandProgressLabel(demand) {
   return '等待前置';
 }
 function demandProgressBadge(demand) {
+  if (demand.approval_status === 'terminated') return '<span class="tag terminated">已终止</span>';
   if (demand.approval_status === 'pending') return '<span class="tag test">待审批</span>';
   if (demand.approval_status === 'rejected') return '<span class="tag danger">已驳回</span>';
   const tasks = demand.linked_tasks ?? [];
@@ -1231,7 +1233,7 @@ function demandRows(demands) {
   }).join('');
 }
 function demandsPage() {
-  const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已驳回', '等待前置'], '全部进度');
+  const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已终止', '已驳回', '等待前置'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
   const canViewAll = canViewAllDemands();
   const showDispatchQueue = canViewDispatchQueue();
@@ -1263,7 +1265,7 @@ function demandApprovalRows(demands) {
     const isPending = demand.approval_status === 'pending';
     const ops = isPending
       ? `<div class="row-actions">${action('通过', 'demand-approve', demand.id, 'link')}${action('驳回', 'demand-reject', demand.id, 'link danger')}</div>`
-      : `<span class="muted text-small">${shown(demand.approved_by_name)}</span>`;
+      : `<span class="muted text-small">${shown(demand.approval_status === 'terminated' ? demand.terminated_by_name : demand.approved_by_name)}</span>`;
     return `<tr>
       <td>${action(demand.code, 'demand-detail', demand.id, 'link')}</td>
       <td>${shown(demand.proj)}</td>
@@ -1382,7 +1384,7 @@ function demandApprovalsPage() {
     const toolbar = `<div class="toolbar">${search('extensionApprovalQuery', '搜索任务编号、项目、负责人、原因或申请人')}${statusFilter}</div>`;
     return header + pagedListPanel('extensionApprovals', toolbar);
   }
-  const statusFilter = filterSelect('approvalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回'], '全部状态');
+  const statusFilter = filterSelect('approvalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回', '已终止'], '全部状态');
   const toolbar = `<div class="toolbar">${search('approvalQuery', '搜索需求编码、项目、申请人或说明')}${statusFilter}</div>`;
   return header + pagedListPanel('demandApprovals', toolbar);
 }
@@ -3587,6 +3589,34 @@ function demandTerminateTasksForm(demandId, returnTask = null) {
   );
 }
 
+function demandTerminateForm(demandId, returnTask = null) {
+  const demand = getRow('demands', demandId);
+  const openTasks = (demand.linked_tasks ?? []).filter(row => !isClosedTask(row));
+  if (!demand.can_terminate || openTasks.some(row => row.status !== '待规划')) return;
+  const pendingCount = openTasks.filter(row => row.status === '待规划').length;
+  const detail = pendingCount
+    ? `终止后需求归档为「已终止」，不能再派发；同时会终止该需求下 ${pendingCount} 个尚未开始（待规划）的任务，并通知各自负责人。`
+    : '终止后需求归档为「已终止」，不能再派发，也不会出现在待办中。该需求下没有未完成的任务。';
+  modalForm(
+    `终止需求 · ${demand.code}`,
+    detail,
+    area('终止原因（必填）', 'reason', '', true),
+    async values => {
+      const reason = trimmed(values.reason);
+      if (!reason) throw new Error('请填写终止原因。');
+      const result = await post('/api/demands/close', { demandId: demand.id, reason });
+      for (const task of result.tasks ?? []) {
+        await applySavedTask(task);
+      }
+      if (result.demand) updateRow('demands', result.demand);
+      toast(result.count ? `需求已终止，同时终止 ${result.count} 个待规划任务。` : '需求已终止。');
+      demandDetail(demand.id, returnTask);
+      return false;
+    },
+    { danger: true, submit: '确认终止', onCancel: () => demandDetail(demand.id, returnTask) }
+  );
+}
+
 function taskExtendForm(id, { returnToDetail = false } = {}) {
   const task = getRow('tasks', id);
   if (!task.canExtend) return;
@@ -5173,11 +5203,13 @@ function demandDetail(id, returnTask = null) {
   const demand = getRow('demands', id);
   const tasks = demand.linked_tasks || [];
   const task = tasks[0];
-  const canManageFiles = Boolean(demand.can_manage_files);
+  const canManageFiles = Boolean(demand.can_manage_files) && demand.approval_status !== 'terminated';
   const canDelete = Boolean(demand.can_delete) && !tasks.length;
   const canDispatch = Boolean(demand.can_dispatch) && !tasks.length;
   const canResubmit = Boolean(demand.can_resubmit) && !tasks.length;
   const canReview = demandApprover() && demand.approval_status === 'pending';
+  const activeTasks = tasks.filter(row => ACTIVE_TASK_STATUSES.includes(row.status) || row.status === '等待前置');
+  const canTerminate = Boolean(demand.can_terminate) && !activeTasks.length;
   const paperclipIcon = '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.2 7.8 12.9a3.2 3.2 0 0 1-4.5-4.5l6.1-6.1a2.1 2.1 0 0 1 3 3l-6.1 6.1a1.1 1.1 0 0 1-1.5-1.5l5.5-5.5"/></svg>';
   const items = tasks.map(row => {
     const isSource = returnTask && row.id != null && same(row.id, returnTask.id);
@@ -5198,7 +5230,7 @@ function demandDetail(id, returnTask = null) {
     ['项目', demand.proj],
     ['项目阶段', `<span data-demand-project-stage>${shown(demand.project_stage)}</span>`, true],
     ['需求提出方', demand.proposer],
-    ['审批状态', isMemberProjectDemandRow(demand) ? '<span class="tag done">免审批</span>' : approvalStatusBadge(demand.approval_status), true],
+    ['审批状态', isMemberProjectDemandRow(demand) && demand.approval_status !== 'terminated' ? '<span class="tag done">免审批</span>' : approvalStatusBadge(demand.approval_status), true],
     ['创建人', demandCreator(demand), true],
     ['创建时间', demand.created_at ? attachmentUploadTime(demand.created_at) : null],
     ['派发人', demandDispatcher(demand), true],
@@ -5211,18 +5243,26 @@ function demandDetail(id, returnTask = null) {
   ]);
   const rejectBlock = demand.approval_status === 'rejected' && demand.reject_reason
     ? `<div class="detail-item"><strong>驳回原因</strong><p class="text-red">${shown(demand.reject_reason)}</p></div>` : '';
-  const descriptionBlock = `<div class="details-list"><div class="detail-item"><strong>需求说明</strong><p class="muted">${shown(demand.descr)}</p></div>${rejectBlock}</div>`;
+  const terminateBlock = demand.approval_status === 'terminated' && demand.terminate_reason
+    ? `<div class="detail-item"><strong>终止信息</strong><p class="text-red">${shown(demand.terminate_reason)}</p>
+      <p class="muted text-small">${shown(demand.terminated_by_name)} · ${shown(demand.terminated_at ? attachmentUploadTime(demand.terminated_at) : null)}</p></div>` : '';
+  const descriptionBlock = `<div class="details-list"><div class="detail-item"><strong>需求说明</strong><p class="muted">${shown(demand.descr)}</p></div>${rejectBlock}${terminateBlock}</div>`;
   const deliveryBlock = isMemberDemandRow(demand)
     ? `<div class="details-list"><div class="detail-item"><strong>交付内容</strong><p class="muted">${shown(demand.delivery_description)}</p></div></div>` : '';
-  const emptyLinkedText = demand.approval_status === 'pending' ? '待审批' : demand.approval_status === 'rejected' ? '已驳回' : '待派发';
+  const emptyLinkedText = demand.approval_status === 'terminated' ? '需求已终止'
+    : demand.approval_status === 'pending' ? '待审批' : demand.approval_status === 'rejected' ? '已驳回' : '待派发';
   const linkedBlock = `<div class="details-list"><div class="detail-item"><strong>关联任务</strong>${items || `<p class="muted">${emptyLinkedText}</p>`}</div></div>`;
   const demandFilesList = '<div class="upload-history-list" data-demand-files></div>';
   const filesSection = canManageFiles
     ? taskFileField('requirement') + uploadProgress + demandFilesList
     : (demand.attachments?.length ? `<div class="details-list"><div class="detail-item"><strong>需求文件</strong>${demandFilesList}</div></div>` : '');
   const canTerminateTasks = Boolean(demand.can_terminate_tasks);
+  const terminateDemandButton = Boolean(demand.can_terminate) && !canTerminate
+    ? '<button type="button" class="button danger" disabled title="该需求还有进行中的任务，请先终止任务">终止需求</button>'
+    : canTerminate ? '<button type="button" class="button danger" data-demand-dialog-action="terminate-demand">终止需求</button>' : '';
   const leadingButtons = [
     canDelete ? '<button type="button" class="button danger" data-demand-dialog-action="delete">删除</button>' : '',
+    terminateDemandButton,
     canTerminateTasks ? '<button type="button" class="button danger" data-demand-dialog-action="terminate-tasks">终止全部未完成任务</button>' : ''
   ].filter(Boolean).join('');
   const leading = leadingButtons ? `<div class="dialog-actions-start">${leadingButtons}</div>` : '';
@@ -5307,6 +5347,9 @@ function demandDetail(id, returnTask = null) {
   }
   form.querySelector('[data-demand-dialog-action="terminate-tasks"]')?.addEventListener('click', () => {
     demandTerminateTasksForm(demand.id, returnTask);
+  });
+  form.querySelector('[data-demand-dialog-action="terminate-demand"]')?.addEventListener('click', () => {
+    demandTerminateForm(demand.id, returnTask);
   });
   form.querySelector('[data-demand-dialog-action="delete"]')?.addEventListener('click', () => {
     const current = getRow('demands', demand.id);

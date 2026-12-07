@@ -113,7 +113,7 @@ const apiRoutes = new Map([
   ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/people/workload', 'GET'],
   ['/api/tasks/list', 'GET'], ['/api/tasks/board', 'GET'], ['/api/tasks/export', 'GET'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
-  ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
+  ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
   ['/api/tasks/exceptions', 'POST'], ['/api/tasks/exceptions/change', 'POST'],
   ['/api/db', 'POST'], ['/api/upload', 'POST'], ['/api/upload/discard', 'POST']
@@ -351,6 +351,7 @@ function privateApi(url, session, body) {
     case '/api/tasks/complete': return records.completeTask(session.user, body);
     case '/api/tasks/terminate': return records.terminateTask(session.user, body);
     case '/api/demands/terminate': return records.terminateDemandTasks(session.user, body);
+    case '/api/demands/close': return records.terminateDemand(session.user, body);
     case '/api/upload/discard': return attachments.discard(session.user, body);
     case '/api/tasks/attachments': return records.appendTaskAttachments(session.user, body);
     case '/api/tasks/attachments/delete': return records.deleteTaskAttachment(session.user, body);

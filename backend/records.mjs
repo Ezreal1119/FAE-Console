@@ -29,6 +29,7 @@ const fields = {
 const sequence = { profiles: 'profile', tasks: 'task', demands: 'demand' };
 const blockedTaskStatus = '等待前置';
 const terminatedTaskStatus = '已终止';
+const terminatedDemandStatus = 'terminated';
 const isClosedTask = task => task?.status === '已完成' || task?.status === terminatedTaskStatus;
 const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', terminatedTaskStatus, blockedTaskStatus];
 const autoPlanMaxDefaultHours = 8;
@@ -315,8 +316,22 @@ function demandMatchesProject(demand, project) {
 
 function projectDemandAlreadyPushed(db, project, reqRow) {
   return Boolean(reqRow.pushed) || db.demands.some(demand =>
-    demandMatchesProject(demand, project) && demand.source_requirement_code === reqRow.code
+    demandMatchesProject(demand, project) && demand.source_requirement_code === reqRow.code &&
+    demandApprovalStatus(demand) !== terminatedDemandStatus
   );
+}
+
+// A terminated project demand releases its stage requirement so it can be pushed again.
+function resetProjectRequirementPush(db, demand) {
+  if (!demand.source_requirement_code) return;
+  const projectId = demand.project_id ?? demand.source_project_id;
+  const stages = db.projectRequirements?.[String(projectId)];
+  if (!stages) return;
+  for (const stage of Object.keys(stages)) {
+    for (const row of stages[stage]?.rows ?? []) {
+      if (row.code === demand.source_requirement_code) row.pushed = false;
+    }
+  }
 }
 
 function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, timestamp, { recordTaskChange, notifyUsers }, deliveryFiles = [], uploader = null) {
@@ -1006,10 +1021,18 @@ function canManageDemandFiles(db, user, row) {
 }
 
 function canDeleteDemand(db, user, row) {
-  if (!canManageDemands(user) && !canApproveWorkflows(user)) return false;
-  if (canApproveWorkflows(user)) return true;
-  return ['pending', 'rejected'].includes(demandApprovalStatus(row)) && (row.creator_id ?? row.owner_id) === user.id;
+  return isPrimaryAdmin(user);
 }
+
+function canTerminateDemand(db, user, row, linkedTasks = []) {
+  const status = demandApprovalStatus(row);
+  if (status === terminatedDemandStatus) return false;
+  if (!linkedTasks.length && demandCreatorId(row) === user.id) return true;
+  if (isPrimaryAdmin(user) || canApproveWorkflows(user)) return true;
+  return canManageDemands(user) && demandDispatcherId(row) === user.id;
+}
+
+const demandActiveTask = task => ACTIVE_TASK_STATUSES.includes(task.status) || task.status === blockedTaskStatus;
 
 function canResubmitDemand(user, row) {
   if (demandApprovalStatus(row) !== 'rejected') return false;
@@ -1065,6 +1088,8 @@ function publicDemand(db, user, row, linkedTasks) {
     can_manage_files: canManageDemandFiles(db, user, row),
     can_delete: canDeleteDemand(db, user, row),
     can_resubmit: canResubmitDemand(user, row),
+    can_terminate: canTerminateDemand(db, user, row, linkedTasks),
+    open_task_count: linkedTasks.filter(task => !isClosedTask(task)).length,
     ...(isMemberDemand(row) ? {
       dispatch_description: demandTaskDescription(row),
       suggested_assignee_name: db.profiles.find(profile => profile.owner_id === row.suggested_assignee_id)?.display_name ?? null
@@ -4218,12 +4243,77 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { count: tasks.length, tasks, demand: publicRecord(db, user, 'demands', demand) };
     },
 
+    terminateDemand(user, { demandId, reason }) {
+      const id = recordId(demandId);
+      const note = optionalText(reason, 500);
+      if (!note) throw new RequestError(400, '请填写终止原因。');
+      const { demand, cascaded } = store.update(db => {
+        const row = db.demands.find(item => item.id === id);
+        if (!row) throw new RequestError(404, '未找到此需求。');
+        const linked = db.tasks.filter(task => task.demand_id === id);
+        if (!readableDemand(db, user, row, linked)) throw new RequestError(404, '未找到此需求。');
+        if (demandApprovalStatus(row) === terminatedDemandStatus) throw new RequestError(409, '该需求已终止，无需重复操作。');
+        if (!canTerminateDemand(db, user, row, linked)) throw new RequestError(403, '你没有权限终止此需求。');
+        const active = linked.filter(demandActiveTask);
+        if (active.length) {
+          throw new RequestError(409, `该需求还有 ${active.length} 个进行中的任务，请先终止任务后再终止需求。`);
+        }
+        const pendingTasks = linked.filter(task => task.status === '待规划');
+        if (pendingTasks.some(task => !canTerminateTask(user, task))) {
+          throw new RequestError(403, '你没有权限终止该需求下的任务。');
+        }
+        const timestamp = now();
+        const actorName = displayName(db, user);
+        for (const task of pendingTasks) {
+          task.status = terminatedTaskStatus;
+          task.terminated_at = timestamp;
+          task.terminated_by_id = user.id;
+          task.terminated_by_name = actorName;
+          task.terminate_reason = `需求已终止：${note}`;
+          task.is_overdue = false;
+          task.overdue_ms = 0;
+          task.revision = (task.revision ?? 0) + 1;
+          task.updated_at = timestamp;
+          appendTaskHistory(db, user, task.id, `随需求终止（状态：待规划 → 已终止，原因：${note}）`);
+          notifyUsers(db, [task.assignee_id].filter(uid => validId(uid) && uid !== user.id), {
+            category: 'task_notice', event: 'terminated',
+            title: `任务已随需求终止：${task.code}`,
+            body: `${actorName} 终止了需求「${row.code}」，其下的任务「${task.code}」已归档为「已终止」。终止原因：${note}`,
+            actor_name: actorName, target_type: 'task', target_id: task.id
+          });
+        }
+        row.approval_status = terminatedDemandStatus;
+        row.terminate_reason = note;
+        row.terminated_by_id = user.id;
+        row.terminated_by_name = actorName;
+        row.terminated_at = timestamp;
+        row.updated_at = timestamp;
+        resetProjectRequirementPush(db, row);
+        const recipients = [...new Set([demandCreatorId(row), demandDispatcherId(row)]
+          .filter(uid => validId(uid) && uid !== user.id))];
+        notifyUsers(db, recipients, {
+          category: 'demand_approval', event: 'terminated',
+          title: `需求已终止：${row.code}`,
+          body: `${actorName} 已终止需求「${row.code}」${row.proj ? `（${row.proj}）` : ''}，无需继续跟进。终止原因：${note}`,
+          actor_name: actorName, target_type: 'demand', target_id: row.id
+        });
+        return { demand: row, cascaded: pendingTasks };
+      });
+      const db = store.read();
+      return {
+        demand: publicRecord(db, user, 'demands', demand),
+        tasks: cascaded.map(task => publicTask(db, user, task, demand)),
+        count: cascaded.length
+      };
+    },
+
     appendDemandAttachments(user, { demandId, files }) {
       const id = recordId(demandId);
       if (!Array.isArray(files) || !files.length) throw new RequestError(400, '请至少选择一个文件。');
       const demand = store.update(db => {
         const row = db.demands.find(item => item.id === id);
         if (!row) throw new RequestError(404, '未找到此需求。');
+        if (demandApprovalStatus(row) === terminatedDemandStatus) throw new RequestError(409, '需求已终止，无法再上传需求文件。');
         if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或审批管理员可以上传需求文件。');
         const linkedTasks = db.tasks.filter(task => task.demand_id === id);
         const workflowBatch = linkedTasks.length > 1 || linkedTasks.some(task => task.workflow_batch_id);
