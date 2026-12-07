@@ -1244,9 +1244,9 @@ function demandsPage() {
     ${canViewAll ? option('', scope, '全部需求') : ''}${option('mine', scope, '我提交的需求')}
     ${showDispatchQueue ? option('dispatch', scope, '待我派发') : ''}</select>` : '';
   const toolbar = `<div class="toolbar">${search('demandQuery', '搜索需求编码、项目、派发人或任务负责人')}${scopeFilter}${progressFilter}${demandType}</div>`;
-  const actionsHtml = action('刷新', 'refresh') +
-    (canManageDemands() ? action('新建需求', 'demand-new', '', 'button') : '') +
-    action('＋ 提交需求', 'member-demand-new', '', 'button primary');
+  const actionsHtml = action('刷新', 'refresh') + (canManageDemands()
+    ? action('新建需求', 'demand-new', '', 'button primary')
+    : action('＋ 提交需求', 'member-demand-new', '', 'button primary'));
   return heading('需求中心', '登记需求、派发任务并跟踪进度。', actionsHtml) +
     pagedListPanel('demands', toolbar);
 }
