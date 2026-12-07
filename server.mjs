@@ -95,6 +95,7 @@ const apiRoutes = new Map([
   ['/api/admin/reset-account', 'POST'], ['/api/admin/delete-account', 'POST'],
   ['/api/admin/member-wecom', 'POST'],
   ['/api/projects', 'GET'], ['/api/projects/detail', 'GET'],
+  ['/api/projects/my-applications', 'GET'],
   ['/api/admin/member-role', 'POST'], ['/api/admin/member-permissions', 'POST'], ['/api/admin/projects', 'GET'], ['/api/admin/projects/change', 'POST'],
   ['/api/admin/projects/detail', 'GET'], ['/api/admin/projects/requirements/change', 'POST'],
   ['/api/admin/projects/requirements/push', 'POST'],
@@ -309,6 +310,7 @@ function privateApi(url, session, body) {
     case '/api/admin/member-permissions': return accounts.setPermissions(session.user, body);
     case '/api/projects':
     case '/api/admin/projects': return records.projectCatalog();
+    case '/api/projects/my-applications': return records.listMyProjectApplications(session.user, url.searchParams.get('id'));
     case '/api/projects/detail':
     case '/api/admin/projects/detail': return records.projectDetail({ id: url.searchParams.get('id'), name: url.searchParams.get('name') });
     case '/api/admin/projects/change': return records.changeProject(session.user, body);

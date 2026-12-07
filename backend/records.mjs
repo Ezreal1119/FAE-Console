@@ -2938,6 +2938,21 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     projectCatalog: () => projectCatalog(store.read()),
 
+    listMyProjectApplications(user, id) {
+      const db = store.read();
+      const selectedId = id == null ? null : recordId(id);
+      const projectIds = new Set((db.projects ?? []).map(project => project.id));
+      const applications = (db.projectApplications ?? [])
+        .filter(app => app.applicant_id === user.id && (app.kind ?? 'create') === 'create' &&
+          (selectedId == null || app.id === selectedId))
+        .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || b.id - a.id)
+        .map(app => ({
+          ...publicProjectApplication(db, app),
+          created_project_id: projectIds.has(app.created_project_id) ? app.created_project_id : null
+        }));
+      return { applications };
+    },
+
     projectDetail(query) {
       const db = store.read();
       const index = readIndex(db);

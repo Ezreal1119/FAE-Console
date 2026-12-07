@@ -58,6 +58,7 @@ const state = {
   demandCatalog: null, demandCatalogError: '', demandCatalogKind: 'proposer',
   workflows: null, workflowError: '', workflowDraft: null, workflowSelected: null, workflowPeople: [],
   projectCatalog: null, projectCatalogError: '', projectDetail: null, projectDetailError: '', projectStageTab: null,
+  projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '',
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
   loadWarnings: [], workspace: null, taskList: null, board: null, workload: {}, approvals: null
@@ -65,6 +66,7 @@ const state = {
 let toastTimer;
 let demandCatalogLoad;
 let projectCatalogLoad;
+let myProjectApplicationsLoad;
 let projectDetailLoad;
 let projectTemplateLoad;
 let guidelinesLoad;
@@ -552,7 +554,7 @@ function invalidateWrite(url, body) {
   if (['/api/tasks/history', '/api/tasks/exceptions', '/api/tasks/comments', '/api/tasks/plan-preview'].includes(url)) return;
   if (url.startsWith('/api/tasks/') || url.startsWith('/api/demands/') || url.startsWith('/api/admin/') || url === '/api/db') {
     invalidateResources('tasks', 'workspace', 'board', 'workload', 'badges', 'messages', 'demands',
-      'projectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
+      'projectApplications', 'myProjectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
     if (url.includes('requirement-template')) invalidateResources('projectTemplate');
     if (url.includes('demand-options')) invalidateResources('demandCatalog');
   }
@@ -565,7 +567,8 @@ function resetPageData() {
   resourceCache.clear();
   taskDetailsCache.clear();
   demandDetailsCache.clear();
-  Object.assign(state, { workspace: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [] });
+  Object.assign(state, { workspace: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
+    projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '' });
 }
 
 function taskQueryParams(scope = state.filters.taskScope) {
@@ -690,7 +693,8 @@ async function openPage(force = false) {
   void loadBadges(force);
   if (state.page === 'demandCatalog') return state.demandCatalogKind === 'workflow' ? loadWorkflows(force) : loadDemandCatalog(force);
   if (state.page === 'workflowEditor') { render(); return; }
-  if (state.page === 'projects') return loadProjects(force);
+  if (state.page === 'projects') return state.projectCenterTab === 'applications'
+    ? loadMyProjectApplications(force) : loadProjects(force);
   if (state.page === 'projectDetail') return loadProjectDetail(force);
   if (state.page === 'projectConfig') return loadProjectTemplate(force);
   if (state.page === 'guidelines') {
@@ -1818,9 +1822,16 @@ function projectListEmpty() {
   return state.filters.projectQuery.trim() ? '没有匹配的项目。' : '暂无项目。';
 }
 function projectsPage() {
+  const showingApplications = state.projectCenterTab === 'applications';
   const actionsHtml = (canManageConfig() ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
+    (showingApplications ? action('刷新', 'refresh') : '') +
     (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
-  const header = heading(PAGE_TITLES.projects, '', actionsHtml);
+  const tabs = `<div class="catalog-tabs" role="group" aria-label="项目中心视图">
+    <button type="button" class="button" data-action="project-center-tab" data-id="list" aria-pressed="${!showingApplications}">项目列表</button>
+    <button type="button" class="button" data-action="project-center-tab" data-id="applications" aria-pressed="${showingApplications}">我的项目申请</button>
+  </div>`;
+  const header = heading(PAGE_TITLES.projects, '', actionsHtml) + tabs;
+  if (showingApplications) return header + myProjectApplicationsPanel();
   if (!state.projectCatalog) return header + panel('项目列表', projectLoading(state.projectCatalogError, 'project-load'));
   const projects = filteredProjects();
   const toolbar = `<div class="toolbar">${search('projectQuery', '搜索项目名称、类型、阶段、设备类型、项目经理、NPI 或描述')}</div>`;
@@ -1828,10 +1839,23 @@ function projectsPage() {
     `<span id="project-count" class="muted text-small">${projects.length} 项</span>`);
 }
 
-function projectLoading(error, retry) {
+function myProjectApplicationsPanel() {
+  if (state.myProjectApplicationsError || !state.myProjectApplications) {
+    return panel('我的项目申请', projectLoading(state.myProjectApplicationsError, 'my-project-applications-load', '正在加载项目申请…'));
+  }
+  const rows = state.myProjectApplications.map(app => `<tr>
+    <td>${action(app.name, 'my-project-application-detail', app.id, 'link')}</td>
+    <td>${shown(app.project_type)}</td><td>${approvalStatusBadge(app.status)}</td>
+    <td class="task-date">${shown(attachmentUploadTime(app.created_at))}</td>
+    <td class="task-date">${shown(attachmentUploadTime(app.reviewed_at))}</td>
+  </tr>`).join('');
+  return panel('我的项目申请', table(['项目名称', '项目类型', '审批状态', '提交时间', '审批时间'], rows, '暂无新建项目申请。'));
+}
+
+function projectLoading(error, retry, label = '正在加载项目…') {
   return error
     ? `<p class="form-error" role="alert">${text(error)}</p>` + action('重新加载', retry, '', 'link')
-    : '<p class="empty" role="status">正在加载项目…</p>';
+    : `<p class="empty" role="status">${text(label)}</p>`;
 }
 
 function projectStageBadge(stage) {
@@ -2065,6 +2089,35 @@ async function loadProjects(force = false) {
   if (projectCatalogLoad === pending && session === state.user && state.page === 'projects') render();
 }
 
+async function loadMyProjectApplications(force = false) {
+  const session = state.user;
+  const viewing = () => state.page === 'projects' && state.projectCenterTab === 'applications';
+  state.myProjectApplicationsError = '';
+  if (viewing()) render();
+  const pending = workRequest('myProjectApplications', '/api/projects/my-applications', force);
+  myProjectApplicationsLoad = pending;
+  const current = () => session === state.user && myProjectApplicationsLoad === pending;
+  try {
+    const { applications } = await pending;
+    if (current()) state.myProjectApplications = applications;
+  } catch (error) {
+    if (current()) state.myProjectApplicationsError = error.message;
+  }
+  if (current() && viewing()) render();
+}
+
+async function openMyProjectApplication(id) {
+  const session = state.user;
+  const heading = dialog.firstElementChild;
+  const { applications: [app] } = await request('/api/projects/my-applications?' + new URLSearchParams({ id }));
+  if (session !== state.user || state.page !== 'projects' || state.projectCenterTab !== 'applications' ||
+      dialog.firstElementChild !== heading) return;
+  if (!app) { toast('未找到这条项目申请。'); return; }
+  state.myProjectApplications = state.myProjectApplications?.map(item => same(item.id, app.id) ? app : item) ?? [app];
+  render();
+  showProjectApplication(app, { readOnly: true });
+}
+
 async function loadProjectDetail(force = false) {
   const session = state.user;
   const param = linkedProjectName();
@@ -2109,6 +2162,12 @@ async function changeProject(action, target, payload = {}) {
   const result = await post('/api/admin/projects/change', body);
   projectCatalogLoad = undefined;
   state.projectCatalog = result;
+  if (action === 'create' && result.pendingApproval && state.page === 'projects') {
+    state.projectCenterTab = 'applications';
+    state.myProjectApplications = [result.application,
+      ...(state.myProjectApplications ?? []).filter(app => !same(app.id, result.application.id))];
+    state.myProjectApplicationsError = '';
+  }
   if (action === 'rename') {
     if (state.page === 'projectDetail' && same(state.projectDetail?.project.id, target)) {
       state.projectDetail.project = result.projects.find(project => same(project.id, target));
@@ -2155,6 +2214,7 @@ async function changeProject(action, target, payload = {}) {
     ? (result.pendingApproval ? '新建项目申请已提交，等待审批。' : '项目已新建。')
     : payload.stage !== undefined ? '项目阶段已保存。' : '项目配置已保存。';
   toast(message);
+  return result;
 }
 
 function projectForm(initial = {}) {
@@ -2225,7 +2285,7 @@ function projectForm(initial = {}) {
             uploadedByItem[key].push({ id, name: file.name });
           }
         }
-        await changeProject('create', name, {
+        const result = await changeProject('create', name, {
           device_type: deviceType,
           project_type: projectType,
           project_manager: projectManager,
@@ -2233,6 +2293,10 @@ function projectForm(initial = {}) {
           initiation_files: Object.fromEntries(Object.entries(uploadedByItem).filter(([key]) => templateCodes.has(key))),
           initiation_requirements: drafts.map(({ id, ...row }) => ({ ...row, files: uploadedByItem[id] ?? [] }))
         });
+        if (result.pendingApproval && dialog.contains(confirmForm)) {
+          showProjectApplication(result.application, { readOnly: true });
+          return false;
+        }
       } catch (error) {
         if (uploadedIds.length) void post('/api/upload/discard', { ids: uploadedIds }).catch(() => {});
         throw error;
@@ -4869,6 +4933,10 @@ function confirmDeleteDemand(row, onCancel) {
 function projectApplicationDetail(id) {
   const app = state.projectApplications.find(item => same(item.id, id));
   if (!app) { toast('未找到这条项目申请。'); return; }
+  showProjectApplication(app);
+}
+
+function showProjectApplication(app, { readOnly = false } = {}) {
   const isPending = app.status === 'pending';
   const isAdvance = app.kind === 'advance';
   const isPush = app.kind === 'push_requirement';
@@ -4883,7 +4951,7 @@ function projectApplicationDetail(id) {
     ['NPI', app.npi_manager],
     ['申请人', app.applicant_name],
     ['提交时间', attachmentUploadTime(app.created_at)],
-    ['审批状态', approvalStatusBadge(app.status), true],
+    ...(!readOnly ? [['审批状态', approvalStatusBadge(app.status), true]] : []),
     ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : []),
     ...(app.reviewed_at ? [['审批时间', attachmentUploadTime(app.reviewed_at)]] : [])
   ]);
@@ -4903,10 +4971,17 @@ function projectApplicationDetail(id) {
   const filesBlock = fileNames.length
     ? `<div class="details-list"><div class="detail-item"><strong>附带立项交付文件（${fileNames.length} 份）</strong><p class="muted text-small">${text(fileNames.join('、'))}</p></div></div>`
     : '';
-  const footer = isPending
+  const progress = readOnly ? `<div class="details-list"><div class="detail-item"><strong>审批进度</strong>
+    <p>已提交 <span aria-hidden="true">→</span> ${isPending ? approvalStatusBadge('pending')
+      : `待审批 <span aria-hidden="true">→</span> ${approvalStatusBadge(app.status)}`}</p>
+    ${isPending ? '<p class="muted text-small">等待有审批权限的人员处理。</p>' : ''}</div></div>` : '';
+  const approvedProject = readOnly && app.status === 'approved' && app.created_project_id != null
+    ? `<div class="dialog-actions">${action('查看项目', 'my-project-application-project', app.created_project_id, 'button primary')}</div>` : '';
+  const footer = !readOnly && isPending && demandApprover()
     ? `<div class="dialog-actions"><button type="button" class="button danger" data-proj-app-action="reject">驳回</button><button type="button" class="button success" data-proj-app-action="approve">通过</button></div>`
-    : '';
-  modal(isAdvance ? '推进项目申请' : isPush ? '推送需求申请' : '项目创建申请', app.name, `<div class="stack">${info}${summaryBlock}${rejectBlock}${customBlock}${filesBlock}</div>${footer}`, false, '', true);
+    : approvedProject;
+  modal(isAdvance ? '推进项目申请' : isPush ? '推送需求申请' : '项目创建申请', app.name,
+    `<div class="stack">${progress}${info}${summaryBlock}${rejectBlock}${customBlock}${filesBlock}</div>${footer}`, false, '', true);
   dialog.querySelector('[data-proj-app-action="approve"]')?.addEventListener('click', () => approveProjectApplication(app.id, () => projectApplicationDetail(app.id)));
   dialog.querySelector('[data-proj-app-action="reject"]')?.addEventListener('click', () => rejectProjectApplication(app.id, () => projectApplicationDetail(app.id)));
 }
@@ -5747,6 +5822,19 @@ const actions = {
     return openLinkedDemand(id, returnTask);
   },
   'project-load': loadProjects,
+  'my-project-applications-load': () => loadMyProjectApplications(true),
+  'project-center-tab': tab => {
+    if (tab === state.projectCenterTab || !['list', 'applications'].includes(tab)) return;
+    state.projectCenterTab = tab;
+    void openPage(tab === 'applications');
+    content.querySelector('[data-action="project-center-tab"][aria-pressed="true"]')?.focus({ preventScroll: true });
+  },
+  'my-project-application-detail': openMyProjectApplication,
+  'my-project-application-project': id => {
+    dialog.close();
+    history.pushState({ fromProjectList: true }, '', '/?project=' + encodeURIComponent(String(id)));
+    navigate('projectDetail');
+  },
   'project-detail-load': loadProjectDetail,
   'project-template-load': loadProjectTemplate,
   'project-template-type-tab': type => {
