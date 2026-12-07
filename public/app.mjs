@@ -30,7 +30,7 @@ const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium
 const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
-const catalogTabs = [...Object.entries(catalogLabels), ['workflow', '任务模板配置']];
+const catalogTabs = [...Object.entries(catalogLabels).filter(([key]) => key !== 'project_manager'), ['workflow', '任务模板配置']];
 const PROJECT_TYPES = ['标准项目', 'SKD', 'CKD'];
 const PROJECT_TYPE_CONFIG_LABELS = { 标准项目: '标准项目配置', SKD: 'SKD项目配置', CKD: 'CKD项目配置' };
 const projectPages = ['projects', 'projectDetail', 'projectConfig'];
@@ -86,7 +86,7 @@ function text(value) {
 }
 const shown = value => text(value == null || value === '' ? '—' : value);
 const PERMISSION_ITEMS = [
-  { key: 'manage_config', label: '授权基础配置', desc: '访问基础配置，维护选项、任务模板、项目标准需求模板及团队/岗位选项' },
+  { key: 'manage_config', label: '授权基础配置', desc: '访问基础配置，维护选项、任务模板、项目经理名单、项目标准需求模板及团队/岗位选项' },
   { key: 'manage_demands', label: '授权需求管理', desc: '访问需求中心，查看需求、新建需求、派发任务及管理需求文件' },
   { key: 'manage_projects', label: '授权项目管理', desc: '新建项目、推进项目阶段、维护/推送项目需求及管理项目文件' },
   { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
@@ -1520,21 +1520,26 @@ function demandCatalogPage() {
     const rows = ACTIVE_TASK_STATUSES.map(status => `<tr><td>${statusBadge(status)}</td></tr>`).join('');
     return header + panel(label, table([label], rows, '暂无任务状态。'));
   }
-  if (!state.demandCatalog) {
-    const error = state.demandCatalogError;
-    return header + panel(label, error
-      ? `<p class="form-error" role="alert">${text(error)}</p>` + action('重新加载', 'demand-catalog-load', '', 'link')
-      : '<p class="empty" role="status">正在加载基础配置…</p>');
+  const options = state.demandCatalog ? state.demandCatalog[kind] ?? [] : null;
+  return header + catalogOptionsPanel(kind, options, state.demandCatalogError, 'demand-catalog-load');
+}
+
+function catalogOptionsPanel(kind, options, error, retry) {
+  const label = catalogLabels[kind];
+  if (!options) {
+    return panel(label, error
+      ? `<p class="form-error" role="alert">${text(error)}</p>` + action('重新加载', retry, '', 'link')
+      : '<p class="empty" role="status">正在加载选项…</p>');
   }
-  const rows = catalogOptionNames(state.demandCatalog[kind] ?? [], kind).map(name => `<tr><td>${text(name)}</td><td>${
+  const rows = catalogOptionNames(options, kind).map(name => `<tr><td>${text(name)}</td><td>${
     action('删除', 'demand-option-remove', JSON.stringify([kind, name]), 'link danger')}</td></tr>`).join('');
-  return header + panel(label, table([label, '操作'], rows, '暂无选项。'), action('＋ 新增' + label, 'demand-option-add', kind, 'button primary'));
+  return panel(label, table([label, '操作'], rows, '暂无选项。'), action('＋ 新增' + label, 'demand-option-add', kind, 'button primary'));
 }
 
 async function loadDemandCatalog(force = false) {
   if (!canManageConfig()) return;
   const session = state.user;
-  state.demandCatalog = resourceCache.get('demandCatalog')?.value ?? null;
+  state.demandCatalog = resourceCache.get('demandCatalog')?.value?.options ?? null;
   state.demandCatalogError = '';
   if (state.page === 'demandCatalog') render();
   const pending = workRequest('demandCatalog', '/api/demand-options', force);
@@ -1551,7 +1556,11 @@ async function loadDemandCatalog(force = false) {
 async function changeDemandOption(kind, operation, name) {
   const result = await post('/api/admin/demand-options', { kind, action: operation, name });
   state.demandCatalog = result.options;
-  if (state.page === 'demandCatalog') render();
+  if (kind === 'project_manager' && state.projectCatalog) {
+    projectCatalogLoad = undefined;
+    state.projectCatalog.projectManagers = result.options.project_manager;
+  }
+  if (state.page === 'demandCatalog' || (state.page === 'projects' && state.projectCenterTab === 'managers')) render();
   toast(catalogLabels[kind] + (operation === 'add' ? '已添加。' : '已删除。'));
 }
 
@@ -1824,16 +1833,21 @@ function projectListEmpty() {
   return state.filters.projectQuery.trim() ? '没有匹配的项目。' : '暂无项目。';
 }
 function projectsPage() {
-  const showingApplications = state.projectCenterTab === 'applications';
-  const actionsHtml = (canManageConfig() ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
+  const canConfigure = canManageConfig();
+  const tab = state.projectCenterTab === 'managers' && !canConfigure ? 'list' : state.projectCenterTab;
+  const showingApplications = tab === 'applications';
+  const actionsHtml = (canConfigure ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
     (showingApplications ? action('刷新', 'refresh') : '') +
     (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
   const tabs = `<div class="catalog-tabs" role="group" aria-label="项目中心视图">
-    <button type="button" class="button" data-action="project-center-tab" data-id="list" aria-pressed="${!showingApplications}">项目列表</button>
+    <button type="button" class="button" data-action="project-center-tab" data-id="list" aria-pressed="${tab === 'list'}">项目列表</button>
     <button type="button" class="button" data-action="project-center-tab" data-id="applications" aria-pressed="${showingApplications}">我的项目申请</button>
+    ${canConfigure ? `<button type="button" class="button" data-action="project-center-tab" data-id="managers" aria-pressed="${tab === 'managers'}">项目经理</button>` : ''}
   </div>`;
   const header = heading(PAGE_TITLES.projects, '', actionsHtml) + tabs;
   if (showingApplications) return header + myProjectApplicationsPanel();
+  if (tab === 'managers') return header + catalogOptionsPanel('project_manager',
+    state.projectCatalog?.projectManagers ?? null, state.projectCatalogError, 'project-load');
   if (!state.projectCatalog) return header + panel('项目列表', projectLoading(state.projectCatalogError, 'project-load'));
   const projects = filteredProjects();
   const toolbar = `<div class="toolbar">${search('projectQuery', '搜索项目名称、类型、阶段、设备类型、项目经理、NPI 或描述')}</div>`;
@@ -2233,7 +2247,7 @@ function projectForm(initial = {}) {
     for (const [code, list] of values0.selectedFiles.entries()) selectedFiles.set(code, [...list]);
   }
   const missingHint = !managers.length
-    ? '<p class="muted text-small">请先在「基础配置」中添加项目经理选项。</p>' : '';
+    ? '<p class="muted text-small">请在「项目中心 → 项目经理」添加选项，需要基础配置权限。</p>' : '';
   const fields = field('项目名称', 'name', values0.name ?? '', 'required maxlength="100"') +
     choiceField('设备类型', 'device_type', { allowCustom: true, required: true }) +
     `<label>项目类型（必填）<select name="project_type" required>${projectTypes.map(type => option(type, initType)).join('')}</select></label>` +
@@ -5867,7 +5881,8 @@ const actions = {
   'project-load': loadProjects,
   'my-project-applications-load': () => loadMyProjectApplications(true),
   'project-center-tab': tab => {
-    if (tab === state.projectCenterTab || !['list', 'applications'].includes(tab)) return;
+    if (tab === state.projectCenterTab || !['list', 'applications', 'managers'].includes(tab) ||
+        (tab === 'managers' && !canManageConfig())) return;
     state.projectCenterTab = tab;
     void openPage(tab === 'applications');
     content.querySelector('[data-action="project-center-tab"][aria-pressed="true"]')?.focus({ preventScroll: true });
@@ -5896,7 +5911,7 @@ const actions = {
   'project-remove': projectDeleteForm,
   'demand-catalog-load': loadDemandCatalog,
   'demand-catalog-tab': kind => {
-    if (!Object.hasOwn(catalogLabels, kind) && kind !== 'workflow') return;
+    if (!catalogTabs.some(([key]) => key === kind)) return;
     state.demandCatalogKind = kind;
     render();
     if (kind === 'workflow') void loadWorkflows();
