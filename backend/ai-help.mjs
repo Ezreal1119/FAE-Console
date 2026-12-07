@@ -10,8 +10,8 @@ const permissionLabels = {
   manage_projects: '项目管理',
   delete_projects: '删除项目',
   manage_tasks: '任务管理',
-  approve_workflows: '流程审批',
-  auto_approve: '自动审批',
+  approve_workflows: '流程审核',
+  auto_approve: '自动审核',
   manage_people: '人员管理'
 };
 

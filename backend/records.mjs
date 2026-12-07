@@ -1010,7 +1010,7 @@ function requireDemandDispatch(db, user, row) {
       !canManageDemands(user) && !canApproveWorkflows(user) && !isMemberProjectDispatcher(db, user, row))) {
     throw new RequestError(404, '未找到此需求。');
   }
-  if (demandApprovalStatus(row) !== 'approved') throw new RequestError(409, '该需求尚未审批通过，暂不能派发。');
+  if (demandApprovalStatus(row) !== 'approved') throw new RequestError(409, '该需求尚未审核通过，暂不能派发。');
   if (!canDispatchDemand(db, user, row)) throw new RequestError(403, '当前账号无权派发此需求。');
 }
 
@@ -1578,7 +1578,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         event: decision === 'approve' ? 'approved' : 'rejected',
         title: decision === 'approve' ? `需求申请已通过：${demand.code}` : `需求申请已驳回：${demand.code}`,
         body: decision === 'approve'
-          ? `${demand.approved_by_name} 已审批通过你提交的需求「${demand.code}」（${demand.proj}），${memberSubmission ? '等待指定派发人派发' : '现在可以进行派发'}。`
+          ? `${demand.approved_by_name} 已审核通过你提交的需求「${demand.code}」（${demand.proj}），${memberSubmission ? '等待指定派发人派发' : '现在可以进行派发'}。`
           : `${demand.approved_by_name} 驳回了你提交的需求「${demand.code}」（${demand.proj}）${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
         actor_name: demand.approved_by_name,
         target_type: 'demand',
@@ -1592,8 +1592,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         category: 'demand_approval', event: 'delegated',
         title: `收到委托待派发需求：${demand.code}`,
         body: confirmed
-          ? `需求「${demand.code}」（${demand.proj}）已审批通过，请在需求中心的「待我派发」中处理。`
-          : `需求「${demand.code}」（${demand.proj}）已审批通过，原派发人已不可用，请协助派发。`,
+          ? `需求「${demand.code}」（${demand.proj}）已审核通过，请在需求中心的「待我派发」中处理。`
+          : `需求「${demand.code}」（${demand.proj}）已审核通过，原派发人已不可用，请协助派发。`,
         actor_name: demand.approved_by_name, target_type: 'demand', target_id: demand.id
       });
     }
@@ -2393,7 +2393,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             const current = list[index].status;
             if (Object.hasOwn(patch, 'estimated_hours')) {
               if (!canEditEstimatedHours(db, user, list[index])) {
-                throw new RequestError(403, '仅任务派发人或审批人可在待规划阶段修改预计工时。');
+                throw new RequestError(403, '仅任务派发人或审核人可在待规划阶段修改预计工时。');
               }
               if (patch.estimated_hours != null &&
                   !plannedCompletion(now(), patch.estimated_hours)) {
@@ -2476,8 +2476,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           notifyUsers(db, demandApproverIds(db), {
             category: 'demand_approval',
             event: 'submitted',
-            title: `新的需求审批申请：${inserted.row.code}`,
-            body: `${applicantName} 提交了「${inserted.row.proj}」的需求申请（提出方：${inserted.row.proposer}），请前往审批中心处理。`,
+            title: `新的待审核需求：${inserted.row.code}`,
+            body: `${applicantName} 提交了「${inserted.row.proj}」的需求申请（提出方：${inserted.row.proposer}），请到「审核」处理。`,
             actor_name: applicantName,
             target_type: 'demand',
             target_id: inserted.row.id
@@ -2694,7 +2694,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           closedByName: operatorName
         });
         if (closedExtensions.length) {
-          appendTaskHistory(db, user, result.row.id, `关闭 ${closedExtensions.length} 条待审批的延期申请。`);
+          appendTaskHistory(db, user, result.row.id, `关闭 ${closedExtensions.length} 条待审核的延期申请。`);
           const applicants = [...new Set(closedExtensions
             .map(app => app.applicant_id)
             .filter(uid => validId(uid) && uid !== user.id))];
@@ -2931,13 +2931,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     reviewDemand(user, { demandId, decision, reason }) {
       const id = recordId(demandId);
-      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审批操作无效。');
+      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审核操作无效。');
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       const row = store.update(db => {
-        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
         const demand = db.demands.find(item => item.id === id);
         if (!demand) throw new RequestError(404, '未找到此需求。');
-        if (demandApprovalStatus(demand) !== 'pending') throw new RequestError(409, '该需求已审批，无需重复操作。');
+        if (demandApprovalStatus(demand) !== 'pending') throw new RequestError(409, '该需求已审核，无需重复操作。');
         if (isMemberDemand(demand) && decision === 'reject' && !rejectReason) {
           throw new RequestError(400, '请填写驳回原因，方便提交人修改后重提。');
         }
@@ -2948,9 +2948,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     },
 
     approveDemands(user, { demandIds }) {
-      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
       if (!Array.isArray(demandIds) || !demandIds.length || !demandIds.every(validId)) {
-        throw new RequestError(400, '请选择要审批的需求。');
+        throw new RequestError(400, '请选择要审核的需求。');
       }
       const ids = new Set(demandIds);
       return store.update(db => {
@@ -2973,7 +2973,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           throw new RequestError(404, '未找到此需求。');
         }
         if (demandApprovalStatus(demand) !== 'rejected') throw new RequestError(409, '只有已驳回的需求可以修改重提。');
-        if (!canResubmitDemand(user, demand)) throw new RequestError(403, '仅需求提交人或审批人可以修改重提。');
+        if (!canResubmitDemand(user, demand)) throw new RequestError(403, '仅需求提交人或审核人可以修改重提。');
         const memberSubmission = isMemberDemand(demand);
         const autoApprove = !memberSubmission && canAutoApprove(user);
         let patch;
@@ -3008,8 +3008,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           notifyUsers(db, demandApproverIds(db), {
             category: 'demand_approval',
             event: 'submitted',
-            title: `重新提交需求审批：${demand.code}`,
-            body: `${actorName} 修改并重新提交了「${demand.proj}」的需求申请（提出方：${demand.proposer}），请前往审批中心处理。`,
+            title: `重新提交需求审核：${demand.code}`,
+            body: `${actorName} 修改并重新提交了「${demand.proj}」的需求申请（提出方：${demand.proposer}），请到「审核」处理。`,
             actor_name: actorName,
             target_type: 'demand',
             target_id: demand.id
@@ -3098,8 +3098,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const autoApprove = canAutoApprove(user);
         if (hasPending) {
           throw new RequestError(409, canApproveWorkflows(user)
-            ? '该条阶段需求已有待审批的推送申请，请先前往审批中心处理。'
-            : '该条阶段需求已有待审批的推送申请，请等待审批完成后再操作。');
+            ? '该条阶段需求已有待审核的推送申请，请先到「审核」处理。'
+            : '该条阶段需求已有待审核的推送申请，请等待审核完成后再操作。');
         }
         if (!autoApprove) {
           db.seq.projectApplication ??= 1;
@@ -3136,7 +3136,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'project_approval',
             event: 'push_submitted',
             title: `新的阶段需求推送申请：${project.name}`,
-            body: `${applicantName} 申请推送「${project.name} · ${stage}」的阶段需求「${row.code}」（${reqSummary}），请前往审批中心处理。`,
+            body: `${applicantName} 申请推送「${project.name} · ${stage}」的阶段需求「${row.code}」（${reqSummary}），请到「审核」处理。`,
             actor_name: applicantName,
             target_type: 'project_application',
             target_id: app.id
@@ -3163,7 +3163,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       }
       const result = store.update(db => {
         if (!canAutoApprove(user)) {
-          throw new RequestError(403, '仅超级管理员或已授权自动审批的成员可以一键推送阶段需求。');
+          throw new RequestError(403, '仅超级管理员或已授权自动审核的成员可以一键推送阶段需求。');
         }
         const project = findProject(db, { projectId, id, name });
         if (!project) throw new RequestError(404, '未找到此项目。');
@@ -3239,7 +3239,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           const tuple = projectTupleKey(name, projectType);
           if (db.projects.some(item => projectTupleKey(item.name, item.project_type) === tuple) ||
               (db.projectApplications ?? []).some(item => item.status === 'pending' && (item.kind ?? 'create') === 'create' && projectTupleKey(item.name, item.project_type) === tuple)) {
-            throw new RequestError(409, '相同项目名称和项目类型的项目或待审批申请已存在。');
+            throw new RequestError(409, '相同项目名称和项目类型的项目或待审核申请已存在。');
           }
           if (!(db.demandOptions.project_manager ?? []).includes(manager)) {
             throw new RequestError(409, '项目经理已不可选，请刷新后重试。');
@@ -3293,7 +3293,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               category: 'project_approval',
               event: 'submitted',
               title: `新的项目创建申请：${name}`,
-              body: `${applicantName} 申请新建${projectType}「${name}（${deviceType}）」，请前往审批中心处理。`,
+              body: `${applicantName} 申请新建${projectType}「${name}（${deviceType}）」，请到「审核」处理。`,
               actor_name: applicantName,
               target_type: 'project_application',
               target_id: app.id
@@ -3367,13 +3367,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                   item.kind === 'advance' && item.project_id === project.id && item.status === 'pending');
                 if (canAutoApprove(user)) {
                   if (hasPendingAdvance) {
-                    throw new RequestError(409, '该项目已有待审批的推进申请，请先前往审批中心处理。');
+                    throw new RequestError(409, '该项目已有待审核的推进申请，请先到「审核」处理。');
                   }
                   project.stage = nextStage;
                   syncProjectStageDemands(db, project, nextStage, projectNotifications);
                 } else {
                   if (hasPendingAdvance) {
-                    throw new RequestError(409, '该项目已有待审批的推进申请，请等待审批完成后再操作。');
+                    throw new RequestError(409, '该项目已有待审核的推进申请，请等待审核完成后再操作。');
                   }
                   db.seq.projectApplication ??= 1;
                   const timestamp = now();
@@ -3406,8 +3406,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                   notifyUsers(db, demandApproverIds(db), {
                     category: 'project_approval',
                     event: 'advance_submitted',
-                    title: `新的推进项目审批申请：${project.name}`,
-                    body: `${applicantName} 申请将${app.project_type}「${project.name}${project.device_type ? `（${project.device_type}）` : ''}」从「${prevStage}」推进至「${nextStage}」，请前往审批中心处理。`,
+                    title: `新的项目推进申请：${project.name}`,
+                    body: `${applicantName} 申请将${app.project_type}「${project.name}${project.device_type ? `（${project.device_type}）` : ''}」从「${prevStage}」推进至「${nextStage}」，请到「审核」处理。`,
                     actor_name: applicantName,
                     target_type: 'project_application',
                     target_id: app.id
@@ -3465,7 +3465,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     listProjectApplications(user, id) {
       const db = store.read();
-      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
       const selectedId = id == null ? null : recordId(id);
       const applications = (db.projectApplications ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicProjectApplication(db, app))
@@ -3475,14 +3475,14 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     reviewProjectApplication(user, { applicationId, decision, reason }) {
       const id = recordId(applicationId);
-      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审批操作无效。');
+      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审核操作无效。');
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       let removedAttachments = false;
       const result = store.update(db => {
-        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
         const app = (db.projectApplications ?? []).find(item => item.id === id);
         if (!app) throw new RequestError(404, '未找到这条项目申请。');
-        if (app.status !== 'pending') throw new RequestError(409, '这条项目申请已审批，无需重复操作。');
+        if (app.status !== 'pending') throw new RequestError(409, '这条项目申请已审核，无需重复操作。');
         const timestamp = now();
         const reviewerName = displayName(db, user);
         const isAdvance = app.kind === 'advance';
@@ -3491,9 +3491,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (isPushRequirement) {
           if (decision === 'approve') {
             const project = (db.projects ?? []).find(item => item.id === app.project_id);
-            if (!project) throw new RequestError(409, '关联项目已不存在，无法审批通过，请驳回该申请。');
+            if (!project) throw new RequestError(409, '关联项目已不存在，无法审核通过，请驳回该申请。');
             const row = db.projectRequirements?.[String(project.id)]?.[app.stage]?.rows?.find(item => item.code === app.requirement_code);
-            if (!row) throw new RequestError(409, '关联阶段需求已不存在，无法审批通过，请驳回该申请。');
+            if (!row) throw new RequestError(409, '关联阶段需求已不存在，无法审核通过，请驳回该申请。');
             if (projectDemandAlreadyPushed(db, project, row)) {
               throw new RequestError(409, '该阶段需求已被推送，无需重复操作，请驳回该申请。');
             }
@@ -3513,7 +3513,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               event: decision === 'approve' ? 'push_approved' : 'push_rejected',
               title: decision === 'approve' ? `阶段需求推送已通过：${app.name}` : `阶段需求推送已驳回：${app.name}`,
               body: decision === 'approve'
-                ? `${reviewerName} 已审批通过你推送「${app.name} · ${app.stage}」阶段需求「${app.requirement_code}」的申请，需求与任务已自动派发给 NPI。`
+                ? `${reviewerName} 已审核通过你推送「${app.name} · ${app.stage}」阶段需求「${app.requirement_code}」的申请，需求与任务已自动派发给 NPI。`
                 : `${reviewerName} 驳回了你推送「${app.name} · ${app.stage}」阶段需求「${app.requirement_code}」的申请${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
               actor_name: reviewerName,
               target_type: projectExists ? 'project' : 'project_application',
@@ -3529,10 +3529,10 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         if (isAdvance) {
           if (decision === 'approve') {
             const project = (db.projects ?? []).find(item => item.id === app.project_id);
-            if (!project) throw new RequestError(409, '关联项目已不存在，无法审批通过，请驳回该申请。');
+            if (!project) throw new RequestError(409, '关联项目已不存在，无法审核通过，请驳回该申请。');
             const allowedStages = projectStageOptions(db, project);
             if (!allowedStages.includes(app.to_stage)) {
-              throw new RequestError(409, '目标阶段已不可选，无法审批通过，请驳回该申请。');
+              throw new RequestError(409, '目标阶段已不可选，无法审核通过，请驳回该申请。');
             }
             if ((project.stage || allowedStages[0]) === app.to_stage) {
               throw new RequestError(409, '该项目已处于目标阶段，无需重复推进，请驳回该申请。');
@@ -3554,7 +3554,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               event: decision === 'approve' ? 'advance_approved' : 'advance_rejected',
               title: decision === 'approve' ? `推进项目申请已通过：${app.name}` : `推进项目申请已驳回：${app.name}`,
               body: decision === 'approve'
-                ? `${reviewerName} 已审批通过你将「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请，新阶段需求与任务已自动派发。`
+                ? `${reviewerName} 已审核通过你将「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请，新阶段需求与任务已自动派发。`
                 : `${reviewerName} 驳回了你将「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
               actor_name: reviewerName,
               target_type: projectExists ? 'project' : 'project_application',
@@ -3619,7 +3619,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             event: decision === 'approve' ? 'approved' : 'rejected',
             title: decision === 'approve' ? `新建项目申请已通过：${app.name}` : `新建项目申请已驳回：${app.name}`,
             body: decision === 'approve'
-              ? `${reviewerName} 已审批通过你申请新建的${app.project_type}「${app.name}（${app.device_type}）」，项目已自动创建并派发立项任务。`
+              ? `${reviewerName} 已审核通过你申请新建的${app.project_type}「${app.name}（${app.device_type}）」，项目已自动创建并派发立项任务。`
               : `${reviewerName} 驳回了你申请新建的${app.project_type}「${app.name}（${app.device_type}）」${rejectReason ? `，驳回原因：${rejectReason}` : ''}。`,
             actor_name: reviewerName,
             target_type: decision === 'approve' ? 'project' : 'project_application',
@@ -3648,7 +3648,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const task = db.tasks.find(item => item.id === id);
         if (!task || !visibleTask(user, task)) throw new RequestError(404, '未找到此任务。');
         if (!canExtendTask(db, user, task)) {
-          throw new RequestError(403, '仅该任务的派发人或审批人可以延长交期，且任务须处于进行中并已规划。');
+          throw new RequestError(403, '仅该任务的派发人或审核人可以延长交期，且任务须处于进行中并已规划。');
         }
         requireUnfrozenTask(db, task);
         if (expectedVersion != null && Number.isSafeInteger(expectedVersion) && (task.revision ?? 0) !== expectedVersion) {
@@ -3659,8 +3659,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const autoApprove = canAutoApprove(user);
         if (hasPending) {
           throw new RequestError(409, canApproveWorkflows(user)
-            ? '该任务已有待审批的延期申请，请先前往审批中心处理。'
-            : '该任务已有待审批的延期申请，请等待审批完成后再操作。');
+            ? '该任务已有待审核的延期申请，请先到「审核」处理。'
+            : '该任务已有待审核的延期申请，请等待审核完成后再操作。');
         }
         const prevDue = task.planned_due_at;
         const newDue = addWorkingDuration(Date.parse(prevDue), Math.round(hours * 60) * 60_000);
@@ -3721,8 +3721,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         notifyUsers(db, demandApproverIds(db), {
           category: 'task_extension',
           event: 'submitted',
-          title: `新的延期审批申请：${task.code}`,
-          body: `${actorName} 申请将任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}交期延长 ${hours}h（预计调整至 ${formatPlanningTime(newDue)}），原因：${extReason}，请前往审批中心处理。`,
+          title: `新的延期申请：${task.code}`,
+          body: `${actorName} 申请将任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}交期延长 ${hours}h（预计调整至 ${formatPlanningTime(newDue)}），原因：${extReason}，请到「审核」处理。`,
           actor_name: actorName,
           target_type: 'task_extension',
           target_id: app.id
@@ -3734,7 +3734,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     listTaskExtensions(user, id) {
       const db = store.read();
-      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+      if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
       const selectedId = id == null ? null : recordId(id);
       const applications = (db.taskExtensions ?? []).filter(app => selectedId == null || app.id === selectedId)
         .map(app => publicTaskExtension(db, app))
@@ -3744,13 +3744,13 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
 
     reviewTaskExtension(user, { applicationId, decision, reason }) {
       const id = recordId(applicationId);
-      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审批操作无效。');
+      if (!['approve', 'reject'].includes(decision)) throw new RequestError(400, '审核操作无效。');
       const rejectReason = decision === 'reject' ? optionalText(reason, 500) : null;
       return store.update(db => {
-        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+        if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
         const app = (db.taskExtensions ?? []).find(item => item.id === id);
         if (!app) throw new RequestError(404, '未找到这条延期申请。');
-        if (app.status !== 'pending') throw new RequestError(409, '这条延期申请已审批，无需重复操作。');
+        if (app.status !== 'pending') throw new RequestError(409, '这条延期申请已审核，无需重复操作。');
         const timestamp = now();
         const reviewerName = displayName(db, user);
         let updatedTask = null;
@@ -3777,7 +3777,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           app.prev_planned_due_at = prevDue;
           app.new_planned_due_at = newDue;
           appendTaskHistory(db, user, task.id,
-            `延长交期（+${app.extend_hours}h，计划投入工时：${prevPlannedHours}h → ${newPlannedHours}h，计划完成时间：${formatPlanningTime(prevDue)} → ${formatPlanningTime(newDue)}，申请人：${app.applicant_name || '—'}，审批人：${reviewerName}，原因：${app.reason}）`);
+            `延长交期（+${app.extend_hours}h，计划投入工时：${prevPlannedHours}h → ${newPlannedHours}h，计划完成时间：${formatPlanningTime(prevDue)} → ${formatPlanningTime(newDue)}，申请人：${app.applicant_name || '—'}，审核人：${reviewerName}，原因：${app.reason}）`);
           updatedTask = task;
         }
         app.status = decision === 'approve' ? 'approved' : 'rejected';
@@ -3804,7 +3804,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               category: 'task_notice',
               event: 'extended',
               title: `任务交期已延长：${updatedTask.code}`,
-              body: `${app.applicant_name || '管理员'} 申请并经 ${reviewerName} 审批通过，任务「${updatedTask.code}」${updatedTask.proj ? `（${updatedTask.proj}）` : ''}交期延长 ${app.extend_hours}h，新计划完成时间：${formatPlanningTime(app.new_planned_due_at)}，原因：${app.reason}。`,
+              body: `${app.applicant_name || '管理员'} 申请并经 ${reviewerName} 审核通过，任务「${updatedTask.code}」${updatedTask.proj ? `（${updatedTask.proj}）` : ''}交期延长 ${app.extend_hours}h，新计划完成时间：${formatPlanningTime(app.new_planned_due_at)}，原因：${app.reason}。`,
               actor_name: reviewerName,
               target_type: 'task',
               target_id: updatedTask.id
@@ -4056,7 +4056,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const updated = store.update(db => {
         const task = taskForComments(db, user, id);
         if (rejecting ? !canApproveWorkflows(user) : task.assignee_id !== user.id) {
-          throw new RequestError(403, rejecting ? '只有审批人可以驳回异常。' : '只有当前任务负责人可以上报或解除异常。');
+          throw new RequestError(403, rejecting ? '只有审核人可以驳回异常。' : '只有当前任务负责人可以上报或解除异常。');
         }
         if ((task.revision ?? 0) !== expectedVersion) {
           throw new RequestError(409, '任务已变化，请查看最新状态后重试。');
@@ -4100,12 +4100,12 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             if (isPlanningPhase) {
               if (previousDue) {
                 const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
-                if (!due) throw new RequestError(409, '顺延后的响应时间超出可计算范围，请由审批人处理该异常。');
+                if (!due) throw new RequestError(409, '顺延后的响应时间超出可计算范围，请由审核人处理该异常。');
                 task.response_due_at = due;
               }
             } else {
               const due = addWorkingDuration(Date.parse(previousDue), appliedMs);
-              if (!due) throw new RequestError(409, '顺延后的交期超出可计算范围，请由审批人处理该异常。');
+              if (!due) throw new RequestError(409, '顺延后的交期超出可计算范围，请由审核人处理该异常。');
               task.planned_due_at = due;
             }
           }
@@ -4160,7 +4160,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const task = db.tasks.find(row => row.id === id);
         if (!task || !readableTask(db, user, task)) throw new RequestError(404, '未找到此任务。');
         if (isClosedTask(task)) throw new RequestError(409, task.status === terminatedTaskStatus ? '该任务已终止，无需重复操作。' : '已完成的任务不可终止。');
-        if (!canTerminateTask(user, task)) throw new RequestError(403, '仅派发人、审批人或超级管理员可以终止此任务。');
+        if (!canTerminateTask(user, task)) throw new RequestError(403, '仅派发人、审核人或超级管理员可以终止此任务。');
         if (expectedVersion != null && Number.isSafeInteger(expectedVersion) && (task.revision ?? 0) !== expectedVersion) {
           throw new RequestError(409, '任务已变化，请刷新后重试。');
         }
@@ -4387,7 +4387,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const row = db.demands.find(item => item.id === id);
         if (!row) throw new RequestError(404, '未找到此需求。');
         if (demandApprovalStatus(row) === terminatedDemandStatus) throw new RequestError(409, '需求已终止，无法再上传需求文件。');
-        if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或审批管理员可以上传需求文件。');
+        if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或有审核权限的成员可以上传需求文件。');
         const linkedTasks = db.tasks.filter(task => task.demand_id === id);
         const workflowBatch = linkedTasks.length > 1 || linkedTasks.some(task => task.workflow_batch_id);
         const singleTask = !workflowBatch ? linkedTasks[0] ?? null : null;
@@ -4443,7 +4443,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const demand = store.update(db => {
         const row = db.demands.find(item => item.id === id);
         if (!row) throw new RequestError(404, '未找到此需求。');
-        if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或审批管理员可以删除需求文件。');
+        if (!canManageDemandFiles(db, user, row)) throw new RequestError(403, '只有委托派发人、创建人或有审核权限的成员可以删除需求文件。');
         const linkedTasks = db.tasks.filter(task => task.demand_id === id);
         const linkedIds = new Set(linkedTasks.map(task => task.id));
         const file = db.attachments.find(item => item.id === fileId && item.kind === 'requirement' && item.state === 'bound' &&

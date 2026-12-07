@@ -217,10 +217,10 @@ test('completing a task closes its pending extension request', t => {
   assert.match(stored.reject_reason, /任务已完成/);
   assert.equal(records.listTaskExtensions(dispatcher).applications.filter(app => app.status === 'pending').length, 0);
   assert.ok(store.read().taskHistory[task.id].rows
-    .some(row => row.summary.includes('关闭 1 条待审批的延期申请')));
+    .some(row => row.summary.includes('关闭 1 条待审核的延期申请')));
   assert.throws(() => records.reviewTaskExtension(dispatcher, {
     applicationId: extended.application.id, decision: 'approve'
-  }), /已审批/);
+  }), /已审核/);
 });
 
 test('migration uses trusted dates, keeps established windows on transfer and removes delayed reminders', t => {

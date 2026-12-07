@@ -254,7 +254,7 @@ function checkAdminRoutePermission(path, user) {
     '/api/admin/demands/review', '/api/admin/demands/approve-batch', '/api/admin/project-applications', '/api/admin/project-applications/review',
     '/api/admin/task-extensions', '/api/admin/task-extensions/review'
   ].includes(path)) {
-    if (!canApproveWorkflows(user)) throw new RequestError(403, '无审批权限。');
+    if (!canApproveWorkflows(user)) throw new RequestError(403, '无审核权限。');
     return;
   }
   if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以执行此操作。');

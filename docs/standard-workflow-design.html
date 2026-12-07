@@ -1018,7 +1018,7 @@ dispatchDemand(user, { demandId, dispatchKey, task, files, estimatedHours, workf
           <tr><td>负责人离职 / 账号停用</td><td>沿用现有转交逻辑，管理员转交给他人；阻塞中的任务同样适用</td></tr>
           <tr><td>一个需求已经有普通任务</td><td>不能再派工作流；一个需求要么一个任务，要么一个工作流批次</td></tr>
           <tr><td>一个需求已经有批次</td><td>不能追加节点、不能换模板；只做任务级的删除和转交</td></tr>
-          <tr><td>模板在审批期间被停用</td><td>派发时拒绝并提示「该工作流已停用，请重新选择」</td></tr>
+          <tr><td>模板在审核期间被停用</td><td>派发时拒绝并提示「该工作流已停用，请重新选择」</td></tr>
           <tr><td>派发时重复点击</td><td>dispatchKey 幂等，返回同一批任务</td></tr>
           <tr><td>模板在派发过程中被删除</td><td>派发在单进程内完成，读到快照即不受影响；删除只是软删</td></tr>
           <tr><td>老需求走普通派发</td><td>完全不受影响，不产生批次号</td></tr>

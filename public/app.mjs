@@ -27,7 +27,7 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === '�
 const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审批中心', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
 const catalogTabs = [...Object.entries(catalogLabels).filter(([key]) => key !== 'project_manager'), ['workflow', '任务模板配置']];
@@ -38,7 +38,7 @@ const pageQueryKeys = { taskLink: 'task', projectDetail: 'project', projectConfi
 const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
-  demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '待审批',
+  demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '待审核',
   projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
@@ -90,10 +90,10 @@ const PERMISSION_ITEMS = [
   { key: 'manage_demands', label: '授权需求管理', desc: '访问需求中心，查看需求、新建需求、派发任务及管理需求文件' },
   { key: 'manage_projects', label: '授权项目管理', desc: '新建项目、推进项目阶段、维护/推送项目需求及管理项目文件' },
   { key: 'delete_projects', label: '授权删除项目', desc: '删除项目及其阶段需求清单和项目文件，已有任务和需求会保留' },
-  { key: 'create_project_demands', label: '授权新建项目需求', desc: '在需求中心创建项目需求并免审批派发项目任务' },
+  { key: 'create_project_demands', label: '授权新建项目需求', desc: '在需求中心创建项目需求并免审核派发项目任务' },
   { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
-  { key: 'approve_workflows', label: '授权审批', desc: '访问审批中心，审批需求/项目/延期申请、驳回任务异常并接收审批通知' },
-  { key: 'auto_approve', label: '授权自动审批', desc: '自己发起的需求、项目、延期等所有流程无需审批，直接通过' },
+  { key: 'approve_workflows', label: '授权审核', desc: '在「审核」处理需求、项目和延期申请，驳回任务异常并接收审核通知' },
+  { key: 'auto_approve', label: '授权自动审核', desc: '自己发起的需求、项目、延期等所有流程无需审核，直接通过' },
   { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' }
 ];
 const primaryAdmin = () => state.user?.is_primary_admin === true;
@@ -606,9 +606,9 @@ function currentPageRequests(force) {
     case 'taskLink': return [['taskLink', '任务', fetchTaskDetails(linkedTaskId(), force)]];
     case 'demands': return [['demands', '需求', canViewAllDemands() ? records('demands') : read('demands', '/api/demands/mine')]];
     case 'demandApprovals': {
-      if (state.approvalTab === 'demands') return [['demands', '需求审批', records('demands')]];
+      if (state.approvalTab === 'demands') return [['demands', '需求审核', records('demands')]];
       const field = state.approvalTab === 'projects' ? 'projectApplications' : 'taskExtensions';
-      return [[field, '审批', read(field, approvalSource(field))]];
+      return [[field, '审核', read(field, approvalSource(field))]];
     }
     case 'messages': return [['messages', '消息', read('messages', '/api/messages')]];
     case 'people': return [
@@ -1159,8 +1159,8 @@ function tasksPage() {
 }
 
 const demandHeaders = ['需求编码', '项目', '项目阶段', '任务进度', '当前负责人', '提出方', '派发人', '创建人', '需求说明'];
-const approvalStatusLabels = { pending: '待审批', approved: '已通过', rejected: '已驳回', terminated: '已终止' };
-const approvalStatusFilterMap = { 待审批: 'pending', 已通过: 'approved', 已驳回: 'rejected', 已终止: 'terminated' };
+const approvalStatusLabels = { pending: '待审核', approved: '已通过', rejected: '已驳回', terminated: '已终止' };
+const approvalStatusFilterMap = { 待审核: 'pending', 已通过: 'approved', 已驳回: 'rejected', 已终止: 'terminated' };
 function approvalStatusBadge(status) {
   const key = status || 'approved';
   const cls = key === 'pending' ? 'test' : key === 'rejected' ? 'danger' : key === 'terminated' ? 'terminated' : 'done';
@@ -1168,7 +1168,7 @@ function approvalStatusBadge(status) {
 }
 function demandProgressLabel(demand) {
   if (demand.approval_status === 'terminated') return '已终止';
-  if (demand.approval_status === 'pending') return '待审批';
+  if (demand.approval_status === 'pending') return '待审核';
   if (demand.approval_status === 'rejected') return '已驳回';
   const tasks = demand.linked_tasks ?? [];
   if (!tasks.length) return '待派发';
@@ -1180,7 +1180,7 @@ function demandProgressLabel(demand) {
 }
 function demandProgressBadge(demand) {
   if (demand.approval_status === 'terminated') return '<span class="tag terminated">已终止</span>';
-  if (demand.approval_status === 'pending') return '<span class="tag test">待审批</span>';
+  if (demand.approval_status === 'pending') return '<span class="tag test">待审核</span>';
   if (demand.approval_status === 'rejected') return '<span class="tag danger">已驳回</span>';
   const tasks = demand.linked_tasks ?? [];
   if (!tasks.length) return statusBadge('待派发');
@@ -1239,7 +1239,7 @@ function demandRows(demands) {
   }).join('');
 }
 function demandsPage() {
-  const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审批', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已终止', '已驳回', '等待前置'], '全部进度');
+  const progressFilter = filterSelect('demandProgress', '按任务进度筛选', ['待审核', '待派发', '待规划', ...ACTIVE_TASK_STATUSES, '已完成', '已终止', '已驳回', '等待前置'], '全部进度');
   const demandType = filterSelect('demandType', '按需求类型筛选', ['项目需求', '非项目需求'], '全部类型');
   const canViewAll = canViewAllDemands();
   const showDispatchQueue = canViewDispatchQueue();
@@ -1256,7 +1256,7 @@ function demandsPage() {
     pagedListPanel('demands', toolbar);
 }
 
-const demandApprovalHeaders = ['需求编码', '项目', '项目阶段', '提出方', '申请人', '提交时间', '审批状态', '需求说明', '操作'];
+const demandApprovalHeaders = ['需求编码', '项目', '项目阶段', '提出方', '申请人', '提交时间', '审核状态', '需求说明', '操作'];
 function filteredDemandApprovals() {
   const targetStatus = approvalStatusFilterMap[state.filters.approvalStatus] || '';
   return state.demands
@@ -1288,7 +1288,7 @@ function demandApprovalRows(demands) {
     </tr>`;
   }).join('');
 }
-const projectApprovalHeaders = ['申请类型', '项目名称', '项目类型', '设备类型', '阶段 / 经理', 'NPI', '申请人', '提交时间', '审批状态', '操作'];
+const projectApprovalHeaders = ['申请类型', '项目名称', '项目类型', '设备类型', '阶段 / 经理', 'NPI', '申请人', '提交时间', '审核状态', '操作'];
 function filteredProjectApprovals() {
   const targetStatus = approvalStatusFilterMap[state.filters.projectApprovalStatus] || '';
   return state.projectApplications
@@ -1332,7 +1332,7 @@ function projectApprovalRows(apps) {
   }).join('');
 }
 
-const extensionApprovalHeaders = ['任务编号', '项目', '负责人', '延长工时', '调整后计划完成', '延期原因', '申请人', '提交时间', '审批状态', '操作'];
+const extensionApprovalHeaders = ['任务编号', '项目', '负责人', '延长工时', '调整后计划完成', '延期原因', '申请人', '提交时间', '审核状态', '操作'];
 function filteredExtensionApprovals() {
   const targetStatus = approvalStatusFilterMap[state.filters.extensionApprovalStatus] || '';
   return state.taskExtensions
@@ -1377,30 +1377,30 @@ function demandApprovalsPage() {
   const demandBadge = approvalTabBadge(state.approvals?.demands);
   const projectBadge = approvalTabBadge(state.approvals?.projects);
   const extensionBadge = approvalTabBadge(state.approvals?.extensions);
-  const tabs = `<div class="catalog-tabs" role="group" aria-label="审批类型">
-    <button type="button" class="button" data-action="approval-tab" data-id="demands" aria-pressed="${tab === 'demands'}">需求审批${demandBadge}</button>
-    <button type="button" class="button" data-action="approval-tab" data-id="projects" aria-pressed="${tab === 'projects'}">项目审批${projectBadge}</button>
-    <button type="button" class="button" data-action="approval-tab" data-id="extensions" aria-pressed="${tab === 'extensions'}">延期审批${extensionBadge}</button>
+  const tabs = `<div class="catalog-tabs" role="group" aria-label="审核类型">
+    <button type="button" class="button" data-action="approval-tab" data-id="demands" aria-pressed="${tab === 'demands'}">需求审核${demandBadge}</button>
+    <button type="button" class="button" data-action="approval-tab" data-id="projects" aria-pressed="${tab === 'projects'}">项目审核${projectBadge}</button>
+    <button type="button" class="button" data-action="approval-tab" data-id="extensions" aria-pressed="${tab === 'extensions'}">延期审核${extensionBadge}</button>
   </div>`;
-  const header = heading('审批中心', '集中处理需求、项目与任务延期审批，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
+  const header = heading('审核', '集中处理需求、项目与任务延期审核，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
   if (tab === 'projects') {
-    const statusFilter = filterSelect('projectApprovalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回'], '全部状态');
+    const statusFilter = filterSelect('projectApprovalStatus', '按审核状态筛选', ['待审核', '已通过', '已驳回'], '全部状态');
     const toolbar = `<div class="toolbar">${search('projectApprovalQuery', '搜索项目名称、类型、设备类型、经理或申请人')}${statusFilter}</div>`;
     return header + pagedListPanel('projectApprovals', toolbar);
   }
   if (tab === 'extensions') {
-    const statusFilter = filterSelect('extensionApprovalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回'], '全部状态');
+    const statusFilter = filterSelect('extensionApprovalStatus', '按审核状态筛选', ['待审核', '已通过', '已驳回'], '全部状态');
     const toolbar = `<div class="toolbar">${search('extensionApprovalQuery', '搜索任务编号、项目、负责人、原因或申请人')}${statusFilter}</div>`;
     return header + pagedListPanel('extensionApprovals', toolbar);
   }
-  const statusFilter = filterSelect('approvalStatus', '按审批状态筛选', ['待审批', '已通过', '已驳回', '已终止'], '全部状态');
-  const approveButton = `<button type="button" class="button primary" data-action="demand-approve-batch"${pendingDemandApprovals().length ? '' : ' disabled'}>一键审批</button>`;
+  const statusFilter = filterSelect('approvalStatus', '按审核状态筛选', ['待审核', '已通过', '已驳回', '已终止'], '全部状态');
+  const approveButton = `<button type="button" class="button primary" data-action="demand-approve-batch"${pendingDemandApprovals().length ? '' : ' disabled'}>一键审核</button>`;
   const toolbar = `<div class="toolbar">${search('approvalQuery', '搜索需求编码、项目、申请人或说明')}${statusFilter}${approveButton}</div>`;
   return header + pagedListPanel('demandApprovals', toolbar);
 }
 
-const messageCategoryLabels = { task_notice: '任务通知', demand_approval: '需求审批', project_approval: '项目审批', task_extension: '延期审批' };
-const messageCategoryFilterMap = { 任务通知: 'task_notice', 需求审批: 'demand_approval', 项目审批: 'project_approval', 延期审批: 'task_extension' };
+const messageCategoryLabels = { task_notice: '任务通知', demand_approval: '需求审核', project_approval: '项目审核', task_extension: '延期审核' };
+const messageCategoryFilterMap = { 任务通知: 'task_notice', 需求审核: 'demand_approval', 项目审核: 'project_approval', 延期审核: 'task_extension' };
 const messageHeaders = ['状态', '类别', '消息内容', '时间', '操作'];
 function filteredMessages() {
   const cat = messageCategoryFilterMap[state.filters.messageCategory] || '';
@@ -1428,10 +1428,10 @@ function messageRows(list) {
   }).join('');
 }
 function messagesPage() {
-  const categoryFilter = filterSelect('messageCategory', '按消息类别筛选', ['任务通知', '需求审批', '项目审批', '延期审批'], '全部类别');
+  const categoryFilter = filterSelect('messageCategory', '按消息类别筛选', ['任务通知', '需求审核', '项目审核', '延期审核'], '全部类别');
   const toolbar = `<div class="toolbar">${search('messageQuery', '搜索消息标题、内容或处理人')}${categoryFilter}</div>`;
   const readAllBtn = `<button type="button" class="button" data-action="messages-read-all"${state.unreadMessages ? '' : ' disabled'}>全部标为已读</button>`;
-  return heading('消息中心', '记录任务派发、转交、完成及审批通知（永久留痕）。', action('刷新', 'refresh') + readAllBtn) +
+  return heading('消息中心', '记录任务派发、转交、完成及审核通知（永久留痕）。', action('刷新', 'refresh') + readAllBtn) +
     pagedListPanel('messages', toolbar);
 }
 
@@ -1447,9 +1447,9 @@ const pagedLists = {
   home: { id: 'handled', title: '我经手的任务', headers: ['任务编号', '项目', '项目阶段', '状态', '优先级', '计划完成', '当前负责人', '任务描述'], rows: handledTaskRows, empty: '暂无经手任务。' },
   tasks: { id: 'task', title: '任务列表', get headers() { return visibleTaskColumns(); }, rows: taskRows, empty: '没有匹配的任务。' },
   demands: { id: 'demand', get title() { return canViewAllDemands() || canViewDispatchQueue() ? '需求列表' : '我提交的需求'; }, headers: demandHeaders, items: filteredDemands, rows: demandRows, empty: '没有匹配的需求。' },
-  demandApprovals: { id: 'approval', title: '需求审批列表', headers: demandApprovalHeaders, items: filteredDemandApprovals, rows: demandApprovalRows, empty: '暂无需求审批记录。' },
-  projectApprovals: { id: 'project-approval', title: '项目审批列表', headers: projectApprovalHeaders, items: filteredProjectApprovals, rows: projectApprovalRows, empty: '暂无项目审批记录。' },
-  extensionApprovals: { id: 'extension-approval', title: '延期审批列表', headers: extensionApprovalHeaders, items: filteredExtensionApprovals, rows: extensionApprovalRows, empty: '暂无延期审批记录。' },
+  demandApprovals: { id: 'approval', title: '需求审核列表', headers: demandApprovalHeaders, items: filteredDemandApprovals, rows: demandApprovalRows, empty: '暂无需求审核记录。' },
+  projectApprovals: { id: 'project-approval', title: '项目审核列表', headers: projectApprovalHeaders, items: filteredProjectApprovals, rows: projectApprovalRows, empty: '暂无项目审核记录。' },
+  extensionApprovals: { id: 'extension-approval', title: '延期审核列表', headers: extensionApprovalHeaders, items: filteredExtensionApprovals, rows: extensionApprovalRows, empty: '暂无延期审核记录。' },
   messages: { id: 'message', title: '消息列表', headers: messageHeaders, items: filteredMessages, rows: messageRows, empty: '暂无消息记录。' }
 };
 function activePagedListKey() {
@@ -1882,7 +1882,7 @@ function myProjectApplicationsPanel() {
     <td class="task-date">${shown(attachmentUploadTime(app.created_at))}</td>
     <td class="task-date">${shown(attachmentUploadTime(app.reviewed_at))}</td>
   </tr>`).join('');
-  return panel('我的项目申请', table(['项目名称', '项目类型', '审批状态', '提交时间', '审批时间'], rows, '暂无新建项目申请。'));
+  return panel('我的项目申请', table(['项目名称', '项目类型', '审核状态', '提交时间', '审核时间'], rows, '暂无新建项目申请。'));
 }
 
 function projectLoading(error, retry, label = '正在加载项目…') {
@@ -1955,7 +1955,7 @@ function projectDetailPage() {
     const advanceButton = !nextStage
       ? '<button type="button" class="button" disabled title="已处于最终阶段">推进项目</button>'
       : project.has_pending_advance
-        ? '<button type="button" class="button" disabled title="该项目已有待审批的推进申请">推进审批中</button>'
+        ? '<button type="button" class="button" disabled title="该项目已有待审核的推进申请">推进审核中</button>'
         : '<button type="button" class="button success" data-action="project-advance">推进项目</button>';
     config = `<form id="project-stage-form" class="stack">
       <div class="form-grid">
@@ -2084,7 +2084,7 @@ async function openLinkedApproval(field, id) {
   const result = await request(approvalSource(field) + '?' + new URLSearchParams({ id }));
   if (state.user !== session || state.page !== page || state.approvalTab !== tab) return;
   const row = result.applications[0];
-  if (!row) return toast('找不到该审批记录。');
+  if (!row) return toast('找不到该审核记录。');
   state[field] = [row, ...state[field].filter(item => !same(item.id, id))];
   if (field === 'projectApplications') projectApplicationDetail(id);
   else taskExtensionDetail(id);
@@ -2231,7 +2231,7 @@ async function changeProject(action, target, payload = {}) {
     state.projectDetail.people = result.people;
     if (result.pendingApproval) {
       render();
-      toast('推进项目申请已提交，等待审批。');
+      toast('推进项目申请已提交，等待审核。');
       return result;
     }
     if (payload.stage !== undefined) {
@@ -2243,7 +2243,7 @@ async function changeProject(action, target, payload = {}) {
     void refresh();
   }
   const message = action === 'create'
-    ? (result.pendingApproval ? '新建项目申请已提交，等待审批。' : '项目已新建。')
+    ? (result.pendingApproval ? '新建项目申请已提交，等待审核。' : '项目已新建。')
     : payload.stage !== undefined ? '项目阶段已保存。' : '项目配置已保存。';
   toast(message);
   return result;
@@ -2296,7 +2296,7 @@ function projectForm(initial = {}) {
     const confirmTitle = isApprover ? '确认新建项目' : '确认提交新建项目申请';
     const confirmDesc = isApprover
       ? `是否确定新建${projectType}「${name}（${deviceType}）」？系统将自动创建${firstStage}阶段需求并派发给 NPI${totalFiles ? `，同时上传 ${totalFiles} 份交付文件` : ''}。`
-      : `是否确定提交新建${projectType}「${name}（${deviceType}）」的申请？审批通过后将自动创建项目并派发${firstStage}阶段任务${totalFiles ? `，同时附带 ${totalFiles} 份交付文件` : ''}。`;
+      : `是否确定提交新建${projectType}「${name}（${deviceType}）」的申请？审核通过后将自动创建项目并派发${firstStage}阶段任务${totalFiles ? `，同时附带 ${totalFiles} 份交付文件` : ''}。`;
     const confirmSubmitLabel = isApprover ? '确定新建' : '提交申请';
     const confirmForm = modalForm(confirmTitle, confirmDesc, confirmFields, async () => {
       const progress = confirmForm.querySelector('[data-upload-progress]');
@@ -2491,7 +2491,7 @@ function projectAdvanceForm() {
   if (!canManageProjects() || !state.projectDetail) return;
   const { project } = state.projectDetail;
   if (project.has_pending_advance) {
-    toast('该项目已有待审批的推进申请，请等待审批完成。');
+    toast('该项目已有待审核的推进申请，请等待审核完成。');
     return;
   }
   const stages = catalogOptionNames(state.projectDetail.stages, 'project_stage');
@@ -2500,12 +2500,12 @@ function projectAdvanceForm() {
   const isApprover = demandApprover();
   const promptText = isApprover
     ? `是否确定将项目「${project.name}」推进到下一阶段「${nextStage}」，并触发对应阶段的项目任务？`
-    : `提交后将进入审批中心，审批通过后将自动将项目「${project.name}」推进到下一阶段「${nextStage}」，并派发对应阶段的项目任务。`;
+    : `提交后可在「审核」处理，通过后系统会自动将项目「${project.name}」推进到下一阶段「${nextStage}」，并派发对应阶段的项目任务。`;
   modalForm('推进项目', promptText, '', async () => {
     const form = $('#project-stage-form');
     const payload = { ...projectConfigChanges(form, project), stage: nextStage };
     await changeProject('update', project.id, payload);
-  }, { submit: isApprover ? '确定推进' : '提交审批', submitClass: isApprover ? 'success' : 'primary' });
+  }, { submit: isApprover ? '确定推进' : '提交审核', submitClass: isApprover ? 'success' : 'primary' });
 }
 
 function projectConfigChanges(form, project) {
@@ -2669,7 +2669,7 @@ function projectRequirementForm(code) {
   const canPush = Boolean(row && !isTemplate);
   const pushLeading = canPush
     ? (row.pending_push_approval
-      ? '<button type="button" class="button" disabled title="该需求已有待审批的推送申请">推送审批中</button>'
+      ? '<button type="button" class="button" disabled title="该需求已有待审核的推送申请">推送审核中</button>'
       : '<button type="button" class="button" data-action-push>推送需求</button>')
     : '';
   const form = modalForm(row ? '编辑阶段需求' : '新增阶段需求', subtitle, fields, async (values, remove) => {
@@ -2704,7 +2704,7 @@ function projectRequirementForm(code) {
       const isApprover = canAutoApprove();
       const promptText = isApprover
         ? recordCodeText(row.code, '需求', `确定将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI 吗？')
-        : recordCodeText(row.code, '需求', `提交后将进入审批中心，审批通过后将自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
+        : recordCodeText(row.code, '需求', `提交后可在「审核」处理，通过后系统会自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
       modalForm(isApprover ? '确认推送需求' : '申请推送需求', promptText, '', async () => {
         const result = await post('/api/admin/projects/requirements/push', { projectId: project.id, stage, code: row.code });
         if (state.page === page && state.projectDetail === detail && result.requirements) {
@@ -2716,7 +2716,7 @@ function projectRequirementForm(code) {
           return false;
         }
         if (result.pendingApproval) {
-          toast('推送需求申请已提交，等待审批。');
+          toast('推送需求申请已提交，等待审核。');
           return;
         }
         if (result.demand) updateRow('demands', result.demand);
@@ -3305,7 +3305,7 @@ function taskDialogLeadingActions(task) {
   const transfer = canTransferTask(task) ? '<button type="button" class="button" data-task-dialog-action="transfer">转交负责人</button>' : '';
   const extend = task.canExtend
     ? (task.hasPendingExtension
-      ? '<button type="button" class="button" disabled title="该任务已有待审批的延期申请">延期审批中</button>'
+      ? '<button type="button" class="button" disabled title="该任务已有待审核的延期申请">延期审核中</button>'
       : '<button type="button" class="button" data-task-dialog-action="extend">延长交期</button>')
     : '';
   return remove + terminate + transfer + extend;
@@ -3701,7 +3701,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
   const task = getRow('tasks', id);
   if (!task.canExtend) return;
   if (task.hasPendingExtension) {
-    toast('该任务已有待审批的延期申请，请等待审批完成。');
+    toast('该任务已有待审核的延期申请，请等待审核完成。');
     return;
   }
   const isApprover = canAutoApprove();
@@ -3720,7 +3720,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
     area('延期原因（必填）', 'reason', '', true);
   const form = modalForm(
     `延长交期 · ${task.code}`,
-    isApprover ? '延长后将立即更新该任务的计划投入工时和计划完成时间。' : '提交后将进入审批中心，审批通过后生效。',
+    isApprover ? '延长后将立即更新该任务的计划投入工时和计划完成时间。' : '提交后可在「审核」处理，通过后生效。',
     fields,
     async values => {
       const hours = Number(values.extendHours);
@@ -3740,7 +3740,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
       if (result.applied) {
         toast('已延长任务交期。');
       } else {
-        toast('延期申请已提交，等待审批。');
+        toast('延期申请已提交，等待审核。');
       }
       if (returnToDetail && state.user) {
         taskDetail(task.id);
@@ -3934,7 +3934,7 @@ async function openTaskExceptionHistory(id) {
 const taskExceptionActions = {
   report: {
     label: '上报异常', permission: 'canReportException', submit: '确认上报',
-    note: '异常原因（必填）', description: '确认后立即冻结交期，并通知任务派发人和审批人。'
+    note: '异常原因（必填）', description: '确认后立即冻结交期，并通知任务派发人和审核人。'
   },
   resolve: {
     label: '解除异常', permission: 'canResolveException', submit: '确认解除',
@@ -3960,7 +3960,7 @@ function openTaskException(id, kind) {
   $('#task-exception-code').innerHTML = copyableCode(task.code, '任务');
   const isPlanningPhase = task.status === '待规划';
   const planningDescriptions = {
-    report: '确认后立即冻结响应计时（冻结期间不计规划超时），并通知任务派发人和审批人。',
+    report: '确认后立即冻结响应计时（冻结期间不计规划超时），并通知任务派发人和审核人。',
     resolve: '确认后恢复响应计时，响应截止时间按本次冻结的工作时长顺延。',
     reject: '确认后恢复响应计时并撤销本次顺延，冻结记录会保留。'
   };
@@ -5078,9 +5078,9 @@ function showProjectApplication(app, { readOnly = false } = {}) {
     ['NPI', app.npi_manager],
     ['申请人', app.applicant_name],
     ['提交时间', attachmentUploadTime(app.created_at)],
-    ...(!readOnly ? [['审批状态', approvalStatusBadge(app.status), true]] : []),
-    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : []),
-    ...(app.reviewed_at ? [['审批时间', attachmentUploadTime(app.reviewed_at)]] : [])
+    ...(!readOnly ? [['审核状态', approvalStatusBadge(app.status), true]] : []),
+    ...(app.reviewed_by_name ? [['审核人', app.reviewed_by_name]] : []),
+    ...(app.reviewed_at ? [['审核时间', attachmentUploadTime(app.reviewed_at)]] : [])
   ]);
   const summaryBlock = isPush && app.requirement_summary
     ? `<div class="details-list"><div class="detail-item"><strong>阶段需求内容</strong><p class="muted">${shown(app.requirement_summary)}</p></div></div>` : '';
@@ -5098,10 +5098,10 @@ function showProjectApplication(app, { readOnly = false } = {}) {
   const filesBlock = fileNames.length
     ? `<div class="details-list"><div class="detail-item"><strong>附带立项交付文件（${fileNames.length} 份）</strong><p class="muted text-small">${text(fileNames.join('、'))}</p></div></div>`
     : '';
-  const progress = readOnly ? `<div class="details-list"><div class="detail-item"><strong>审批进度</strong>
+  const progress = readOnly ? `<div class="details-list"><div class="detail-item"><strong>审核进度</strong>
     <p>已提交 <span aria-hidden="true">→</span> ${isPending ? approvalStatusBadge('pending')
-      : `待审批 <span aria-hidden="true">→</span> ${approvalStatusBadge(app.status)}`}</p>
-    ${isPending ? '<p class="muted text-small">等待有审批权限的人员处理。</p>' : ''}</div></div>` : '';
+      : `待审核 <span aria-hidden="true">→</span> ${approvalStatusBadge(app.status)}`}</p>
+    ${isPending ? '<p class="muted text-small">等待有审核权限的人员处理。</p>' : ''}</div></div>` : '';
   const approvedProject = readOnly && app.status === 'approved' && app.created_project_id != null
     ? `<div class="dialog-actions">${action('查看项目', 'my-project-application-project', app.created_project_id, 'button primary')}</div>` : '';
   const footer = !readOnly && isPending && demandApprover()
@@ -5119,20 +5119,20 @@ function approveProjectApplication(id, onCancel) {
   const isAdvance = app.kind === 'advance';
   const isPush = app.kind === 'push_requirement';
   const promptText = isAdvance
-    ? `确定审批通过「${app.applicant_name}」将项目「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请？通过后将自动推进项目并派发新阶段任务。`
+    ? `确定审核通过「${app.applicant_name}」将项目「${app.name}」从「${app.from_stage}」推进至「${app.to_stage}」的申请？通过后将自动推进项目并派发新阶段任务。`
     : isPush
       ? recordCodeText(app.requirement_code, '需求',
-        `确定审批通过「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「`,
+        `确定审核通过「${app.applicant_name}」推送「${app.name} · ${app.stage}」阶段需求「`,
         '」的申请？通过后将自动生成需求并派发给 NPI。')
-      : `确定审批通过「${app.applicant_name}」申请新建的${app.project_type}「${app.name}（${app.device_type}）」？通过后将自动创建项目并派发立项任务。`;
-  modalForm(isAdvance ? '审批通过推进申请' : isPush ? '审批通过推送申请' : '审批通过项目申请', promptText, '', async () => {
+      : `确定审核通过「${app.applicant_name}」申请新建的${app.project_type}「${app.name}（${app.device_type}）」？通过后将自动创建项目并派发立项任务。`;
+  modalForm(isAdvance ? '审核通过推进申请' : isPush ? '审核通过推送申请' : '审核通过项目申请', promptText, '', async () => {
     const result = await post('/api/admin/project-applications/review', { applicationId: app.id, decision: 'approve' });
     state.projectApplications = state.projectApplications.map(item => same(item.id, app.id) ? result.application : item);
     if (result.catalog) state.projectCatalog = result.catalog;
     updateSidebarBadges();
     render();
     void refresh();
-    toast(isAdvance ? '推进申请已审批通过并派发新阶段任务。' : isPush ? '推送申请已审批通过并派发给 NPI。' : '项目申请已审批通过并创建项目。');
+    toast(isAdvance ? '推进申请已审核通过并派发新阶段任务。' : isPush ? '推送申请已审核通过并派发给 NPI。' : '项目申请已审核通过并创建项目。');
   }, { submit: '确认通过', submitClass: 'success', onCancel });
 }
 
@@ -5174,9 +5174,9 @@ function taskExtensionDetail(id) {
     ['计划完成时间变更', `${app.prev_planned_due_at ? formatPlanningTime(app.prev_planned_due_at) : '—'} → ${app.new_planned_due_at ? formatPlanningTime(app.new_planned_due_at) : '—'}`],
     ['申请人', app.applicant_name || '—'],
     ['提交时间', attachmentUploadTime(app.created_at)],
-    ['审批状态', statusDisplay, true],
-    ...(app.reviewed_by_name ? [['审批人', app.reviewed_by_name]] : []),
-    ...(app.reviewed_at ? [['审批时间', attachmentUploadTime(app.reviewed_at)]] : [])
+    ['审核状态', statusDisplay, true],
+    ...(app.reviewed_by_name ? [['审核人', app.reviewed_by_name]] : []),
+    ...(app.reviewed_at ? [['审核时间', attachmentUploadTime(app.reviewed_at)]] : [])
   ]);
   const reasonBlock = `<div class="details-list"><div class="detail-item"><strong>延期原因</strong><p class="muted">${shown(app.reason)}</p></div></div>`;
   const rejectBlock = app.status === 'rejected' && app.reject_reason
@@ -5197,15 +5197,15 @@ function approveTaskExtension(id, onCancel) {
     toast('请先结束任务异常，再通过延期申请。');
     return;
   }
-  const description = recordCodeText(app.task_code, '任务', `确定审批通过「${app.applicant_name}」对任务「`,
+  const description = recordCodeText(app.task_code, '任务', `确定审核通过「${app.applicant_name}」对任务「`,
     `」的延期申请（+${app.extend_hours}h）？通过后将立即更新该任务的计划投入工时与计划完成时间。`);
-  modalForm('审批通过延期申请', description, '', async () => {
+  modalForm('审核通过延期申请', description, '', async () => {
     const result = await post('/api/admin/task-extensions/review', { applicationId: app.id, decision: 'approve' });
     state.taskExtensions = state.taskExtensions.map(item => same(item.id, app.id) ? result.application : item);
     if (result.task) updateRow('tasks', normalizeTask(result.task));
     updateSidebarBadges();
     render();
-    toast('延期申请已审批通过。');
+    toast('延期申请已审核通过。');
   }, { submit: '确认通过', submitClass: 'success', onCancel });
 }
 
@@ -5275,12 +5275,12 @@ async function openMessageTarget(id) {
 function approveDemand(id, onCancel) {
   const demand = getRow('demands', id);
   if (!demandApprover() || demand.approval_status !== 'pending') return;
-  const description = recordCodeText(demand.code, '需求', '确定审批通过需求「',
+  const description = recordCodeText(demand.code, '需求', '确定审核通过需求「',
     `」？通过后将由「${demand.dispatcher_name || demand.owner_name || '申请人'}」进行派发。`);
-  modalForm('审批通过', description, '', async () => {
+  modalForm('审核通过', description, '', async () => {
     const result = await post('/api/admin/demands/review', { demandId: demand.id, decision: 'approve' });
     updateRow('demands', result.demand);
-    toast('需求已审批通过。');
+    toast('需求已审核通过。');
   }, { submit: '确认通过', submitClass: 'success', onCancel });
 }
 
@@ -5289,8 +5289,8 @@ function approveFilteredDemands() {
   const demandIds = pendingDemandApprovals().map(row => row.id);
   if (!demandIds.length) return;
   const session = state.user;
-  modalForm('一键审批',
-    `确认通过当前筛选结果中的 ${demandIds.length} 条待审批需求（含其他页）？通过后由对应派发人派发。`,
+  modalForm('一键审核',
+    `确认通过当前筛选结果中的 ${demandIds.length} 条待审核需求（含其他页）？通过后由对应派发人派发。`,
     '', async () => {
       const { approvedCount, skippedCount } = await post('/api/admin/demands/approve-batch', { demandIds });
       if (state.user !== session) return false;
@@ -5342,14 +5342,14 @@ function demandDetail(id, returnTask = null) {
     ['项目', demand.proj],
     ['项目阶段', `<span data-demand-project-stage>${shown(demand.project_stage)}</span>`, true],
     ['需求提出方', demand.proposer],
-    ['审批状态', isApprovalExemptProjectDemandRow(demand) && demand.approval_status !== 'terminated' ? '<span class="tag done">免审批</span>' : approvalStatusBadge(demand.approval_status), true],
+    ['审核状态', isApprovalExemptProjectDemandRow(demand) && demand.approval_status !== 'terminated' ? '<span class="tag done">免审核</span>' : approvalStatusBadge(demand.approval_status), true],
     ['创建人', demandCreator(demand), true],
     ['创建时间', demand.created_at ? attachmentUploadTime(demand.created_at) : null],
     ['派发人', demandDispatcher(demand), true],
     ...(isMemberDemandRow(demand) ? [['建议负责人', demand.suggested_assignee_name]] : []),
     ['派发时间', task?.dispatched_at ? attachmentUploadTime(task.dispatched_at) : null],
-    ...(demand.approved_by_name ? [['审批人', demand.approved_by_name]] : []),
-    ...(demand.approved_at ? [['审批时间', attachmentUploadTime(demand.approved_at)]] : []),
+    ...(demand.approved_by_name ? [['审核人', demand.approved_by_name]] : []),
+    ...(demand.approved_at ? [['审核时间', attachmentUploadTime(demand.approved_at)]] : []),
     ['初始接收人', initialReceiverLabel],
     ['当前负责人', demandOwner(tasks), true]
   ]);
@@ -5362,7 +5362,7 @@ function demandDetail(id, returnTask = null) {
   const deliveryBlock = isMemberDemandRow(demand) || isDirectProjectDemandRow(demand)
     ? `<div class="details-list"><div class="detail-item"><strong>交付内容</strong><p class="muted">${shown(demand.delivery_description)}</p></div></div>` : '';
   const emptyLinkedText = demand.approval_status === 'terminated' ? '需求已终止'
-    : demand.approval_status === 'pending' ? '待审批' : demand.approval_status === 'rejected' ? '已驳回' : '待派发';
+    : demand.approval_status === 'pending' ? '待审核' : demand.approval_status === 'rejected' ? '已驳回' : '待派发';
   const linkedBlock = `<div class="details-list"><div class="detail-item"><strong>关联任务</strong>${items || `<p class="muted">${emptyLinkedText}</p>`}</div></div>`;
   const demandFilesList = '<div class="upload-history-list" data-demand-files></div>';
   const filesSection = canManageFiles
@@ -5495,7 +5495,7 @@ function memberDemandForm(existing = null) {
   const myLabel = myName() || account.name;
   let projectChoices = [];
   const form = modalForm(existing ? '修改并重提需求' : '提交项目需求',
-    existing ? '审批通过后，系统会通知你指定的派发人。' : '目前仅支持提交项目需求。提交后由项目 NPI 直接派发。',
+    existing ? '审核通过后，系统会通知你指定的派发人。' : '目前仅支持提交项目需求。提交后由项目 NPI 直接派发。',
     `<div class="form-grid">
       ${choiceField('项目', 'project_id', { required: true })}
       ${existing ? choiceField('派发人', 'dispatcher_id', { required: true })
@@ -5525,12 +5525,12 @@ function memberDemandForm(existing = null) {
         });
         if (state.page === 'demands' && state.filters.demandScope === 'dispatch') state.filters.demandScope = 'mine';
         updateRow('demands', demand);
-        toast(existing ? '需求已提交，等待审批。' : '项目需求已提交，等待项目 NPI 派发。');
+        toast(existing ? '需求已提交，等待审核。' : '项目需求已提交，等待项目 NPI 派发。');
       } catch (error) {
         if (error.status === 409) await loadChoices().catch(() => {});
         throw error;
       }
-    }, { submit: existing ? '重新提交审批' : '提交需求', onCancel: existing ? () => demandDetail(existing.id) : null });
+    }, { submit: existing ? '重新提交审核' : '提交需求', onCancel: existing ? () => demandDetail(existing.id) : null });
   const picker = bindTaskFilePicker(form);
   const upload = bindFileUploads(form, () => picker.files());
   const choice = (key, value, label, options) =>
@@ -5574,7 +5574,7 @@ function projectDemandForm() {
   const dispatchKey = crypto.randomUUID();
   let projectChoices = [];
   let assigneeChoices = [];
-  const form = modalForm('新建项目需求', '提交后免审批，直接派发给所选负责人。',
+  const form = modalForm('新建项目需求', '提交后免审核，直接派发给所选负责人。',
     `<div class="form-grid">
       ${choiceField('项目', 'project_id', { required: true })}
       ${field('项目阶段', 'project_stage', '', 'readonly')}
@@ -5647,7 +5647,7 @@ function demandForm(existing = null) {
   const dispatcherField = isApprover ? choiceField('委托派发人', 'dispatcher_id', { required: true }) : '';
   const title = isResubmit ? '修改并重提需求' : '新建需求';
   const description = isResubmit
-    ? recordCodeText(existing.code, '需求', '修改「', '」内容后将重新提交审批，原有需求文件会保留。')
+    ? recordCodeText(existing.code, '需求', '修改「', '」内容后将重新提交审核，原有需求文件会保留。')
     : '需求编码将在提交后自动生成。提交后项目、提出方和说明不可修改。';
   const form = modalForm(title, description,
     `<div class="form-grid">${choiceField('项目', 'proj', { allowCustom: true, required: true })}${choiceField('需求提出方', 'proposer', { allowCustom: true, required: true })}</div>` +
@@ -5684,8 +5684,8 @@ function demandForm(existing = null) {
       throw error;
     }
     toast(isResubmit
-      ? (isApprover ? '需求已修改并恢复通过。' : '需求已修改并重新提交审批。')
-      : (isApprover ? '需求已新建。' : '需求申请已提交，等待审批。'));
+      ? (isApprover ? '需求已修改并恢复通过。' : '需求已修改并重新提交审核。')
+      : (isApprover ? '需求已新建。' : '需求申请已提交，等待审核。'));
   }, {
     submit: isResubmit ? (isApprover ? '保存并恢复通过' : '修改并重提') : (isApprover ? '新建需求' : '提交申请'),
     onCancel: isResubmit ? () => demandDetail(existing.id) : null

@@ -128,7 +128,7 @@ test('single-task and demand-level termination archive tasks as 已终止, close
     // Assignee cannot terminate their own task
     assert.throws(() => records.terminateTask(ownerA, {
       taskId: taskA.id, reason: '自己想取消', expectedVersion: taskA.version
-    }), /仅派发人、审批人或超级管理员可以终止/);
+    }), /仅派发人、审核人或超级管理员可以终止/);
 
     // Put taskA into pre-planning exception freeze, then dispatcher terminates taskA directly
     const frozenA = records.changeTaskException(ownerA, {

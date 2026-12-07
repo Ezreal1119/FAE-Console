@@ -9,7 +9,7 @@ const userIdPattern = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(value).digest();
 const TASK_KIND_LABELS = { L: '临时任务', W: '日常任务', P: '项目任务' };
-const APPROVAL_STATUS_LABELS = { pending: '待审批', approved: '已通过', rejected: '已驳回' };
+const APPROVAL_STATUS_LABELS = { pending: '待审核', approved: '已通过', rejected: '已驳回' };
 const APP_ORIGIN = 'https://fae-work-console.patrick-shenzhen.cn/';
 
 export function readWecomDirectConfig(env) {
@@ -171,14 +171,14 @@ function buildDemandLines(db, demand, at) {
   const creator = escapeMd(userDisplayName(db, demand.creator_id ?? demand.owner_id) || demand.owner_name || '—', 30);
   lines.push(`> **需求提出方**：${proposer}　｜　**申请人**：${creator}`);
   const dispatcher = userDisplayName(db, demand.dispatcher_id);
-  const statusLabel = APPROVAL_STATUS_LABELS[demand.approval_status || 'approved'] || '待审批';
+  const statusLabel = APPROVAL_STATUS_LABELS[demand.approval_status || 'approved'] || '待审核';
   const row3 = [];
   if (dispatcher) row3.push(`**委托派发人**：${escapeMd(dispatcher, 30)}`);
-  row3.push(`**审批状态**：${statusLabel}`);
+  row3.push(`**审核状态**：${statusLabel}`);
   lines.push(`> ${row3.join('　｜　')}`);
   const timeParts = [];
   if (demand.created_at) timeParts.push(`**创建时间**：${escapeMd(formatPlanningTime(demand.created_at, at), 40)}`);
-  if (demand.approved_at) timeParts.push(`**审批时间**：${escapeMd(formatPlanningTime(demand.approved_at, at), 40)}`);
+  if (demand.approved_at) timeParts.push(`**审核时间**：${escapeMd(formatPlanningTime(demand.approved_at, at), 40)}`);
   if (timeParts.length) lines.push(`> ${timeParts.join('　｜　')}`);
   if (demand.descr) lines.push(`> **需求说明**：${escapeMd(demand.descr, 120)}`);
   if (demand.reject_reason) lines.push(`> **驳回原因**：${escapeMd(demand.reject_reason, 120)}`);
@@ -249,7 +249,7 @@ function renderNotice(db, message, at) {
       url.searchParams.set('page', 'demandApprovals');
       url.searchParams.set('tab', 'demands');
       url.searchParams.set('demand', message.target_id);
-      linkLabel = '前往审批中心';
+      linkLabel = '前往「审核」';
     } else {
       url.searchParams.set('demand', message.target_id);
       linkLabel = '查看需求详情';
@@ -260,14 +260,14 @@ function renderNotice(db, message, at) {
     url.searchParams.set('page', 'demandApprovals');
     url.searchParams.set('tab', 'projects');
     url.searchParams.set('projectApp', message.target_id);
-    linkLabel = '前往审批中心';
+    linkLabel = '前往「审核」';
     const app = (db.projectApplications ?? []).find(item => item.id === message.target_id);
     if (app) detailLines = buildProjectAppLines(db, app);
   } else if (message.target_type === 'task_extension' && Number.isSafeInteger(message.target_id)) {
     url.searchParams.set('page', 'demandApprovals');
     url.searchParams.set('tab', 'extensions');
     url.searchParams.set('extensionApp', message.target_id);
-    linkLabel = '前往审批中心';
+    linkLabel = '前往「审核」';
     const app = (db.taskExtensions ?? []).find(item => item.id === message.target_id);
     if (app) detailLines = buildExtensionLines(db, app, at);
   } else if (message.target_type === 'project' && Number.isSafeInteger(message.target_id)) {
