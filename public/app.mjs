@@ -39,7 +39,7 @@ const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
   demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '',
-  projectApprovalQuery: '', projectApprovalStatus: '',
+  projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
   peopleQuery: '', peopleTeam: ''
@@ -1800,17 +1800,32 @@ async function saveWorkflowDraft() {
   navigate('demandCatalog');
 }
 
+const projectHeaders = ['项目名称', '项目类型', '项目阶段', '设备类型', '项目经理', 'NPI', '项目描述'];
+function filteredProjects() {
+  const query = state.filters.projectQuery.trim();
+  const sorted = (state.projectCatalog?.projects ?? []).toSorted((a, b) =>
+    sortZh(a.name, b.name) || sortZh(a.project_type || '', b.project_type || '') || sortZh(a.device_type || '', b.device_type || ''));
+  if (!query) return sorted;
+  return sorted.filter(project => hasText(query, project.name, project.project_type, project.stage,
+    project.device_type, project.project_manager, project.npi_manager, project.description));
+}
+function projectRows(projects = filteredProjects()) {
+  return projects.map(project => `<tr>
+    <td><a class="link" data-project-link="projectDetail" href="/?project=${encodeURIComponent(String(project.id))}">${text(project.name)}</a></td>
+    <td>${shown(project.project_type)}</td><td>${shown(project.stage)}</td><td>${shown(project.device_type)}</td><td>${shown(project.project_manager)}</td><td>${shown(project.npi_manager)}</td>${descCell(project.description)}</tr>`).join('');
+}
+function projectListEmpty() {
+  return state.filters.projectQuery.trim() ? '没有匹配的项目。' : '暂无项目。';
+}
 function projectsPage() {
   const actionsHtml = (canManageConfig() ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
     (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
   const header = heading(PAGE_TITLES.projects, '', actionsHtml);
   if (!state.projectCatalog) return header + panel('项目列表', projectLoading(state.projectCatalogError, 'project-load'));
-  const rows = state.projectCatalog.projects
-    .toSorted((a, b) => sortZh(a.name, b.name) || sortZh(a.project_type || '', b.project_type || '') || sortZh(a.device_type || '', b.device_type || ''))
-    .map(project => `<tr>
-    <td><a class="link" data-project-link="projectDetail" href="/?project=${encodeURIComponent(String(project.id))}">${text(project.name)}</a></td>
-    <td>${shown(project.project_type)}</td><td>${shown(project.stage)}</td><td>${shown(project.device_type)}</td><td>${shown(project.project_manager)}</td><td>${shown(project.npi_manager)}</td>${descCell(project.description)}</tr>`).join('');
-  return header + panel('项目列表', table(['项目名称', '项目类型', '项目阶段', '设备类型', '项目经理', 'NPI', '项目描述'], rows, '暂无项目。', 'project-rows'));
+  const projects = filteredProjects();
+  const toolbar = `<div class="toolbar">${search('projectQuery', '搜索项目名称、类型、阶段、设备类型、项目经理、NPI 或描述')}</div>`;
+  return header + panel('项目列表', toolbar + table(projectHeaders, projectRows(projects), projectListEmpty(), 'project-rows'),
+    `<span id="project-count" class="muted text-small">${projects.length} 项</span>`);
 }
 
 function projectLoading(error, retry) {
@@ -6024,6 +6039,11 @@ function updateFilter(event) {
       if (key === 'taskQuery') taskSearchTimer = setTimeout(() => void loadPageData({ partial: true }), 250);
       else void loadPageData({ partial: true });
     } else updatePagedList(activeKey);
+  } else if (state.page === 'projects' && $('#project-rows')) {
+    const projects = filteredProjects();
+    $('#project-rows').innerHTML = projectRows(projects) || emptyRow(projectHeaders.length, projectListEmpty());
+    const count = $('#project-count');
+    if (count) count.textContent = projects.length + ' 项';
   } else {
     $('#people-rows').innerHTML = peopleRows() || emptyRow(visiblePeopleHeaders().length, '没有匹配的人员档案。');
   }
