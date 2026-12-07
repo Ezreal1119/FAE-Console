@@ -347,7 +347,7 @@ function autoDispatchProjectDemand(db, project, demand, reqRow, adminUser, times
     assignee_id: npiId,
     proj: project.name,
     device_type: deviceType,
-    pri: defaultPriority,
+    pri: '低',
     desc: demand.descr,
     estimated_hours: estimatedHours,
     status: '待规划'

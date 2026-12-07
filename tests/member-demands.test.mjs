@@ -214,5 +214,7 @@ test('regular demand creation and project stage auto-dispatch keep their existin
   assert.equal(demand.is_project_demand, true);
   assert.equal(task.task_kind, 'P');
   assert.equal(task.assignee_id, engineer.id);
+  assert.equal(task.pri, '低');
+  assert.equal(task.response_due_at, null);
   assert.equal(demandDetail(records, other, demand.id).id, demand.id);
 });
