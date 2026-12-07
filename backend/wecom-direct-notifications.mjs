@@ -249,7 +249,7 @@ function renderNotice(db, message, at) {
       url.searchParams.set('page', 'demandApprovals');
       url.searchParams.set('tab', 'demands');
       url.searchParams.set('demand', message.target_id);
-      linkLabel = '前往「审核」';
+      linkLabel = '前往「审核事项」';
     } else {
       url.searchParams.set('demand', message.target_id);
       linkLabel = '查看需求详情';
@@ -260,14 +260,14 @@ function renderNotice(db, message, at) {
     url.searchParams.set('page', 'demandApprovals');
     url.searchParams.set('tab', 'projects');
     url.searchParams.set('projectApp', message.target_id);
-    linkLabel = '前往「审核」';
+    linkLabel = '前往「审核事项」';
     const app = (db.projectApplications ?? []).find(item => item.id === message.target_id);
     if (app) detailLines = buildProjectAppLines(db, app);
   } else if (message.target_type === 'task_extension' && Number.isSafeInteger(message.target_id)) {
     url.searchParams.set('page', 'demandApprovals');
     url.searchParams.set('tab', 'extensions');
     url.searchParams.set('extensionApp', message.target_id);
-    linkLabel = '前往「审核」';
+    linkLabel = '前往「审核事项」';
     const app = (db.taskExtensions ?? []).find(item => item.id === message.target_id);
     if (app) detailLines = buildExtensionLines(db, app, at);
   } else if (message.target_type === 'project' && Number.isSafeInteger(message.target_id)) {

@@ -27,7 +27,7 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === '�
 const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务中心', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核', messages: '消息中心', projects: '项目中心', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
 const catalogTabs = [...Object.entries(catalogLabels).filter(([key]) => key !== 'project_manager'), ['workflow', '任务模板配置']];
@@ -92,7 +92,7 @@ const PERMISSION_ITEMS = [
   { key: 'delete_projects', label: '授权删除项目', desc: '删除项目及其阶段需求清单和项目文件，已有任务和需求会保留' },
   { key: 'create_project_demands', label: '授权新建项目需求', desc: '在需求中心创建项目需求并免审核派发项目任务' },
   { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
-  { key: 'approve_workflows', label: '授权审核', desc: '在「审核」处理需求、项目和延期申请，驳回任务异常并接收审核通知' },
+  { key: 'approve_workflows', label: '授权审核', desc: '在「审核事项」处理需求、项目和延期申请，驳回任务异常并接收审核通知' },
   { key: 'auto_approve', label: '授权自动审核', desc: '自己发起的需求、项目、延期等所有流程无需审核，直接通过' },
   { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' }
 ];
@@ -1153,7 +1153,7 @@ function tasksPage() {
   const toolbar = `${taskQuickFilterBar()}<div class="toolbar">${search('taskQuery', placeholder)}${filterSelect('taskStatus', '按任务状态过滤', TASK_STATUS_FILTERS, '全部状态')}${kind}${priority}${stage}${team}${scope}</div>`;
   const autoPlanEnabled = state.user?.auto_plan?.enabled === true;
   const autoPlanBtn = `<button type="button" class="button${autoPlanEnabled ? ' primary' : ''}" data-action="task-auto-plan">${autoPlanEnabled ? '自动规划 · 已开启' : '自动规划'}</button>`;
-  return heading('任务中心', '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options') + autoPlanBtn
+  return heading(PAGE_TITLES.tasks, '跟进任务分工、进度和交付记录。', action('刷新', 'refresh') + action('显示选项', 'task-display-options') + autoPlanBtn
     /* + action('导出本周任务', 'export-week') + action('＋ 新建任务', 'task-new', '', 'button primary') */) +
     pagedListPanel('tasks', toolbar);
 }
@@ -1382,7 +1382,7 @@ function demandApprovalsPage() {
     <button type="button" class="button" data-action="approval-tab" data-id="projects" aria-pressed="${tab === 'projects'}">项目审核${projectBadge}</button>
     <button type="button" class="button" data-action="approval-tab" data-id="extensions" aria-pressed="${tab === 'extensions'}">延期审核${extensionBadge}</button>
   </div>`;
-  const header = heading('审核', '集中处理需求、项目与任务延期审核，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
+  const header = heading(PAGE_TITLES.demandApprovals, '集中处理需求、项目与任务延期审核，按提交时间倒序展示。', action('刷新', 'refresh')) + tabs;
   if (tab === 'projects') {
     const statusFilter = filterSelect('projectApprovalStatus', '按审核状态筛选', ['待审核', '已通过', '已驳回'], '全部状态');
     const toolbar = `<div class="toolbar">${search('projectApprovalQuery', '搜索项目名称、类型、设备类型、经理或申请人')}${statusFilter}</div>`;
@@ -1856,7 +1856,7 @@ function projectsPage() {
   const actionsHtml = (canConfigure ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
     (showingApplications ? action('刷新', 'refresh') : '') +
     (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
-  const tabs = `<div class="catalog-tabs" role="group" aria-label="项目中心视图">
+  const tabs = `<div class="catalog-tabs" role="group" aria-label="项目管理视图">
     <button type="button" class="button" data-action="project-center-tab" data-id="list" aria-pressed="${tab === 'list'}">项目列表</button>
     <button type="button" class="button" data-action="project-center-tab" data-id="applications" aria-pressed="${showingApplications}">我的项目申请</button>
     ${canConfigure ? `<button type="button" class="button" data-action="project-center-tab" data-id="managers" aria-pressed="${tab === 'managers'}">项目经理</button>` : ''}
@@ -1936,7 +1936,7 @@ function projectDetailPage() {
   const projectId = state.projectDetail?.project.id;
   const detailActions = (projectId && primaryAdmin() ? action('重命名项目', 'project-rename', projectId) : '') +
     (projectId && canDeleteProjects() ? action('删除项目', 'project-remove', projectId, 'button danger') : '') +
-    action('返回项目中心', 'project-list');
+    action('返回项目管理', 'project-list');
   const titleName = state.projectDetail?.project.name || (/^\d+$/.test(linkedProjectName() || '') ? PAGE_TITLES.projectDetail : linkedProjectName()) || PAGE_TITLES.projectDetail;
   const typeBadge = state.projectDetail?.project
     ? `<span class="tag start" style="vertical-align:middle;margin-left:10px;font-weight:500;">${text(state.projectDetail.project.project_type || '标准项目')}</span>`
@@ -2001,7 +2001,7 @@ function projectDetailPage() {
 }
 
 function projectConfigPage() {
-  const header = heading(PAGE_TITLES.projectConfig, '模板用于初始化之后新建项目的阶段需求。', action('返回项目中心', 'project-list'));
+  const header = heading(PAGE_TITLES.projectConfig, '模板用于初始化之后新建项目的阶段需求。', action('返回项目管理', 'project-list'));
   if (!state.projectTemplate) return header + panel('阶段需求模板', projectLoading(state.projectTemplateError, 'project-template-load'));
   const currentType = PROJECT_TYPES.includes(state.projectTemplateType) ? state.projectTemplateType : '标准项目';
   const typeTabs = PROJECT_TYPES.map(type => `<button type="button" class="button" data-action="project-template-type-tab" data-id="${text(type)}" aria-pressed="${type === currentType}">${text(PROJECT_TYPE_CONFIG_LABELS[type] || type)}</button>`).join('');
@@ -2263,7 +2263,7 @@ function projectForm(initial = {}) {
     for (const [code, list] of values0.selectedFiles.entries()) selectedFiles.set(code, [...list]);
   }
   const missingHint = !managers.length
-    ? '<p class="muted text-small">请在「项目中心 → 项目经理」添加选项，需要基础配置权限。</p>' : '';
+    ? '<p class="muted text-small">请在「项目管理 → 项目经理」添加选项，需要基础配置权限。</p>' : '';
   const fields = field('项目名称', 'name', values0.name ?? '', 'required maxlength="100"') +
     choiceField('设备类型', 'device_type', { allowCustom: true, required: true }) +
     `<label>项目类型（必填）<select name="project_type" required>${projectTypes.map(type => option(type, initType)).join('')}</select></label>` +
@@ -2500,7 +2500,7 @@ function projectAdvanceForm() {
   const isApprover = demandApprover();
   const promptText = isApprover
     ? `是否确定将项目「${project.name}」推进到下一阶段「${nextStage}」，并触发对应阶段的项目任务？`
-    : `提交后可在「审核」处理，通过后系统会自动将项目「${project.name}」推进到下一阶段「${nextStage}」，并派发对应阶段的项目任务。`;
+    : `提交后可在「审核事项」处理，通过后系统会自动将项目「${project.name}」推进到下一阶段「${nextStage}」，并派发对应阶段的项目任务。`;
   modalForm('推进项目', promptText, '', async () => {
     const form = $('#project-stage-form');
     const payload = { ...projectConfigChanges(form, project), stage: nextStage };
@@ -2704,7 +2704,7 @@ function projectRequirementForm(code) {
       const isApprover = canAutoApprove();
       const promptText = isApprover
         ? recordCodeText(row.code, '需求', `确定将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI 吗？')
-        : recordCodeText(row.code, '需求', `提交后可在「审核」处理，通过后系统会自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
+        : recordCodeText(row.code, '需求', `提交后可在「审核事项」处理，通过后系统会自动将「${subtitlePrefix}`, '」推送到需求中心并派发给 NPI。');
       modalForm(isApprover ? '确认推送需求' : '申请推送需求', promptText, '', async () => {
         const result = await post('/api/admin/projects/requirements/push', { projectId: project.id, stage, code: row.code });
         if (state.page === page && state.projectDetail === detail && result.requirements) {
@@ -3720,7 +3720,7 @@ function taskExtendForm(id, { returnToDetail = false } = {}) {
     area('延期原因（必填）', 'reason', '', true);
   const form = modalForm(
     `延长交期 · ${task.code}`,
-    isApprover ? '延长后将立即更新该任务的计划投入工时和计划完成时间。' : '提交后可在「审核」处理，通过后生效。',
+    isApprover ? '延长后将立即更新该任务的计划投入工时和计划完成时间。' : '提交后可在「审核事项」处理，通过后生效。',
     fields,
     async values => {
       const hours = Number(values.extendHours);
@@ -3819,7 +3819,7 @@ async function openLinkedTask(id) {
 }
 function taskLinkPage() {
   const task = taskDetailsCache.get(String(linkedTaskId()));
-  const back = action('返回任务中心', 'task-list');
+  const back = action('返回任务进程', 'task-list');
   if (!task) {
     const message = state.loadWarnings.includes('任务') ? '任务加载失败，请重新加载。' : '找不到该任务，或你没有权限查看。';
     return heading('任务详情', '', back) + '<p class="panel">' + message + '</p>';

@@ -2477,7 +2477,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'demand_approval',
             event: 'submitted',
             title: `新的待审核需求：${inserted.row.code}`,
-            body: `${applicantName} 提交了「${inserted.row.proj}」的需求申请（提出方：${inserted.row.proposer}），请到「审核」处理。`,
+            body: `${applicantName} 提交了「${inserted.row.proj}」的需求申请（提出方：${inserted.row.proposer}），请到「审核事项」处理。`,
             actor_name: applicantName,
             target_type: 'demand',
             target_id: inserted.row.id
@@ -3009,7 +3009,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'demand_approval',
             event: 'submitted',
             title: `重新提交需求审核：${demand.code}`,
-            body: `${actorName} 修改并重新提交了「${demand.proj}」的需求申请（提出方：${demand.proposer}），请到「审核」处理。`,
+            body: `${actorName} 修改并重新提交了「${demand.proj}」的需求申请（提出方：${demand.proposer}），请到「审核事项」处理。`,
             actor_name: actorName,
             target_type: 'demand',
             target_id: demand.id
@@ -3098,7 +3098,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const autoApprove = canAutoApprove(user);
         if (hasPending) {
           throw new RequestError(409, canApproveWorkflows(user)
-            ? '该条阶段需求已有待审核的推送申请，请先到「审核」处理。'
+            ? '该条阶段需求已有待审核的推送申请，请先到「审核事项」处理。'
             : '该条阶段需求已有待审核的推送申请，请等待审核完成后再操作。');
         }
         if (!autoApprove) {
@@ -3136,7 +3136,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'project_approval',
             event: 'push_submitted',
             title: `新的阶段需求推送申请：${project.name}`,
-            body: `${applicantName} 申请推送「${project.name} · ${stage}」的阶段需求「${row.code}」（${reqSummary}），请到「审核」处理。`,
+            body: `${applicantName} 申请推送「${project.name} · ${stage}」的阶段需求「${row.code}」（${reqSummary}），请到「审核事项」处理。`,
             actor_name: applicantName,
             target_type: 'project_application',
             target_id: app.id
@@ -3293,7 +3293,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
               category: 'project_approval',
               event: 'submitted',
               title: `新的项目创建申请：${name}`,
-              body: `${applicantName} 申请新建${projectType}「${name}（${deviceType}）」，请到「审核」处理。`,
+              body: `${applicantName} 申请新建${projectType}「${name}（${deviceType}）」，请到「审核事项」处理。`,
               actor_name: applicantName,
               target_type: 'project_application',
               target_id: app.id
@@ -3367,7 +3367,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                   item.kind === 'advance' && item.project_id === project.id && item.status === 'pending');
                 if (canAutoApprove(user)) {
                   if (hasPendingAdvance) {
-                    throw new RequestError(409, '该项目已有待审核的推进申请，请先到「审核」处理。');
+                    throw new RequestError(409, '该项目已有待审核的推进申请，请先到「审核事项」处理。');
                   }
                   project.stage = nextStage;
                   syncProjectStageDemands(db, project, nextStage, projectNotifications);
@@ -3407,7 +3407,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
                     category: 'project_approval',
                     event: 'advance_submitted',
                     title: `新的项目推进申请：${project.name}`,
-                    body: `${applicantName} 申请将${app.project_type}「${project.name}${project.device_type ? `（${project.device_type}）` : ''}」从「${prevStage}」推进至「${nextStage}」，请到「审核」处理。`,
+                    body: `${applicantName} 申请将${app.project_type}「${project.name}${project.device_type ? `（${project.device_type}）` : ''}」从「${prevStage}」推进至「${nextStage}」，请到「审核事项」处理。`,
                     actor_name: applicantName,
                     target_type: 'project_application',
                     target_id: app.id
@@ -3659,7 +3659,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         const autoApprove = canAutoApprove(user);
         if (hasPending) {
           throw new RequestError(409, canApproveWorkflows(user)
-            ? '该任务已有待审核的延期申请，请先到「审核」处理。'
+            ? '该任务已有待审核的延期申请，请先到「审核事项」处理。'
             : '该任务已有待审核的延期申请，请等待审核完成后再操作。');
         }
         const prevDue = task.planned_due_at;
@@ -3722,7 +3722,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           category: 'task_extension',
           event: 'submitted',
           title: `新的延期申请：${task.code}`,
-          body: `${actorName} 申请将任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}交期延长 ${hours}h（预计调整至 ${formatPlanningTime(newDue)}），原因：${extReason}，请到「审核」处理。`,
+          body: `${actorName} 申请将任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}交期延长 ${hours}h（预计调整至 ${formatPlanningTime(newDue)}），原因：${extReason}，请到「审核事项」处理。`,
           actor_name: actorName,
           target_type: 'task_extension',
           target_id: app.id
@@ -3959,7 +3959,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             category: 'task_notice',
             event: 'helper_added',
             title: `收到任务协助邀请：${task.code}`,
-            body: `${actorName} 邀请你作为合作人协助任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，你可以在任务中心查看详情并上传交付文件。`,
+            body: `${actorName} 邀请你作为合作人协助任务「${task.code}」${task.proj ? `（${task.proj}）` : ''}，你可以在任务进程查看详情并上传交付文件。`,
             actor_name: actorName,
             target_type: 'task',
             target_id: task.id

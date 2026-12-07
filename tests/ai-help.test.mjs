@@ -16,7 +16,7 @@ test('AI stays disabled without a key, even with an invalid base URL', async () 
 test('AI sends the current rules and conversation, and safely renders rich Markdown', async () => {
   const answer = [
     '## 响应截止', '', '| 优先级 | 说明 |', '| --- | --- |', '| 中 | 8 个工作小时 |', '',
-    '- **任务中心**', '', '> 打开待规划任务', '', '```text', '响应截止', '```', '',
+    '- **任务进程**', '', '> 打开待规划任务', '', '```text', '响应截止', '```', '',
     '[正常链接](https://example.org) [危险链接](javascript:alert%281%29) ![图片](https://example.org/test.png)',
     '<img src=x onerror=alert(1)>'
   ].join('\n');
@@ -27,7 +27,7 @@ test('AI sends the current rules and conversation, and safely renders rich Markd
     assert.equal(model, 'test-model');
     const [system, ...history] = messages;
     assert.equal(system.role, 'system');
-    assert.ok(system.content.includes('工作台和任务中心'));
+    assert.ok(system.content.includes('工作台和任务进程'));
     assert.ok(system.content.includes(Object.values(TASK_KINDS).join('、')));
     assert.ok(system.content.includes('中 8 个工作小时'));
     assert.ok(system.content.includes(describeWorkSchedule()));
@@ -59,7 +59,7 @@ test('AI receives the effective role and granted permissions for each request', 
   const prompts = [];
   const ask = await loadAiHelp({ API_KEY: 'test-key' }, async (_url, options) => {
     prompts.push(JSON.parse(options.body).messages[0].content.split('## 当前用户的实际权限\n').at(-1));
-    return Response.json({ choices: [{ message: { content: '请打开任务中心。' } }] });
+    return Response.json({ choices: [{ message: { content: '请打开任务进程。' } }] });
   });
   await ask(member, [question], signal);
   await ask({ ...member, account: 'private-account', permissions: ['manage_demands'] }, [question], signal);
