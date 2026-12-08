@@ -901,3 +901,7 @@ dialog::backdrop { background: #0f183677; }
 .permission-item-body small { font-size: .78rem; line-height: 1.4; }
 .file-selected-open { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .tag.terminated { background: #eef1f5; color: #5b6577; text-decoration: line-through; }
+.project-import-preview { display: grid; gap: 10px; max-height: 280px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; }
+.project-import-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-import-section { display: grid; gap: 4px; font-size: .84rem; }
+.project-import-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: .82rem; color: var(--ink); }

@@ -492,6 +492,187 @@ function projectCatalog(db) {
   };
 }
 
+function evaluateProjectImport(db, rows, parseErrors = []) {
+  const errors = parseErrors.map(item => ({ rowNumber: item.rowNumber ?? 0, message: item.message }));
+  const people = activePeople(db);
+  const personByEmp = new Map();
+  const peopleByName = new Map();
+  for (const person of people) {
+    if (person.emp_no) personByEmp.set(String(person.emp_no).trim(), person);
+    const list = peopleByName.get(person.name) ?? [];
+    list.push(person);
+    peopleByName.set(person.name, list);
+  }
+  const allowedDeviceTypes = new Set(db.demandOptions.device_type ?? []);
+  const allowedManagers = new Set(db.demandOptions.project_manager ?? []);
+  const byId = new Map((db.projects ?? []).map(project => [project.id, project]));
+  const byTuple = new Map((db.projects ?? []).map(project => [projectTupleKey(project.name, project.project_type), project]));
+
+  const creates = [];
+  const updates = [];
+  let unchanged = 0;
+  const seenIds = new Set();
+  const seenTuples = new Set();
+  const finalTuples = new Map();
+  for (const project of db.projects ?? []) {
+    finalTuples.set(project.id, projectTupleKey(project.name, project.project_type));
+  }
+
+  for (const { rowNumber, fields } of rows) {
+    const rowErrors = [];
+    const rawId = (fields.id ?? '').trim();
+    const name = (fields.name ?? '').trim();
+    const projectType = (fields.project_type ?? '').trim() || DEFAULT_PROJECT_TYPE;
+    const stage = (fields.stage ?? '').trim();
+    const deviceType = (fields.device_type ?? '').trim();
+    const manager = (fields.project_manager ?? '').trim() || null;
+    const npiRaw = (fields.npi_manager ?? '').trim();
+    const description = (fields.description ?? '').trim() || null;
+
+    if (!name) rowErrors.push('项目名称不能为空');
+    else if (name.length > 100) rowErrors.push('项目名称不能超过 100 字');
+    if (!PROJECT_TYPES.includes(projectType)) rowErrors.push(`项目类型「${projectType}」无效（可选：${PROJECT_TYPES.join(' / ')}）`);
+    if (description && description.length > 1000) rowErrors.push('项目描述不能超过 1000 字');
+
+    let existing = null;
+    if (rawId) {
+      const parsedId = Number(rawId);
+      if (!Number.isSafeInteger(parsedId) || parsedId < 1 || !byId.has(parsedId)) {
+        rowErrors.push(`项目ID「${rawId}」不存在`);
+      } else {
+        if (seenIds.has(parsedId)) rowErrors.push(`项目ID「${rawId}」在表格中重复`);
+        seenIds.add(parsedId);
+        existing = byId.get(parsedId);
+      }
+    } else if (name && PROJECT_TYPES.includes(projectType)) {
+      existing = byTuple.get(projectTupleKey(name, projectType)) ?? null;
+      if (existing) {
+        if (seenIds.has(existing.id)) rowErrors.push(`项目「${name}（${projectType}）」在表格中重复`);
+        seenIds.add(existing.id);
+      }
+    }
+
+    if (existing && projectType !== (existing.project_type || DEFAULT_PROJECT_TYPE)) {
+      rowErrors.push(`已有项目不可修改项目类型（原为「${existing.project_type || DEFAULT_PROJECT_TYPE}」）`);
+    }
+
+    if (PROJECT_TYPES.includes(projectType)) {
+      const validStages = existing
+        ? projectStageOptions(db, existing)
+        : (projectType === 'CKD' ? projectTemplateStages('CKD') : projectStageOptions(db, null));
+      if (!stage) rowErrors.push('项目阶段不能为空');
+      else if (!validStages.includes(stage)) rowErrors.push(`项目阶段「${stage}」无效（可选：${validStages.join(' / ')}）`);
+    }
+
+    if (!deviceType) rowErrors.push('设备类型不能为空');
+    else if (!allowedDeviceTypes.has(deviceType) && (!existing || existing.device_type !== deviceType)) {
+      rowErrors.push(`设备类型「${deviceType}」不在基础配置中`);
+    }
+
+    if (manager && !allowedManagers.has(manager) && (!existing || existing.project_manager !== manager)) {
+      rowErrors.push(`项目经理「${manager}」不在项目经理配置中`);
+    }
+
+    let npiId = null;
+    let npiName = null;
+    if (npiRaw) {
+      const byEmp = personByEmp.get(npiRaw);
+      if (byEmp) {
+        npiId = byEmp.id;
+        npiName = byEmp.name;
+      } else {
+        const matches = peopleByName.get(npiRaw) ?? [];
+        if (matches.length === 1) {
+          npiId = matches[0].id;
+          npiName = matches[0].name;
+        } else if (matches.length > 1) {
+          rowErrors.push(`NPI「${npiRaw}」存在重名成员，请改填工号`);
+        } else {
+          rowErrors.push(`找不到在职 NPI 成员「${npiRaw}」`);
+        }
+      }
+    }
+
+    const tuple = name && PROJECT_TYPES.includes(projectType) ? projectTupleKey(name, projectType) : null;
+    if (tuple) {
+      if (seenTuples.has(tuple)) rowErrors.push(`项目「${name}（${projectType}）」在表格中重复`);
+      seenTuples.add(tuple);
+    }
+
+    if (rowErrors.length) {
+      errors.push({ rowNumber, message: `第 ${rowNumber} 行：${rowErrors.join('；')}` });
+      continue;
+    }
+
+    if (!existing) {
+      creates.push({
+        rowNumber,
+        name,
+        project_type: projectType,
+        stage,
+        device_type: deviceType,
+        project_manager: manager,
+        npi_manager_id: npiId,
+        npi_manager: npiName,
+        description
+      });
+    } else {
+      finalTuples.set(existing.id, tuple);
+      const prevNpiId = validId(existing.npi_manager_id) ? existing.npi_manager_id : null;
+      const prevNpiName = npiManagerNameById(db, prevNpiId);
+      const changes = [];
+      if (existing.name !== name) changes.push({ field: 'name', label: '项目名称', from: existing.name || '—', to: name });
+      if ((existing.stage || '') !== stage) changes.push({ field: 'stage', label: '项目阶段', from: existing.stage || '—', to: stage });
+      if ((existing.device_type || '') !== deviceType) changes.push({ field: 'device_type', label: '设备类型', from: existing.device_type || '—', to: deviceType });
+      if ((existing.project_manager || null) !== manager) changes.push({ field: 'project_manager', label: '项目经理', from: existing.project_manager || '—', to: manager || '—' });
+      if (prevNpiId !== npiId) changes.push({ field: 'npi_manager', label: 'NPI', from: prevNpiName || '—', to: npiName || '—' });
+      if ((existing.description || null) !== description) changes.push({ field: 'description', label: '项目描述', from: existing.description || '—', to: description || '—' });
+      if (!changes.length) {
+        unchanged++;
+      } else {
+        updates.push({
+          rowNumber,
+          id: existing.id,
+          name,
+          project_type: existing.project_type || DEFAULT_PROJECT_TYPE,
+          stage,
+          device_type: deviceType,
+          project_manager: manager,
+          npi_manager_id: npiId,
+          npi_manager: npiName,
+          description,
+          changes
+        });
+      }
+    }
+  }
+
+  const tupleOwners = new Map();
+  for (const [id, tuple] of finalTuples) {
+    if (tupleOwners.has(tuple)) {
+      const colliding = updates.find(u => u.id === id) ?? updates.find(u => u.id === tupleOwners.get(tuple));
+      if (colliding) {
+        errors.push({ rowNumber: colliding.rowNumber, message: `第 ${colliding.rowNumber} 行：项目「${colliding.name}（${colliding.project_type}）」与已有项目重名` });
+      }
+    } else {
+      tupleOwners.set(tuple, id);
+    }
+  }
+
+  return {
+    summary: {
+      total: rows.length,
+      create: creates.length,
+      update: updates.length,
+      unchanged,
+      errors: errors.length
+    },
+    creates,
+    updates,
+    errors
+  };
+}
+
 function taskHandledAt(user, task) {
   const transfer = task.transfer_history?.findLast(entry => entry.from_id === user.id || entry.to_id === user.id);
   if (transfer) return transfer.at;
@@ -3031,6 +3212,93 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     },
 
     projectCatalog: () => projectCatalog(store.read()),
+
+    projectExportData(user) {
+      if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以导出项目台账模板。');
+      const db = store.read();
+      const catalog = projectCatalog(db);
+      const stagesByType = {};
+      for (const type of PROJECT_TYPES) {
+        stagesByType[type] = type === 'CKD' ? projectTemplateStages('CKD') : projectStageOptions(db, null);
+      }
+      return {
+        projects: catalog.projects,
+        deviceTypes: catalog.deviceTypes ?? [],
+        projectManagers: catalog.projectManagers ?? [],
+        people: catalog.people ?? [],
+        stagesByType
+      };
+    },
+
+    previewProjectImport(user, { rows = [], parseErrors = [] } = {}) {
+      if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以批量同步项目。');
+      const db = store.read();
+      return evaluateProjectImport(db, rows, parseErrors);
+    },
+
+    applyProjectImport(user, { rows = [], parseErrors = [] } = {}) {
+      if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以批量同步项目。');
+      return store.update(db => {
+        const plan = evaluateProjectImport(db, rows, parseErrors);
+        if (plan.errors.length) {
+          const shown = plan.errors.slice(0, 12).map(item => item.message);
+          if (plan.errors.length > 12) shown.push(`另有 ${plan.errors.length - 12} 处问题。`);
+          throw new RequestError(422, ['同步未执行，请先修正以下问题：', ...shown].join('\n'));
+        }
+        const timestamp = now();
+        for (const item of plan.creates) {
+          const project = {
+            id: db.seq.project++,
+            name: item.name,
+            stage: item.stage,
+            description: item.description,
+            device_type: item.device_type,
+            project_type: item.project_type,
+            project_manager: item.project_manager,
+            npi_manager_id: item.npi_manager_id
+          };
+          db.projects.push(project);
+          initializeProjectRequirements(db, project.id, project.project_type);
+        }
+        for (const item of plan.updates) {
+          const project = db.projects.find(p => p.id === item.id);
+          if (!project) continue;
+          const oldName = project.name;
+          project.name = item.name;
+          project.stage = item.stage;
+          project.device_type = item.device_type;
+          project.project_manager = item.project_manager;
+          project.npi_manager_id = item.npi_manager_id;
+          project.description = item.description;
+          if (oldName !== item.name) {
+            for (const file of db.attachments) {
+              if (file.kind === 'project' && file.project_id === project.id) file.project_name = item.name;
+            }
+            for (const task of db.tasks) {
+              if (task.project_id === project.id) {
+                task.proj = item.name;
+                task.revision = (task.revision ?? 0) + 1;
+                task.updated_at = timestamp;
+              }
+            }
+            for (const demand of db.demands) {
+              if (demand.project_id === project.id || demand.source_project_id === project.id) {
+                demand.proj = item.name;
+                if (demand.source_project === oldName) demand.source_project = item.name;
+                demand.updated_at = timestamp;
+              }
+            }
+          }
+        }
+        syncDemandOptionProjects(db);
+        return {
+          created: plan.creates.length,
+          updated: plan.updates.length,
+          unchanged: plan.summary.unchanged,
+          ...projectCatalog(db)
+        };
+      });
+    },
 
     listMyProjectApplications(user, id) {
       const db = store.read();

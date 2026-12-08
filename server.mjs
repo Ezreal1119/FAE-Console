@@ -11,6 +11,7 @@ import {
 import { loadAiHelp } from './backend/ai-help.mjs';
 import { openAttachments } from './backend/attachments.mjs';
 import { MEMBER_IMPORT_LIMIT_BYTES, readMemberWorkbook } from './backend/member-import.mjs';
+import { PROJECT_IMPORT_LIMIT_BYTES, buildProjectExportWorkbook, readProjectWorkbook } from './backend/project-import.mjs';
 import { seedProjectRequirements, upgradeProjectRequirements } from './backend/project-requirements.mjs';
 import { openRecords } from './backend/records.mjs';
 import { openSftpStorage } from './backend/sftp-storage.mjs';
@@ -97,6 +98,7 @@ const apiRoutes = new Map([
   ['/api/projects', 'GET'], ['/api/projects/detail', 'GET'],
   ['/api/projects/my-applications', 'GET'],
   ['/api/admin/member-role', 'POST'], ['/api/admin/member-permissions', 'POST'], ['/api/admin/projects', 'GET'], ['/api/admin/projects/change', 'POST'],
+  ['/api/admin/projects/export-template', 'GET'], ['/api/admin/projects/import-preview', 'POST'], ['/api/admin/projects/import-apply', 'POST'],
   ['/api/admin/projects/detail', 'GET'], ['/api/admin/projects/requirements/change', 'POST'],
   ['/api/admin/projects/requirements/push', 'POST'],
   ['/api/admin/projects/requirements/push-stage', 'POST'],
@@ -214,8 +216,10 @@ function clientAddress(req) {
 
 function checkAdminRoutePermission(path, user) {
   if (!path.startsWith('/api/admin/')) return;
-  if (path === '/api/admin/member-role' || path === '/api/admin/member-permissions') {
-    if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以调整成员权限。');
+  if (path === '/api/admin/member-role' || path === '/api/admin/member-permissions' ||
+      path === '/api/admin/projects/export-template' || path === '/api/admin/projects/import-preview' ||
+      path === '/api/admin/projects/import-apply') {
+    if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以执行此操作。');
     return;
   }
   if ([
@@ -418,6 +422,27 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
   if (attachmentRoute) return await download(res, records.attachmentForDownload(session.user, attachmentRoute[1], attachmentRoute[2]));
   if (demandAttachmentRoute) return await download(res, records.demandAttachmentForDownload(session.user, demandAttachmentRoute[1], demandAttachmentRoute[2]));
   if (projectAttachmentRoute) return await download(res, records.projectAttachmentForDownload(session.user, projectAttachmentRoute[1]));
+  if (path === '/api/admin/projects/export-template') {
+    const workbook = await buildProjectExportWorkbook(records.projectExportData(session.user));
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Length': workbook.length,
+      'Content-Disposition': disposition('项目台账模板.xlsx'),
+      'Cache-Control': 'private, no-store'
+    });
+    return res.end(workbook);
+  }
+  if (path === '/api/admin/projects/import-preview' || path === '/api/admin/projects/import-apply') {
+    const file = await readBody(req, PROJECT_IMPORT_LIMIT_BYTES);
+    sessionFor(req, path);
+    const parsed = await readProjectWorkbook(file);
+    if (res.destroyed) return;
+    sessionFor(req, path);
+    const data = path === '/api/admin/projects/import-preview'
+      ? records.previewProjectImport(session.user, parsed)
+      : records.applyProjectImport(session.user, parsed);
+    return sendJson(res, 200, { ok: true, ...data });
+  }
   if (path === '/api/admin/member-import-template') {
     const template = await readFile(new URL('./backend/templates/member-import.xlsx', import.meta.url));
     res.writeHead(200, {

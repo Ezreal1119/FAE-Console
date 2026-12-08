@@ -1853,7 +1853,11 @@ function projectsPage() {
   const canConfigure = canManageConfig();
   const tab = state.projectCenterTab === 'managers' && !canConfigure ? 'list' : state.projectCenterTab;
   const showingApplications = tab === 'applications';
-  const actionsHtml = (canConfigure ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
+  const actionsHtml = (primaryAdmin() && !showingApplications && tab === 'list'
+      ? '<a class="button" href="/api/admin/projects/export-template" download="项目台账模板.xlsx">导出台账</a>' +
+        action('批量同步', 'project-import')
+      : '') +
+    (canConfigure ? '<a class="button" data-project-link="projectConfig" href="/?project-config=1">项目配置</a>' : '') +
     (showingApplications ? action('刷新', 'refresh') : '') +
     (canManageProjects() && state.projectCatalog ? action('＋ 新建项目', 'project-new', '', 'button primary') : '');
   const tabs = `<div class="catalog-tabs" role="group" aria-label="项目管理视图">
@@ -5748,6 +5752,144 @@ function accountAdd() {
     toast('成员账号和档案已创建。');
   }, { submit: '创建成员' });
 }
+function projectImportModal() {
+  if (!primaryAdmin()) return;
+  let file = null;
+  let preview = null;
+  let previewVersion = 0;
+
+  modalForm(
+    '批量同步项目台账',
+    '先导出当前台账作为模板，修改已有项目（保留项目ID）或在末尾新增行（项目ID留空）后上传。同步为静默模式，仅更新台账信息，不自动派发任务、不发企微通知。',
+    `<div class="import-template">
+      <a class="button" href="/api/admin/projects/export-template" download="项目台账模板.xlsx">导出当前台账模板</a>
+      <span class="muted text-small">单次最多同步 500 个项目，支持 .xlsx。</span>
+    </div>
+    <input name="workbook" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+    <button type="button" class="import-drop" aria-describedby="project-import-file-state">
+      <strong>点击选择 .xlsx 文件，或拖到这里</strong>
+      <span>上传后先校验并预览全部变更，确认无误再落库</span>
+    </button>
+    <p id="project-import-file-state" class="import-file-state muted text-small" role="status">尚未选择文件</p>
+    <div id="project-import-preview" class="project-import-preview" hidden></div>`,
+    async () => {
+      if (!file || !preview || preview.errors.length || (preview.summary.create + preview.summary.update) === 0) return false;
+      const closeButtons = [...dialog.querySelectorAll('[data-action="close"]')];
+      const submitText = submit.textContent;
+      dialog.dataset.locked = 'true';
+      drop.disabled = true;
+      submit.textContent = '正在同步…';
+      closeButtons.forEach(button => { button.disabled = true; });
+      try {
+        const result = await request('/api/admin/projects/import-apply', { method: 'POST', file });
+        if (state.user) {
+          state.projectCatalog = result;
+          resourceCache.delete('projectCatalog');
+          resourceCache.delete('demandCatalog');
+          render();
+          toast(`同步完成：新增 ${result.created} 项，更新 ${result.updated} 项${result.unchanged ? `，无变化 ${result.unchanged} 项` : ''}。`);
+        }
+      } finally {
+        if (dialog.contains(form)) {
+          dialog.dataset.locked = 'false';
+          drop.disabled = false;
+          submit.textContent = submitText;
+          closeButtons.forEach(button => { button.disabled = false; });
+        }
+      }
+    },
+    { submit: '确认静默同步' }
+  );
+
+  const form = dialog.querySelector('form');
+  form.classList.add('member-import-form');
+  const input = form.elements.workbook;
+  const submit = form.querySelector('[type=submit]');
+  const drop = form.querySelector('.import-drop');
+  const message = form.querySelector('.form-error');
+  const statusEl = form.querySelector('#project-import-file-state');
+  const previewEl = form.querySelector('#project-import-preview');
+  submit.disabled = true;
+
+  function renderPreview(data) {
+    previewEl.hidden = false;
+    const { summary, creates, updates, errors } = data;
+    const stats = `<div class="project-import-stats">
+      <span class="tag done">新增 ${summary.create}</span>
+      <span class="tag start">更新 ${summary.update}</span>
+      <span class="tag">无变化 ${summary.unchanged}</span>
+      ${summary.errors ? `<span class="tag danger">错误 ${summary.errors}</span>` : ''}
+    </div>`;
+    const errorBlock = errors.length
+      ? `<div class="project-import-section"><strong class="text-red">发现 ${errors.length} 处错误（修正前无法同步）</strong><ul class="project-import-list">${errors.slice(0, 30).map(item => `<li class="text-red">${text(item.message)}</li>`).join('')}${errors.length > 30 ? `<li class="muted">另有 ${errors.length - 30} 处错误…</li>` : ''}</ul></div>`
+      : '';
+    const createBlock = creates.length
+      ? `<div class="project-import-section"><strong>将新增 ${creates.length} 个项目</strong><ul class="project-import-list">${creates.slice(0, 40).map(item => `<li><strong>${text(item.name)}</strong>（${text(item.project_type)} · ${text(item.stage)} · ${text(item.device_type)}${item.npi_manager ? ` · NPI: ${text(item.npi_manager)}` : ''}）</li>`).join('')}${creates.length > 40 ? `<li class="muted">另有 ${creates.length - 40} 项…</li>` : ''}</ul></div>`
+      : '';
+    const updateBlock = updates.length
+      ? `<div class="project-import-section"><strong>将更新 ${updates.length} 个项目</strong><ul class="project-import-list">${updates.slice(0, 40).map(item => `<li><strong>${text(item.name)}</strong>：${item.changes.map(c => `${text(c.label)}「${text(c.from)} → ${text(c.to)}」`).join('，')}</li>`).join('')}${updates.length > 40 ? `<li class="muted">另有 ${updates.length - 40} 项…</li>` : ''}</ul></div>`
+      : '';
+    const emptyHint = !errors.length && !creates.length && !updates.length
+      ? '<p class="muted text-small">表格内容与系统当前台账完全一致，无需同步。</p>'
+      : '';
+    previewEl.innerHTML = stats + errorBlock + createBlock + updateBlock + emptyHint;
+  }
+
+  async function choose(files) {
+    if (!files.length || drop.disabled) return;
+    const [chosen] = files;
+    let error = '';
+    if (files.length !== 1) error = '一次请选择一个 Excel 文件。';
+    else if (!chosen.name.toLowerCase().endsWith('.xlsx')) error = '请选择 .xlsx 格式的 Excel 文件。';
+    else if (!chosen.size) error = '所选文件为空，请重新选择。';
+    else if (chosen.size > 4 * 1024 * 1024) error = '文件不能超过 4 MB。';
+    formError(message, error);
+    preview = null;
+    submit.disabled = true;
+    if (error) {
+      file = null;
+      statusEl.textContent = '尚未选择文件';
+      previewEl.hidden = true;
+      return;
+    }
+    file = chosen;
+    statusEl.textContent = `已选择：${chosen.name}（正在校验并生成变更预览…）`;
+    previewEl.hidden = true;
+    const currentVersion = ++previewVersion;
+    const session = state.user;
+    try {
+      const result = await request('/api/admin/projects/import-preview', { method: 'POST', file: chosen });
+      if (currentVersion !== previewVersion || state.user !== session || !dialog.contains(form)) return;
+      preview = result;
+      statusEl.textContent = `已校验：${chosen.name}（共 ${result.summary.total} 行）`;
+      renderPreview(result);
+      submit.disabled = result.errors.length > 0 || (result.summary.create + result.summary.update) === 0;
+    } catch (err) {
+      if (currentVersion !== previewVersion || !dialog.contains(form)) return;
+      statusEl.textContent = `校验失败：${chosen.name}`;
+      formError(message, err.message);
+    }
+  }
+
+  drop.addEventListener('click', () => { if (!drop.disabled) input.click(); });
+  input.addEventListener('change', () => {
+    void choose([...input.files]);
+    input.value = '';
+  });
+  drop.addEventListener('dragover', event => {
+    event.preventDefault();
+    if (!drop.disabled) drop.classList.add('dragging');
+  });
+  drop.addEventListener('dragleave', event => {
+    if (!drop.contains(event.relatedTarget)) drop.classList.remove('dragging');
+  });
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    drop.classList.remove('dragging');
+    void choose([...(event.dataTransfer?.files || [])]);
+  });
+}
+
 function accountImport() {
   let file;
   modalForm('Excel 导入人员', '每行创建一个成员档案和登录账号。姓名、工号必填。工号用作登录账号，状态留空为在职。',
@@ -6068,6 +6210,7 @@ const actions = {
     render();
   },
   'project-new': () => projectForm(),
+  'project-import': () => projectImportModal(),
   'project-rename': projectRenameForm,
   'project-advance': projectAdvanceForm,
   'project-list': () => history.state?.fromProjectList ? history.back() : navigate('projects'),
