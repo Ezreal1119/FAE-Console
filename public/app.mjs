@@ -39,7 +39,7 @@ const colors = ['#8c9eb9', '#5879e4', '#cc912d', '#26a980', '#8f7ad1'];
 const defaultFilters = {
   taskQuery: '', taskStatus: '', taskKind: '', taskPriority: '', taskStage: '', taskTeam: '', taskScope: 'mine', taskQuick: '',
   demandQuery: '', demandProgress: '', demandType: '', demandScope: '', approvalQuery: '', approvalStatus: '待审核',
-  projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '',
+  projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '', projectGap: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
   peopleQuery: '', peopleTeam: ''
@@ -1833,21 +1833,34 @@ async function saveWorkflowDraft() {
 }
 
 const projectHeaders = ['项目名称', '项目类型', '项目阶段', '设备类型', '项目经理', 'NPI', '项目描述'];
+function projectGapMarks(project) {
+  const unpushed = Number(project?.unpushed_count) || 0;
+  const prior = Number(project?.prior_incomplete_count) || 0;
+  return (unpushed ? `<span class="tag test project-mark-tag" title="当前及之前阶段有 ${unpushed} 项未部署需求">未部署 ${unpushed}</span>` : '') +
+    (prior ? `<span class="tag danger project-mark-tag" title="之前阶段有 ${prior} 项任务尚未完成">前置未完 ${prior}</span>` : '');
+}
 function filteredProjects() {
   const query = state.filters.projectQuery.trim();
-  const sorted = (state.projectCatalog?.projects ?? []).toSorted((a, b) =>
+  const gap = state.filters.projectGap;
+  let sorted = (state.projectCatalog?.projects ?? []).toSorted((a, b) =>
     sortZh(a.name, b.name) || sortZh(a.project_type || '', b.project_type || '') || sortZh(a.device_type || '', b.device_type || ''));
+  if (gap === 'any') sorted = sorted.filter(p => (p.unpushed_count || 0) > 0 || (p.prior_incomplete_count || 0) > 0);
+  else if (gap === 'unpushed') sorted = sorted.filter(p => (p.unpushed_count || 0) > 0);
+  else if (gap === 'prior') sorted = sorted.filter(p => (p.prior_incomplete_count || 0) > 0);
   if (!query) return sorted;
   return sorted.filter(project => hasText(query, project.name, project.project_type, project.stage,
     project.device_type, project.project_manager, project.npi_manager, project.description));
 }
 function projectRows(projects = filteredProjects()) {
-  return projects.map(project => `<tr>
-    <td><a class="link" data-project-link="projectDetail" href="/?project=${encodeURIComponent(String(project.id))}">${text(project.name)}</a></td>
-    <td>${shown(project.project_type)}</td><td>${shown(project.stage)}</td><td>${shown(project.device_type)}</td><td>${shown(project.project_manager)}</td><td>${shown(project.npi_manager)}</td>${descCell(project.description)}</tr>`).join('');
+  return projects.map(project => {
+    const marks = projectGapMarks(project);
+    return `<tr>
+    <td><div class="project-name-cell"><a class="link" data-project-link="projectDetail" href="/?project=${encodeURIComponent(String(project.id))}">${text(project.name)}</a>${marks}</div></td>
+    <td>${shown(project.project_type)}</td><td>${shown(project.stage)}</td><td>${shown(project.device_type)}</td><td>${shown(project.project_manager)}</td><td>${shown(project.npi_manager)}</td>${descCell(project.description)}</tr>`;
+  }).join('');
 }
 function projectListEmpty() {
-  return state.filters.projectQuery.trim() ? '没有匹配的项目。' : '暂无项目。';
+  return (state.filters.projectQuery.trim() || state.filters.projectGap) ? '没有匹配的项目。' : '暂无项目。';
 }
 function projectsPage() {
   const canConfigure = canManageConfig();
@@ -1871,7 +1884,8 @@ function projectsPage() {
     state.projectCatalog?.projectManagers ?? null, state.projectCatalogError, 'project-load');
   if (!state.projectCatalog) return header + panel('项目列表', projectLoading(state.projectCatalogError, 'project-load'));
   const projects = filteredProjects();
-  const toolbar = `<div class="toolbar">${search('projectQuery', '搜索项目名称、类型、阶段、设备类型、项目经理、NPI 或描述')}</div>`;
+  const gapFilter = `<select aria-label="按未闭环标记筛选" data-filter="projectGap">${option('', state.filters.projectGap, '全部部署状态')}${option('any', state.filters.projectGap, '有未部署或前置未完')}${option('unpushed', state.filters.projectGap, '仅看有未部署')}${option('prior', state.filters.projectGap, '仅看有前置未完')}</select>`;
+  const toolbar = `<div class="toolbar">${search('projectQuery', '搜索项目名称、类型、阶段、设备类型、项目经理、NPI 或描述')}${gapFilter}</div>`;
   return header + panel('项目列表', toolbar + table(projectHeaders, projectRows(projects), projectListEmpty(), 'project-rows'),
     `<span id="project-count" class="muted text-small">${projects.length} 项</span>`);
 }
@@ -1997,10 +2011,14 @@ function projectDetailPage() {
   }
 
   const { requirements } = state.projectDetail;
-  const reqActions = isAdminUser
-    ? '<div class="actions">' + (canBulkPush ? action('一键推送', 'project-requirement-push-stage') : '') + action('＋ 新增需求', 'project-requirement-add') + '</div>'
+  const unpushedCount = Number(project.unpushed_count) || 0;
+  const pushPendingBtn = canBulkPush && unpushedCount > 0
+    ? action(`一键推送未部署任务（${unpushedCount}）`, 'project-requirement-push-pending', '', 'button primary')
     : '';
-  return header + panel('项目配置', config, projectStageBadge(project.stage)) +
+  const reqActions = isAdminUser
+    ? '<div class="actions">' + pushPendingBtn + (canBulkPush ? action('一键推送', 'project-requirement-push-stage') : '') + action('＋ 新增需求', 'project-requirement-add') + '</div>'
+    : '';
+  return header + panel('项目配置', config, `${projectGapMarks(project)}${projectStageBadge(project.stage)}`) +
     panel('阶段需求', projectRequirementTabs(requirements, selectedRequirementStage(requirements, project)), reqActions);
 }
 
@@ -2729,6 +2747,36 @@ function projectRequirementForm(code) {
       }, { submit: isApprover ? '确认推送' : '提交申请', onCancel: () => projectRequirementForm(code) });
     });
   }
+}
+
+function projectRequirementPushPending() {
+  if (!canManageProjects() || !canAutoApprove() || state.page !== 'projectDetail' || !state.projectDetail) return;
+  const detail = state.projectDetail;
+  const { project } = detail;
+  const unpushed = Number(project.unpushed_count) || 0;
+  if (!unpushed) {
+    modal('提示', '', '<p>当前及之前阶段没有未部署的需求。</p><div class="dialog-actions">' + action('确定', 'close', '', 'button primary') + '</div>');
+    return;
+  }
+  const npiLabel = project.npi_manager ? `并派发给 ${project.npi_manager}` : '（未配置 NPI，仅生成需求）';
+  modalForm(
+    '一键推送未部署任务',
+    `确定将「${project.name}」从首阶段到当前阶段（${project.stage}）尚未部署的 ${unpushed} 条需求全部推送到需求中心${npiLabel}吗？（仅发送一条汇总通知）`,
+    '',
+    async () => {
+      const result = await post('/api/admin/projects/requirements/push-pending', { projectId: project.id });
+      if (state.page === 'projectDetail' && state.projectDetail === detail) {
+        if (result.requirements) detail.requirements = result.requirements;
+        if (result.project) detail.project = result.project;
+        resourceCache.delete('projectCatalog');
+        render();
+      }
+      for (const demand of result.demands ?? []) updateRow('demands', demand);
+      for (const task of result.tasks ?? []) updateRow('tasks', normalizeTask(task));
+      toast(result.pushedCount ? `已推送 ${result.pushedCount} 项未部署任务。` : '当前没有未部署的需求。');
+    },
+    { submit: '确认推送' }
+  );
 }
 
 function projectRequirementPushStage() {
@@ -6217,6 +6265,7 @@ const actions = {
   'project-requirement-add': () => projectRequirementForm(),
   'project-requirement-edit': projectRequirementForm,
   'project-requirement-push-stage': projectRequirementPushStage,
+  'project-requirement-push-pending': projectRequirementPushPending,
   'project-remove': projectDeleteForm,
   'demand-catalog-load': loadDemandCatalog,
   'demand-catalog-tab': kind => {

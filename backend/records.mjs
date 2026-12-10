@@ -271,7 +271,30 @@ function projectAttachments(db, project) {
     .map(({ id, kind, name: fileName, size, created_at }) => ({ id, kind, name: fileName, size, created_at: created_at ?? null }));
 }
 
-function projectSummary(db, project) {
+function projectStageGaps(db, project, index = readIndex(db)) {
+  const stages = projectStageOptions(db, project);
+  const current = project.stage || stages[0];
+  const currentIdx = Math.max(0, stages.indexOf(current));
+  const grouped = enrichedProjectRequirements(db, project, index);
+  let unpushed_count = 0;
+  let prior_incomplete_count = 0;
+  for (let i = 0; i <= currentIdx && i < stages.length; i++) {
+    const rows = grouped[stages[i]] ?? [];
+    for (const row of rows) {
+      const isPushed = Boolean(row.pushed || row.demand_id);
+      if (!isPushed) {
+        unpushed_count++;
+      } else if (i < currentIdx) {
+        const done = row.task_id != null && ['已完成', terminatedTaskStatus].includes(row.task_status);
+        if (!done) prior_incomplete_count++;
+      }
+    }
+  }
+  return { unpushed_count, prior_incomplete_count };
+}
+
+function projectSummary(db, project, index = readIndex(db)) {
+  const gaps = projectStageGaps(db, project, index);
   return {
     id: project.id,
     name: project.name,
@@ -282,7 +305,8 @@ function projectSummary(db, project) {
     project_manager: project.project_manager ?? null,
     npi_manager_id: validId(project.npi_manager_id) ? project.npi_manager_id : null,
     npi_manager: npiManagerNameById(db, project.npi_manager_id),
-    has_pending_advance: (db.projectApplications ?? []).some(item => item.kind === 'advance' && item.project_id === project.id && item.status === 'pending')
+    has_pending_advance: (db.projectApplications ?? []).some(item => item.kind === 'advance' && item.project_id === project.id && item.status === 'pending'),
+    ...gaps
   };
 }
 
@@ -474,6 +498,7 @@ function enrichedProjectRequirements(db, project, index) {
 }
 
 function projectCatalog(db) {
+  const index = readIndex(db);
   const templates = allProjectTemplateRows(db);
   const initiationRequirementsByType = Object.fromEntries(PROJECT_TYPES.map(type => [
     type,
@@ -482,7 +507,7 @@ function projectCatalog(db) {
     }))
   ]));
   return {
-    projects: (db.projects ?? []).map(project => projectSummary(db, project)),
+    projects: (db.projects ?? []).map(project => projectSummary(db, project, index)),
     stages: projectStageOptions(db),
     deviceTypes: db.demandOptions.device_type,
     projectTypes: PROJECT_TYPES,
@@ -3321,7 +3346,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const project = findProject(db, query, index);
       if (!project) throw new RequestError(404, '未找到此项目。');
       return {
-        project: projectSummary(db, project),
+        project: projectSummary(db, project, index),
         stages: projectStageOptions(db, project),
         deviceTypes: db.demandOptions.device_type,
         projectTypes: PROJECT_TYPES,
@@ -3441,6 +3466,61 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const db = store.read();
       return {
         pushedCount: result.created.length,
+        demands: result.created.map(({ demand }) => publicRecord(db, user, 'demands', demand)),
+        tasks: result.created.filter(({ task }) => task).map(({ demand, task }) => publicTask(db, user, task, demand)),
+        requirements: result.requirements
+      };
+    },
+
+    pushProjectPendingRequirements(user, { projectId, id, name }) {
+      const result = store.update(db => {
+        if (!canAutoApprove(user)) {
+          throw new RequestError(403, '仅超级管理员或已授权自动审核的成员可以一键推送未部署任务。');
+        }
+        const project = findProject(db, { projectId, id, name });
+        if (!project) throw new RequestError(404, '未找到此项目。');
+        const stages = projectStageOptions(db, project);
+        const current = project.stage || stages[0];
+        const currentIdx = Math.max(0, stages.indexOf(current));
+        const silentNotifications = { recordTaskChange, notifyUsers: () => {} };
+        const created = [];
+        const touchedStages = [];
+        for (let i = 0; i <= currentIdx && i < stages.length; i++) {
+          const st = stages[i];
+          const entries = syncProjectStageDemands(db, project, st, silentNotifications);
+          if (entries.length) {
+            touchedStages.push(st);
+            created.push(...entries);
+          }
+        }
+        if (created.length && validId(project.npi_manager_id) && project.npi_manager_id !== user.id) {
+          const activeNpi = db.profiles.some(p => p.owner_id === project.npi_manager_id && p.status !== '已离职');
+          if (activeNpi) {
+            const actorName = displayName(db, user);
+            const stageLabel = touchedStages.length > 1
+              ? `${touchedStages[0]}～${touchedStages.at(-1)}`
+              : touchedStages[0];
+            notifyUsers(db, [project.npi_manager_id], {
+              category: 'task_notice',
+              event: 'assigned',
+              title: `收到项目未部署任务：${project.name}（共 ${created.length} 项）`,
+              body: `${actorName} 已将项目「${project.name}」${stageLabel} 阶段共 ${created.length} 项未部署任务推送给你（低优先级，请按需安排）。`,
+              actor_name: actorName,
+              target_type: 'task',
+              target_id: created[0].task?.id ?? null
+            });
+          }
+        }
+        return {
+          created,
+          project: projectSummary(db, project),
+          requirements: enrichedProjectRequirements(db, project)
+        };
+      });
+      const db = store.read();
+      return {
+        pushedCount: result.created.length,
+        project: result.project,
         demands: result.created.map(({ demand }) => publicRecord(db, user, 'demands', demand)),
         tasks: result.created.filter(({ task }) => task).map(({ demand, task }) => publicTask(db, user, task, demand)),
         requirements: result.requirements

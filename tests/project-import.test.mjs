@@ -98,6 +98,40 @@ test('project Excel export, diff preview, silent sync apply, and strict validati
     const badPreview = records.previewProjectImport(superAdmin, badParsed);
     assert.equal(badPreview.errors.length, 1);
     assert.throws(() => records.applyProjectImport(superAdmin, badParsed), /同步未执行/);
+
+    // Seed standard project template rows for 立项 and DVT, then create SQ88DVT at DVT
+    records.changeProjectTemplateRequirement({ projectType: '标准项目', stage: '立项', action: 'add', description: '立项评审', deliverable: '立项报告', planned_hours: 4 });
+    records.changeProjectTemplateRequirement({ projectType: '标准项目', stage: 'DVT', action: 'add', description: 'DVT测试', deliverable: 'DVT报告', planned_hours: 8 });
+    const stdDvtBuf = await buildProjectExportWorkbook({
+      ...exportData,
+      projects: [
+        { id: '', name: 'SQ88DVT', project_type: '标准项目', stage: 'DVT', device_type: 'POS', project_manager: '张经理', npi_manager: '803210', description: '' }
+      ]
+    });
+    records.applyProjectImport(superAdmin, await readProjectWorkbook(stdDvtBuf));
+
+    const catalog = records.projectCatalog();
+    const sq88 = catalog.projects.find(p => p.name === 'SQ88DVT');
+    assert.ok(sq88.unpushed_count > 0);
+    assert.equal(sq88.prior_incomplete_count, 0);
+
+    // Push only one item in 立项 without completing it -> prior_incomplete_count becomes 1
+    const sq88Detail = records.projectDetail({ id: sq88.id });
+    const firstInitCode = sq88Detail.requirements['立项'][0].code;
+    records.pushProjectRequirement(superAdmin, { projectId: sq88.id, stage: '立项', code: firstInitCode });
+    const afterOnePush = records.projectDetail({ id: sq88.id }).project;
+    assert.equal(afterOnePush.prior_incomplete_count, 1);
+    assert.equal(afterOnePush.unpushed_count, sq88.unpushed_count - 1);
+
+    // Push all remaining pending requirements up to DVT in one click (with 1 consolidated notice to NPI)
+    const npiId = sq88.npi_manager_id;
+    const beforeMsgs = records.listMessages(getUser(npiId)).messages.length;
+    const pendingRes = records.pushProjectPendingRequirements(superAdmin, { projectId: sq88.id });
+    assert.equal(pendingRes.pushedCount, afterOnePush.unpushed_count);
+    assert.equal(pendingRes.project.unpushed_count, 0);
+    assert.equal(pendingRes.project.prior_incomplete_count, pendingRes.requirements['立项'].length + pendingRes.requirements['EVT'].length);
+    const afterMsgs = records.listMessages(getUser(npiId)).messages.length;
+    assert.equal(afterMsgs - beforeMsgs, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

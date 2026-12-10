@@ -102,6 +102,7 @@ const apiRoutes = new Map([
   ['/api/admin/projects/detail', 'GET'], ['/api/admin/projects/requirements/change', 'POST'],
   ['/api/admin/projects/requirements/push', 'POST'],
   ['/api/admin/projects/requirements/push-stage', 'POST'],
+  ['/api/admin/projects/requirements/push-pending', 'POST'],
   ['/api/admin/projects/attachments', 'POST'], ['/api/admin/projects/attachments/delete', 'POST'],
   ['/api/admin/projects/requirement-template', 'GET'], ['/api/admin/projects/requirement-template/change', 'POST'],
   ['/api/demand-options', 'GET'], ['/api/admin/demand-options', 'POST'], ['/api/demands/dispatch', 'POST'],
@@ -248,7 +249,7 @@ function checkAdminRoutePermission(path, user) {
   if ([
     '/api/admin/projects', '/api/admin/projects/detail',
     '/api/admin/projects/requirements/change', '/api/admin/projects/requirements/push',
-    '/api/admin/projects/requirements/push-stage', '/api/admin/projects/attachments',
+    '/api/admin/projects/requirements/push-stage', '/api/admin/projects/requirements/push-pending', '/api/admin/projects/attachments',
     '/api/admin/projects/attachments/delete'
   ].includes(path)) {
     if (!canManageProjects(user)) throw new RequestError(403, '无项目管理权限。');
@@ -327,6 +328,7 @@ function privateApi(url, session, body) {
     case '/api/admin/projects/requirements/change': return records.changeProjectRequirement(body);
     case '/api/admin/projects/requirements/push': return records.pushProjectRequirement(session.user, body);
     case '/api/admin/projects/requirements/push-stage': return records.pushProjectStageRequirements(session.user, body);
+    case '/api/admin/projects/requirements/push-pending': return records.pushProjectPendingRequirements(session.user, body);
     case '/api/admin/projects/attachments': return records.appendProjectAttachments(session.user, body);
     case '/api/admin/projects/attachments/delete': return records.deleteProjectAttachment(session.user, body);
     case '/api/admin/projects/requirement-template': return records.projectRequirementTemplate();
