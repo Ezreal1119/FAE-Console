@@ -7,9 +7,11 @@ const permissionLabels = {
   manage_config: '基础配置',
   manage_demands: '需求管理',
   create_project_demands: '新建项目需求',
+  delete_demands: '删除需求',
   manage_projects: '项目管理',
   delete_projects: '删除项目',
   manage_tasks: '任务管理',
+  delete_tasks: '删除任务',
   approve_workflows: '流程审核',
   auto_approve: '自动审核',
   manage_people: '人员管理'

@@ -1,8 +1,8 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { attachmentKind, bindAttachments } from './attachments.mjs';
 import {
-  canApproveWorkflows, canAutoApprove, canCreateProjectDemands, canDeleteProjects, canManageDemands, canManagePeople,
-  canManageProjects, canManageTasks, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
+  canApproveWorkflows, canAutoApprove, canCreateProjectDemands, canDeleteDemands, canDeleteProjects, canDeleteTasks,
+  canManageDemands, canManagePeople, canManageProjects, canManageTasks, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
 } from './accounts.mjs';
 import {
   allProjectTemplateRows, changeProjectRequirement, changeProjectTemplateRequirement, DEFAULT_PROJECT_TYPE,
@@ -1227,8 +1227,9 @@ function canManageDemandFiles(db, user, row) {
   return demandDispatcherId(row) === user.id || demandCreatorId(row) === user.id;
 }
 
-function canDeleteDemand(db, user, row) {
-  return isPrimaryAdmin(user);
+function canDeleteDemand(db, user, row, linkedTasks) {
+  return canDeleteDemands(user) && (demandCreatorId(row) === user.id ||
+    readableDemand(db, user, row, linkedTasks ?? db.tasks.filter(task => task.demand_id === row.id)));
 }
 
 function canTerminateDemand(db, user, row, linkedTasks = []) {
@@ -1297,7 +1298,7 @@ function publicDemand(db, user, row, linkedTasks) {
     reject_reason: row.reject_reason ?? null,
     can_dispatch: canDispatchDemand(db, user, row),
     can_manage_files: canManageDemandFiles(db, user, row),
-    can_delete: canDeleteDemand(db, user, row),
+    can_delete: canDeleteDemand(db, user, row, linkedTasks),
     can_resubmit: canResubmitDemand(user, row),
     can_terminate: canTerminateDemand(db, user, row, linkedTasks),
     open_task_count: linkedTasks.filter(task => !isClosedTask(task)).length,
@@ -1657,7 +1658,7 @@ function changeable(db, user, table, row, op, patch) {
     return canManagePeople(user) && !db.users.some(account => account.id === row.owner_id && isPrimaryAdmin(account));
   }
   if (table === 'tasks' && op === 'delete') {
-    return isPrimaryAdmin(user);
+    return canDeleteTasks(user) && readableTask(db, user, row);
   }
   if (table === 'tasks' && op === 'update' && taskClassificationFields.some(field => Object.hasOwn(patch, field))) {
     const source = row.demand_id == null ? null : db.demands.find(demand => demand.id === row.demand_id);
@@ -2511,7 +2512,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         }
         return { data: db[table] };
       }
-      if (table === 'demands' && (op === 'insert' ? !canManageDemands(user) : (!canManageDemands(user) && !canApproveWorkflows(user)))) {
+      if (table === 'demands' && op !== 'delete' &&
+          (op === 'insert' ? !canManageDemands(user) : (!canManageDemands(user) && !canApproveWorkflows(user)))) {
         throw new RequestError(403, '无需求管理权限。');
       }
       const id = op === 'insert' ? null : recordId(Array.isArray(eq) && eq[0] === 'id' ? eq[1] : null);
@@ -2545,13 +2547,12 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           const index = list.findIndex(item => item.id === id);
           if (index === -1) throw new RequestError(404, '未找到此记录。');
           if (!changeable(db, user, table, list[index], op, patch)) {
-            throw new RequestError(403, table === 'tasks' && op === 'delete'
-              ? '仅超级管理员可以删除任务。'
-              : '你没有权限修改或删除这条记录。');
+            if (op === 'delete' && table === 'tasks') throw new RequestError(403, '无权限删除此任务。');
+            if (op === 'delete' && table === 'demands') throw new RequestError(403, '无权限删除此需求。');
+            throw new RequestError(403, '你没有权限修改或删除这条记录。');
           }
-          if (table === 'tasks' && isClosedTask(list[index])) {
-            if (op === 'update') throw new RequestError(409, list[index].status === terminatedTaskStatus ? '任务已终止，无法修改。' : '任务已完成，无法修改。');
-            if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以删除任务。');
+          if (table === 'tasks' && op === 'update' && isClosedTask(list[index])) {
+            throw new RequestError(409, list[index].status === terminatedTaskStatus ? '任务已终止，无法修改。' : '任务已完成，无法修改。');
           }
           if (op === 'delete') {
             if (table === 'tasks') requireUnfrozenTask(db, list[index]);

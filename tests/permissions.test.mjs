@@ -71,7 +71,8 @@ test('granular permissions migrate legacy accounts without granting project dele
     const member = getUser(4);         // 805887
 
     // 1. Migration check
-    const originalPermissions = PERMISSIONS.filter(permission => !['delete_projects', 'create_project_demands'].includes(permission));
+    const originalPermissions = PERMISSIONS.filter(permission =>
+      !['delete_projects', 'delete_demands', 'delete_tasks', 'create_project_demands'].includes(permission));
     assert.deepEqual(legacyApprover.permissions, originalPermissions);
     assert.equal(canApproveWorkflows(legacyApprover), true);
     assert.equal(canAutoApprove(legacyApprover), true);
@@ -125,10 +126,10 @@ test('granular permissions migrate legacy accounts without granting project dele
     });
     const taskId = dispatched.tasks[0].id;
 
-    // Task deletion and project renaming still require the primary administrator.
+    // Legacy grants do not include deletion or project renaming.
     assert.throws(() => records.query(fullPermUser, {
       table: 'tasks', op: 'delete', eq: ['id', taskId]
-    }), /仅超级管理员可以删除任务/);
+    }), /无权限删除此任务/);
 
     assert.throws(() => records.changeProject(fullPermUser, {
       action: 'rename', projectId: 1, newName: 'SQ27M-NEW'
@@ -188,4 +189,63 @@ test('only the primary admin can grant or revoke independent project deletion ac
   assert.equal(db.projects.some(project => project.id === 1), false);
   assert.equal(db.demands[0].proj, 'SQ27M');
   assert.equal(db.tasks[0].proj, 'SQ27M');
+});
+
+test('demand and task deletion can be delegated independently within existing record access', t => {
+  const { dir, store, accounts, records } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [primary, reviewer, npi] = store.read().users;
+  const member = () => store.read().users.find(user => user.id === 4);
+  const grant = permissions => accounts.setPermissions(primary, { userId: member().id, permissions });
+  const remove = (table, id) => records.query(member(), { table, op: 'delete', eq: ['id', id] });
+  const submit = descr => records.submitMemberDemand(member(), {
+    project_id: 1, descr, delivery_description: '报告'
+  }).demand;
+  const removable = submit('未派发');
+  const linked = submit('要派发');
+  const { task } = records.dispatchDemand(npi, {
+    demandId: linked.id, dispatchKey: '00000000-0000-4000-8000-000000000002',
+    task: { task_kind: 'P', pri: '低', device_type: 'POS', assignee_id: member().id }
+  });
+  const { data: [foreignDemand] } = records.query(primary, {
+    table: 'demands', op: 'insert', payload: { proj: 'SQ27M', proposer: '客户', descr: '其他成员的需求' }
+  });
+  const { data: [foreignTask] } = records.query(primary, {
+    table: 'tasks', op: 'insert', payload: { task_kind: 'W', desc: '其他成员的任务', assignee_id: npi.id }
+  });
+  assert.throws(() => accounts.setPermissions(reviewer, { userId: member().id, permissions: ['delete_tasks'] }), { status: 403 });
+  assert.throws(() => remove('demands', removable.id), { status: 403 });
+  assert.throws(() => remove('tasks', task.id), { status: 403 });
+
+  grant(['manage_demands']);
+  const { data: [ownRegular] } = records.query(member(), {
+    table: 'demands', op: 'insert', payload: { proj: 'SQ27M', proposer: '客户', descr: '本人之前登记的普通需求' }
+  });
+  grant(['delete_demands']);
+  assert.equal(records.myDemands(member()).data.find(row => row.id === removable.id).can_delete, true);
+  assert.throws(() => remove('demands', foreignDemand.id), { status: 403 });
+  assert.throws(() => remove('demands', linked.id), { status: 409, message: /已关联任务/ });
+  assert.throws(() => remove('tasks', task.id), { status: 403 });
+  assert.equal(remove('demands', removable.id).data[0].id, removable.id);
+  assert.equal(remove('demands', ownRegular.id).data[0].id, ownRegular.id);
+
+  grant(['delete_tasks']);
+  assert.throws(() => remove('demands', linked.id), { status: 403 });
+  assert.throws(() => remove('tasks', foreignTask.id), { status: 403 });
+  const { task: frozen } = records.changeTaskException(member(), {
+    taskId: task.id, action: 'report', expectedVersion: task.version, note: '等待物料'
+  });
+  assert.throws(() => remove('tasks', task.id), { status: 409, message: /异常冻结/ });
+  records.changeTaskException(member(), {
+    taskId: task.id, action: 'resolve', expectedVersion: frozen.version,
+    exceptionId: frozen.exception_active.id, note: '物料已到'
+  });
+  store.update(db => { db.tasks.find(row => row.id === task.id).status = '已完成'; });
+  assert.equal(remove('tasks', task.id).data[0].id, task.id);
+
+  grant(['delete_demands']);
+  assert.equal(remove('demands', linked.id).data[0].id, linked.id);
+  const revoked = submit('授权撤销后保留');
+  grant([]);
+  assert.throws(() => remove('demands', revoked.id), { status: 403 });
 });

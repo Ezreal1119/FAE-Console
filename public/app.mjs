@@ -88,10 +88,12 @@ const shown = value => text(value == null || value === '' ? '—' : value);
 const PERMISSION_ITEMS = [
   { key: 'manage_config', label: '授权基础配置', desc: '访问基础配置，维护选项、任务模板、项目经理名单、项目标准需求模板及团队/岗位选项' },
   { key: 'manage_demands', label: '授权需求管理', desc: '访问需求中心，查看需求、新建需求、派发任务及管理需求文件' },
+  { key: 'delete_demands', label: '授权删除需求', desc: '删除可查看且尚未关联任务的需求' },
   { key: 'manage_projects', label: '授权项目管理', desc: '新建项目、推进项目阶段、维护/推送项目需求及管理项目文件' },
   { key: 'delete_projects', label: '授权删除项目', desc: '删除项目及其阶段需求清单和项目文件，已有任务和需求会保留' },
   { key: 'create_project_demands', label: '授权新建项目需求', desc: '在需求中心创建项目需求并免审核派发项目任务' },
   { key: 'manage_tasks', label: '授权任务管理', desc: '查看全员任务、转交任务、删除他人评论' },
+  { key: 'delete_tasks', label: '授权删除任务', desc: '删除可查看的任务，异常冻结期间需先处理异常' },
   { key: 'approve_workflows', label: '授权审核', desc: '在「审核事项」处理需求、项目和延期申请，驳回任务异常并接收审核通知' },
   { key: 'auto_approve', label: '授权自动审核', desc: '自己发起的需求、项目、延期等所有流程无需审核，直接通过' },
   { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' }
@@ -104,6 +106,7 @@ const canCreateProjectDemands = () => hasPerm('create_project_demands');
 const canManageProjects = () => hasPerm('manage_projects');
 const canDeleteProjects = () => hasPerm('delete_projects');
 const canManageTasks = () => hasPerm('manage_tasks');
+const canDeleteTasks = () => hasPerm('delete_tasks');
 const demandApprover = () => hasPerm('approve_workflows');
 const canAutoApprove = () => hasPerm('auto_approve');
 const canManagePeople = () => hasPerm('manage_people');
@@ -3144,6 +3147,7 @@ function confirmDelete(title, message, perform, options = {}) {
   modalForm(title, message, '', perform, { danger: true, submit: '确认删除', ...options });
 }
 function confirmDeleteTask(row, onCancel) {
+  if (!canDeleteTasks() || row.exception_active) return;
   confirmDelete('删除任务', recordCodeText(row.code, '任务', '确定删除「', '」？'), async () => {
     await removeRow('tasks', row, '任务已删除。');
     if (state.user) {
@@ -3349,8 +3353,7 @@ function taskDetails(task, { editable = {}, hideOwner = false, inDialog = false 
   return info + freezePanel + demandSection + remarks;
 }
 function taskDialogLeadingActions(task) {
-  const canDelete = primaryAdmin();
-  const remove = canDelete
+  const remove = canDeleteTasks()
     ? `<button type="button" class="button danger" data-task-dialog-action="delete"${task.exception_active ? ' disabled title="请先结束当前异常"' : ''}>删除</button>` : '';
   const terminate = task.canTerminate
     ? '<button type="button" class="button danger" data-task-dialog-action="terminate">终止任务</button>' : '';

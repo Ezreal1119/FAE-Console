@@ -8,9 +8,11 @@ export const PERMISSIONS = [
   'manage_config',
   'manage_demands',
   'create_project_demands',
+  'delete_demands',
   'manage_projects',
   'delete_projects',
   'manage_tasks',
+  'delete_tasks',
   'approve_workflows',
   'auto_approve',
   'manage_people'
@@ -40,9 +42,11 @@ export const hasAnyPermission = (user, permissions = PERMISSIONS) =>
 export const canManageConfig = user => hasPermission(user, 'manage_config');
 export const canManageDemands = user => hasPermission(user, 'manage_demands');
 export const canCreateProjectDemands = user => hasPermission(user, 'create_project_demands');
+export const canDeleteDemands = user => hasPermission(user, 'delete_demands');
 export const canManageProjects = user => hasPermission(user, 'manage_projects');
 export const canDeleteProjects = user => hasPermission(user, 'delete_projects');
 export const canManageTasks = user => hasPermission(user, 'manage_tasks');
+export const canDeleteTasks = user => hasPermission(user, 'delete_tasks');
 export const canApproveWorkflows = user => hasPermission(user, 'approve_workflows');
 export const canAutoApprove = user => hasPermission(user, 'auto_approve');
 export const canManagePeople = user => hasPermission(user, 'manage_people');
