@@ -3156,14 +3156,19 @@ function shareListBody() {
 function shareTagPanel() {
   const tags = state.shareList?.tags ?? [];
   const items = tags.length ? tags.map(tag => `<div class="share-tag-row">
-    <button type="button" class="share-tag${String(state.filters.shareTag) === String(tag.id) ? ' active' : ''}" data-action="share-tag-filter" data-id="${text(tag.id)}">${text(tag.name)}<span class="muted text-small">${tag.usage_count}</span></button>
+    <span class="share-tag">${text(tag.name)}<span class="muted text-small">${tag.usage_count}</span></span>
     ${tag.can_delete ? action('删除', 'share-tag-delete', tag.id, 'link danger') : ''}
   </div>`).join('') : '<p class="muted text-small">还没有标签，可在下方新增。</p>';
-  return `<div class="share-tag-list" id="share-tag-items">${items}</div>
+  return `<div class="share-tag-manage" id="share-tag-items">${items}</div>
     <form id="share-tag-form" class="share-tag-form">
       <input name="name" maxlength="20" placeholder="新增标签" aria-label="新增标签" required>
-      <button type="submit" class="button">添加</button>
-    </form>`;
+      <button type="submit" class="button primary">添加</button>
+    </form>
+    <p class="form-error" role="alert" hidden></p>`;
+}
+function shareTagManageDialog() {
+  modal('管理标签', '所有人都可以新增标签。只有标签创建人或超级管理员可以删除。',
+    `<div class="stack">${shareTagPanel()}<div class="dialog-actions">${action('关闭', 'close')}</div></div>`);
 }
 function renderShareList() {
   const host = $('#share-list');
@@ -3171,9 +3176,6 @@ function renderShareList() {
   host.innerHTML = shareListBody();
   const count = $('#share-count');
   if (count) count.textContent = sharePagination(state.shareList).countLabel;
-  document.querySelectorAll('[data-action="share-tag-filter"]').forEach(button => {
-    button.classList.toggle('active', String(state.filters.shareTag) === String(button.dataset.id));
-  });
 }
 function sharesPage() {
   const toolbar = `<div class="toolbar">${search('shareQuery', '搜索标题、内容、分享人、标签或文件名')}
@@ -3182,16 +3184,13 @@ function sharesPage() {
     <select aria-label="按标签筛选" data-filter="shareTag">${option('', state.filters.shareTag, '全部标签')}${(state.shareList?.tags ?? []).map(tag => option(String(tag.id), String(state.filters.shareTag), tag.name)).join('')}</select>
   </div>`;
   return heading(PAGE_TITLES.shares, '谁都可以发布经验，之后可按标题、内容、标签、分享人或文件名检索查看。',
-    action('刷新', 'refresh') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
-    `<div class="share-layout">
-      ${panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
-        `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`)}
-      <aside class="panel share-tags-panel" id="share-tags"><header class="panel-header"><h2>标签</h2></header>${shareTagPanel()}</aside>
-    </div>`;
+    action('刷新', 'refresh') + action('管理标签', 'share-tags') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
+    panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
+      `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`);
 }
 function shareTagPicker(selected = []) {
   const tags = state.shareList?.tags ?? [];
-  if (!tags.length) return '<p class="muted text-small">还没有标签，可先在右侧标签列表新增。</p>';
+  if (!tags.length) return '<p class="muted text-small">还没有标签，可先点击「管理标签」新增。</p>';
   const chosen = new Set(selected.map(String));
   return `<fieldset class="share-tag-picker"><legend>标签（选填，最多 8 个）</legend>
     ${tags.map(tag => `<label class="share-tag-choice"><input type="checkbox" name="tag_ids" value="${text(tag.id)}"${chosen.has(String(tag.id)) ? ' checked' : ''}>${text(tag.name)}</label>`).join('')}
@@ -6450,6 +6449,7 @@ async function copyRecordCode(button) {
 const actions = {
   go: navigate, close: () => dialog.close(), refresh,
   'share-new': () => shareForm(),
+  'share-tags': () => shareTagManageDialog(),
   'share-detail': id => openShareDetail(id),
   'share-edit': async id => {
     const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
@@ -6478,7 +6478,9 @@ const actions = {
       await post('/api/shares/tags/delete', { id: tag.id, force: true });
       if (String(state.filters.shareTag) === String(tag.id)) state.filters.shareTag = '';
       toast('标签已删除。');
-      if (state.page === 'shares') void loadPageData({ force: true });
+      if (state.page === 'shares') await loadPageData({ force: true });
+      if (state.page === 'shares') shareTagManageDialog();
+      return false;
     });
   },
   'share-like': async id => {
@@ -7023,25 +7025,29 @@ content.addEventListener('keydown', event => {
     Home: 0, End: tabs.length - 1 }[event.key];
   selectProjectStageTab(tabs[destination]);
 });
+dialog.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'share-tag-form') return;
+  event.preventDefault();
+  const input = form.elements.name;
+  const submit = form.querySelector('button[type="submit"]');
+  const error = form.parentElement.querySelector('.form-error');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  formError(error, '');
+  try {
+    await post('/api/shares/tags', { name: input.value });
+    toast('标签已添加。');
+    if (state.page === 'shares') await loadPageData({ force: true });
+    if (state.page === 'shares') shareTagManageDialog();
+  } catch (err) {
+    formError(error, err.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
 content.addEventListener('submit', async event => {
   const form = event.target;
-  if (form.id === 'share-tag-form') {
-    event.preventDefault();
-    const input = form.elements.name;
-    const submit = form.querySelector('button[type="submit"]');
-    if (submit.disabled) return;
-    submit.disabled = true;
-    try {
-      await post('/api/shares/tags', { name: input.value });
-      toast('标签已添加。');
-      if (state.page === 'shares') await loadPageData({ force: true });
-    } catch (error) {
-      toast(error.message);
-    } finally {
-      submit.disabled = false;
-    }
-    return;
-  }
   if (form.id !== 'project-stage-form') return;
   event.preventDefault();
   const submit = form.querySelector('button[type="submit"]');
