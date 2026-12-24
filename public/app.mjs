@@ -3352,7 +3352,6 @@ async function openShareDetail(id) {
   modal(share.title, shown(share.author_name) + ' · ' + shareTimeLabel(share),
     `<div class="stack share-detail">
       ${shareTagChips(share.tags)}
-      ${shareEngageBar(share)}
       <div class="share-detail-body">${shown(share.body)}</div>
       <div class="detail-item"><strong>附件</strong>${shareFileLinks(share, { manage: share.can_edit })}</div>
       ${manage ? `<div class="dialog-actions">${manage}</div>` : ''}

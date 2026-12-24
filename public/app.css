@@ -535,7 +535,6 @@ button.share-tag { cursor: pointer; }
 .share-tag-picker legend { font-weight: 650; margin-bottom: 4px; }
 .share-tag-choice { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; font-weight: 400; }
 .share-engage { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #eef2f7; }
-.share-detail .share-engage { margin-top: 2px; padding-top: 4px; border-top: 0; }
 .share-react, .share-icon-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: #6b7a94; cursor: pointer; transition: background .18s ease, color .18s ease, transform .18s ease; }
 .share-react { gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 999px; font-size: .86rem; font-weight: 650; }
 .share-react span { min-width: 1ch; font-variant-numeric: tabular-nums; }
