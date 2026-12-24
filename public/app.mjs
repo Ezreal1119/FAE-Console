@@ -43,7 +43,7 @@ const defaultFilters = {
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
   peopleQuery: '', peopleTeam: '',
-  shareQuery: '', shareScope: 'all', shareTag: '', shareSort: 'latest'
+  shareQuery: '', shareScope: 'all', shareTag: '', shareAuthor: '', shareSort: 'latest'
 };
 const listPageSize = 10;
 const firstListPages = { home: 1, tasks: 1, demands: 1, demandApprovals: 1, projectApprovals: 1, extensionApprovals: 1, messages: 1, shares: 1 };
@@ -361,6 +361,28 @@ function showWorkspace() {
 function linkedTaskId() {
   return new URLSearchParams(location.search).get('task');
 }
+function linkedShareId() {
+  return new URLSearchParams(location.search).get('share');
+}
+function sharePageUrl(id) {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('share', String(id));
+  return url.href;
+}
+function setShareLink(id) {
+  const url = new URL(location.href);
+  if (url.searchParams.get('share') === String(id)) return;
+  url.searchParams.set('share', String(id));
+  history.replaceState(null, '', url);
+}
+function clearShareLink() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has('share')) return;
+  url.searchParams.delete('share');
+  history.replaceState(null, '', url);
+}
 function linkedProjectName() {
   return new URLSearchParams(location.search).get('project');
 }
@@ -482,6 +504,7 @@ async function enterWorkspace() {
   const deepLink = requestedDeepLink();
   if (linkedTaskId() !== null) state.page = 'taskLink';
   else if (linkedProj === 'projectDetail' || (linkedProj === 'projectConfig' && canManageConfig())) state.page = linkedProj;
+  else if (linkedShareId() !== null) state.page = 'shares';
   else if (deepLink.page === 'demandApprovals' && demandApprover()) {
     state.page = 'demandApprovals';
     state.approvalTab = ['demands', 'projects', 'extensions'].includes(deepLink.tab) ? deepLink.tab : 'demands';
@@ -495,6 +518,7 @@ async function enterWorkspace() {
   content.innerHTML = '<p class="empty">正在读取工作数据…</p>';
   if (state.guidelinesPending) openGuidelinesNotice();
   await openPage();
+  if (state.user && !guidelinesDialog.open && linkedShareId() !== null) await openLinkedShare();
   if (!state.user || guidelinesDialog.open || (!deepLink.projectApp && !deepLink.extensionApp && !deepLink.demand)) return;
   clearDeepLinkParams();
   if (deepLink.projectApp && demandApprover()) await openLinkedApproval('projectApplications', deepLink.projectApp);
@@ -630,6 +654,7 @@ function currentPageRequests(force) {
         q: state.filters.shareQuery.trim().slice(0, 200),
         scope: ['mine', 'favorites'].includes(state.filters.shareScope) ? state.filters.shareScope : 'all',
         tag: state.filters.shareTag,
+        author: state.filters.shareAuthor,
         sort: ['likes', 'favorites'].includes(state.filters.shareSort) ? state.filters.shareSort : 'latest',
         page: state.listPages.shares
       });
@@ -722,6 +747,7 @@ async function loadPageData({ force = false, partial = false } = {}) {
     updatePagedList('tasks');
   } else if (partial && !state.loadWarnings.length && page === 'shares' && $('#share-list')) {
     renderShareList();
+    if (dialog.open && dialog.classList.contains('share-rank-dialog')) shareRankDialog();
   } else render();
 }
 
@@ -3110,17 +3136,58 @@ function shareTagChips(tags, { filter = false } = {}) {
     ? `<button type="button" class="share-tag${String(state.filters.shareTag) === String(tag.id) ? ' active' : ''}" data-action="share-tag-filter" data-id="${text(tag.id)}">${text(tag.name)}</button>`
     : `<span class="share-tag">${text(tag.name)}</span>`).join('')}</div>`;
 }
+const shareHeartIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.4S4.8 16 4.8 10.2A3.9 3.9 0 0 1 12 7.6a3.9 3.9 0 0 1 7.2 2.6C19.2 16 12 20.4 12 20.4Z"/></svg>';
+const shareBookmarkIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 4.8h9.6A1.2 1.2 0 0 1 18 6v13.1l-6-3.3-6 3.3V6a1.2 1.2 0 0 1 1.2-1.2Z"/></svg>';
+const shareLinkIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.2a3.6 3.6 0 0 0 5.1.1l2.2-2.2a3.6 3.6 0 0 0-5.1-5.1l-1.2 1.2"/><path d="M14 10.8a3.6 3.6 0 0 0-5.1-.1L6.7 12.9a3.6 3.6 0 1 0 5.1 5.1l1.2-1.2"/></svg>';
+function shareReactButton(share, kind) {
+  const liked = kind === 'like';
+  const on = liked ? share.liked : share.favorited;
+  const count = liked ? share.like_count ?? 0 : share.favorite_count ?? 0;
+  const label = liked ? (on ? '取消点赞' : '点赞') : (on ? '取消收藏' : '收藏');
+  return `<button type="button" class="share-react ${kind}${on ? ' on' : ''}" data-action="${liked ? 'share-like' : 'share-favorite'}" data-id="${text(share.id)}" aria-pressed="${on}" aria-label="${label} ${count}">
+    ${liked ? shareHeartIcon : shareBookmarkIcon}<span>${count}</span>
+  </button>`;
+}
+function shareLinkButton(id) {
+  return `<button type="button" class="share-icon-btn" data-action="share-link" data-id="${text(id)}" aria-label="分享链接" title="分享链接">${shareLinkIcon}</button>`;
+}
 function shareEngageBar(share) {
   return `<div class="share-engage">
-    <button type="button" class="button${share.liked ? ' active' : ''}" data-action="share-like" data-id="${text(share.id)}">${share.liked ? '已赞' : '点赞'} ${share.like_count ?? 0}</button>
-    <button type="button" class="button${share.favorited ? ' active' : ''}" data-action="share-favorite" data-id="${text(share.id)}">${share.favorited ? '已收藏' : '收藏'} ${share.favorite_count ?? 0}</button>
+    ${shareReactButton(share, 'like')}
+    ${shareReactButton(share, 'favorite')}
   </div>`;
 }
+function syncShareEngage(share) {
+  const id = CSS.escape(String(share.id));
+  document.querySelectorAll(`[data-action="share-like"][data-id="${id}"]`).forEach(button => {
+    button.classList.toggle('on', share.liked === true);
+    button.setAttribute('aria-pressed', String(share.liked === true));
+    button.setAttribute('aria-label', `${share.liked ? '取消点赞' : '点赞'} ${share.like_count ?? 0}`);
+    button.querySelector('span').textContent = String(share.like_count ?? 0);
+  });
+  document.querySelectorAll(`[data-action="share-favorite"][data-id="${id}"]`).forEach(button => {
+    button.classList.toggle('on', share.favorited === true);
+    button.setAttribute('aria-pressed', String(share.favorited === true));
+    button.setAttribute('aria-label', `${share.favorited ? '取消收藏' : '收藏'} ${share.favorite_count ?? 0}`);
+    button.querySelector('span').textContent = String(share.favorite_count ?? 0);
+  });
+}
+function pulseShareEngage(id, kind) {
+  const action = kind === 'like' ? 'share-like' : 'share-favorite';
+  document.querySelectorAll(`[data-action="${action}"][data-id="${CSS.escape(String(id))}"]`).forEach(button => {
+    button.classList.remove('pop');
+    void button.offsetWidth;
+    button.classList.add('pop');
+  });
+}
 function shareCards(items) {
-  const filtered = state.filters.shareQuery || state.filters.shareTag || ['mine', 'favorites'].includes(state.filters.shareScope);
+  const filtered = state.filters.shareQuery || state.filters.shareTag || state.filters.shareAuthor || ['mine', 'favorites'].includes(state.filters.shareScope);
   if (!items.length) return `<p class="empty">${filtered ? '没有匹配的经验分享。' : '还没有经验分享，点击右上角即可发布第一条。'}</p>`;
   return `<div class="share-list" id="share-cards">${items.map(share => `<article class="share-card">
-    <h3>${action(share.title, 'share-detail', share.id, 'link share-title')}</h3>
+    <div class="share-card-head">
+      <h3>${action(share.title, 'share-detail', share.id, 'link share-title')}</h3>
+      ${shareLinkButton(share.id)}
+    </div>
     <div class="share-card-meta">
       <span>${shown(share.author_name)}</span>
       <span>${text(shareTimeLabel(share))}</span>
@@ -3177,14 +3244,61 @@ function renderShareList() {
   const count = $('#share-count');
   if (count) count.textContent = sharePagination(state.shareList).countLabel;
 }
+function shareRankMetric(sort) {
+  return { likes: 'like_count', favorites: 'favorite_count' }[sort] || 'share_count';
+}
+function shareRankRows(sort = state.shareRankSort) {
+  const metric = shareRankMetric(sort);
+  return [...(state.shareList?.authors ?? [])].sort((a, b) =>
+    b[metric] - a[metric] || b.share_count - a.share_count || b.like_count - a.like_count || b.favorite_count - a.favorite_count
+    || a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id - b.id);
+}
+function shareRankBody() {
+  const sort = ['likes', 'favorites'].includes(state.shareRankSort) ? state.shareRankSort : 'shares';
+  const rows = shareRankRows(sort);
+  const metric = shareRankMetric(sort);
+  const max = Math.max(1, ...rows.map(row => row[metric]));
+  const sorts = [['shares', '分享数量'], ['likes', '总点赞'], ['favorites', '总收藏']];
+  const tabs = `<div class="share-rank-sorts" role="tablist" aria-label="排行方式">${sorts.map(([key, label]) =>
+    `<button type="button" class="share-rank-sort${sort === key ? ' active' : ''}" data-action="share-rank-sort" data-id="${key}" role="tab" aria-selected="${sort === key}">${label}</button>`
+  ).join('')}</div>`;
+  if (!rows.length) return `${tabs}<p class="empty">还没有可排名的分享。</p>`;
+  const podium = rows.slice(0, 3).map((row, index) => `<button type="button" class="share-rank-podium-item place-${index + 1}" data-action="share-rank-author" data-id="${text(row.id)}">
+    <span class="share-rank-medal">${index + 1}</span>
+    <span class="share-rank-avatar">${text((row.name || '—').slice(0, 1))}</span>
+    <strong>${text(row.name)}</strong>
+    <span class="share-rank-podium-value">${row[metric]}</span>
+    <span class="muted text-small">${sort === 'likes' ? '总点赞' : sort === 'favorites' ? '总收藏' : '分享数量'}</span>
+  </button>`).join('');
+  const list = rows.map((row, index) => `<button type="button" class="share-rank-row" data-action="share-rank-author" data-id="${text(row.id)}">
+    <span class="share-rank-index">${index + 1}</span>
+    <span class="share-rank-avatar">${text((row.name || '—').slice(0, 1))}</span>
+    <span class="share-rank-main">
+      <strong>${text(row.name)}</strong>
+      <span class="share-rank-bar" aria-hidden="true"><i style="width:${Math.max(8, row[metric] / max * 100)}%"></i></span>
+    </span>
+    <span class="share-rank-stats">
+      <span class="${sort === 'shares' ? 'on' : ''}">分享 ${row.share_count}</span>
+      <span class="${sort === 'likes' ? 'on' : ''}">赞 ${row.like_count}</span>
+      <span class="${sort === 'favorites' ? 'on' : ''}">藏 ${row.favorite_count}</span>
+    </span>
+  </button>`).join('');
+  return `${tabs}<div class="share-rank-podium">${podium}</div><div class="share-rank-list">${list}</div>`;
+}
+function shareRankDialog() {
+  if (!['likes', 'favorites'].includes(state.shareRankSort)) state.shareRankSort = 'shares';
+  modal('分享排行榜', '按分享人汇总。可切换排序，点击成员可筛选其分享。', shareRankBody());
+  dialog.classList.add('share-rank-dialog');
+}
 function sharesPage() {
   const toolbar = `<div class="toolbar">${search('shareQuery', '搜索标题、内容、分享人、标签或文件名')}
     <select aria-label="分享范围" data-filter="shareScope">${option('all', state.filters.shareScope, '全部经验')}${option('mine', state.filters.shareScope, '我分享的')}${option('favorites', state.filters.shareScope, '我的收藏')}</select>
     <select aria-label="分享排序" data-filter="shareSort">${option('latest', state.filters.shareSort, '最新')}${option('likes', state.filters.shareSort, '最多赞')}${option('favorites', state.filters.shareSort, '最多收藏')}</select>
+    <select aria-label="按分享人筛选" data-filter="shareAuthor">${option('', state.filters.shareAuthor, '全部分享人')}${(state.shareList?.authors ?? []).map(author => option(String(author.id), String(state.filters.shareAuthor), author.name)).join('')}</select>
     <select aria-label="按标签筛选" data-filter="shareTag">${option('', state.filters.shareTag, '全部标签')}${(state.shareList?.tags ?? []).map(tag => option(String(tag.id), String(state.filters.shareTag), tag.name)).join('')}</select>
   </div>`;
   return heading(PAGE_TITLES.shares, '谁都可以发布经验，之后可按标题、内容、标签、分享人或文件名检索查看。',
-    action('刷新', 'refresh') + action('管理标签', 'share-tags') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
+    action('刷新', 'refresh') + action('管理标签', 'share-tags') + action('排行榜', 'share-rank') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
     panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
       `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`);
 }
@@ -3234,14 +3348,75 @@ async function openShareDetail(id) {
   const manage = share.can_edit
     ? action('编辑', 'share-edit', share.id) + action('删除', 'share-delete', share.id, 'button danger')
     : '';
+  setShareLink(share.id);
   modal(share.title, shown(share.author_name) + ' · ' + shareTimeLabel(share),
-    `<div class="stack">
+    `<div class="stack share-detail">
       ${shareTagChips(share.tags)}
       ${shareEngageBar(share)}
       <div class="share-detail-body">${shown(share.body)}</div>
       <div class="detail-item"><strong>附件</strong>${shareFileLinks(share, { manage: share.can_edit })}</div>
       ${manage ? `<div class="dialog-actions">${manage}</div>` : ''}
+    </div>`, false, shareLinkButton(share.id));
+  dialog.dataset.shareView = 'detail';
+  delete dialog.dataset.shareReturn;
+}
+async function openLinkedShare() {
+  const id = linkedShareId();
+  if (!id || !state.user) return;
+  if (state.page !== 'shares') {
+    state.page = 'shares';
+    await openPage();
+  }
+  try {
+    await openShareDetail(id);
+  } catch (error) {
+    clearShareLink();
+    toast(error.message);
+  }
+}
+function shareLinkDialog(id, { fromDetail = false } = {}) {
+  const url = sharePageUrl(id);
+  setShareLink(id);
+  modal('分享链接', '把这个地址发给同事。打开后会进入这条经验分享，未登录时先登录。',
+    `<div class="stack">
+      <label class="share-link-field">网页地址<input id="share-link-url" value="${text(url)}" readonly></label>
+      <div class="dialog-actions">${action('复制链接', 'share-link-copy', id, 'button primary')}${action('关闭', 'close')}</div>
     </div>`);
+  dialog.dataset.shareView = 'link';
+  if (fromDetail) dialog.dataset.shareReturn = String(id);
+  else delete dialog.dataset.shareReturn;
+  const input = dialog.querySelector('#share-link-url');
+  input?.focus({ preventScroll: true });
+  input?.select();
+}
+async function copyShareLink() {
+  const input = dialog.querySelector('#share-link-url');
+  const url = input?.value;
+  if (!url) return;
+  const copied = await navigator.clipboard?.writeText(url).then(() => true, () => false);
+  if (!copied) {
+    input.focus({ preventScroll: true });
+    input.select();
+    if (!document.execCommand?.('copy')) throw new Error('复制失败，请选中地址后手动复制。');
+  }
+  toast('链接已复制。');
+}
+async function toggleShareEngage(id, kind) {
+  const result = await post(kind === 'like' ? '/api/shares/like' : '/api/shares/favorite', { id });
+  const share = result.share;
+  const item = state.shareList?.items?.find(row => String(row.id) === String(share.id));
+  if (item) Object.assign(item, {
+    liked: share.liked, favorited: share.favorited,
+    like_count: share.like_count, favorite_count: share.favorite_count
+  });
+  syncShareEngage(share);
+  pulseShareEngage(share.id, kind);
+  const resort = ['likes', 'favorites'].includes(state.filters.shareSort);
+  const leftFavorites = state.filters.shareScope === 'favorites' && kind === 'favorite' && !share.favorited;
+  if (state.page === 'shares' && (resort || leftFavorites)) {
+    await loadPageData({ force: true });
+    if (dialog.open && dialog.dataset.shareView === 'detail') await openShareDetail(share.id);
+  }
 }
 function confirmDeleteShare(id) {
   confirmDelete('删除经验分享', '确定删除这条经验分享？附件也会一并删除。', async () => {
@@ -3284,6 +3459,7 @@ function navigate(page) {
       history.replaceState(null, '', url);
     }
   }
+  if (state.page === 'shares' && page !== 'shares') clearShareLink();
   state.projectStageTab = null;
   state.page = page;
   clearTimeout(taskSearchTimer);
@@ -3370,6 +3546,7 @@ function modal(title, description, body, locked = false, headingAside = '', focu
   const heading = `<h2 id="dialog-title"${focusTitle ? ' tabindex="-1" autofocus' : ''}>${text(title)}</h2>`;
   const titleRow = titleAction ? `<div class="dialog-title-row">${heading}${titleAction}</div>` : heading;
   dialog.dataset.locked = String(locked);
+  dialog.classList.remove('share-rank-dialog');
   dialog.innerHTML = `<div class="dialog-heading"><div class="dialog-heading-text">${titleRow}${description ? '<p class="muted text-small">' + dialogDescription(description) + '</p>' : ''}</div>
     ${headingAside ? `<div class="dialog-heading-actions">${headingAside}${close}</div>` : close}</div>${body}`;
   if (!dialog.open) dialog.showModal();
@@ -6450,7 +6627,20 @@ const actions = {
   go: navigate, close: () => dialog.close(), refresh,
   'share-new': () => shareForm(),
   'share-tags': () => shareTagManageDialog(),
+  'share-rank': () => shareRankDialog(),
+  'share-rank-sort': id => {
+    state.shareRankSort = ['likes', 'favorites'].includes(id) ? id : 'shares';
+    shareRankDialog();
+  },
+  'share-rank-author': id => {
+    state.filters.shareAuthor = String(id);
+    state.listPages.shares = 1;
+    dialog.close();
+    return loadPageData({ force: true });
+  },
   'share-detail': id => openShareDetail(id),
+  'share-link': id => shareLinkDialog(id, { fromDetail: dialog.open && dialog.dataset.shareView === 'detail' }),
+  'share-link-copy': () => copyShareLink(),
   'share-edit': async id => {
     const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
     shareForm(share);
@@ -6483,16 +6673,8 @@ const actions = {
       return false;
     });
   },
-  'share-like': async id => {
-    const result = await post('/api/shares/like', { id });
-    if (state.page === 'shares') await loadPageData({ force: true });
-    if (dialog.open) void openShareDetail(result.share.id);
-  },
-  'share-favorite': async id => {
-    const result = await post('/api/shares/favorite', { id });
-    if (state.page === 'shares') await loadPageData({ force: true });
-    if (dialog.open) void openShareDetail(result.share.id);
-  },
+  'share-like': id => toggleShareEngage(id, 'like'),
+  'share-favorite': id => toggleShareEngage(id, 'favorite'),
   'overview-go': id => {
     const [target, value] = String(id).split(':');
     if (target === 'tasks') {
@@ -7014,6 +7196,8 @@ window.addEventListener('popstate', () => {
   const page = linkedProjectPage();
   if (page === 'projectDetail' || (page === 'projectConfig' && canManageConfig())) navigate(page);
   else if (state.page === 'projectDetail' || state.page === 'projectConfig') navigate('projects');
+  else if (linkedShareId()) void openLinkedShare();
+  else if (dialog.open && dialog.dataset.shareView === 'detail') dialog.close();
 });
 content.addEventListener('keydown', event => {
   const tab = event.target.closest('[data-project-stage-tab]');
@@ -7141,7 +7325,15 @@ dialog.addEventListener('cancel', event => {
   if (dialog.dataset.locked === 'true') event.preventDefault();
 });
 dialog.addEventListener('close', () => {
-  if (!dialog.open) dialog.replaceChildren();
+  if (dialog.open) return;
+  const view = dialog.dataset.shareView;
+  const returnId = dialog.dataset.shareReturn;
+  dialog.replaceChildren();
+  dialog.classList.remove('share-rank-dialog');
+  delete dialog.dataset.shareView;
+  delete dialog.dataset.shareReturn;
+  if (view === 'link' && returnId) void openShareDetail(returnId);
+  else if (view === 'detail' || view === 'link') clearShareLink();
 });
 guidelinesDialog.addEventListener('cancel', event => event.preventDefault());
 guidelinesDialog.addEventListener('close', () => {
@@ -7160,6 +7352,7 @@ guidelinesConfirm.addEventListener('click', async () => {
     if (session !== state.user) return;
     state.guidelinesPending = false;
     guidelinesDialog.close();
+    if (linkedShareId() !== null) void openLinkedShare();
   } catch (error) {
     if (session === state.user) {
       formError(message, error.message);

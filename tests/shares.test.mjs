@@ -140,6 +140,15 @@ test('share tags, likes and favorites support filter, sort and tightened tag del
   assert.equal(records.listShares(reader, { scope: 'favorites' }).total, 1);
   assert.equal(records.listShares(author, { sort: 'likes' }).items[0].id, first.id);
   assert.equal(records.listShares(author, { sort: 'favorites' }).items[0].id, first.id);
+  assert.equal(records.listShares(author, { author: author.id }).total, 1);
+  assert.equal(records.listShares(author, { author: reader.id }).items[0].id, second.id);
+  const ranking = records.listShares(author).authors;
+  assert.deepEqual(ranking.find(row => row.id === author.id), {
+    id: author.id, name: '陈工', share_count: 1, like_count: 2, favorite_count: 1
+  });
+  assert.deepEqual(ranking.find(row => row.id === reader.id), {
+    id: reader.id, name: '刘工', share_count: 1, like_count: 0, favorite_count: 0
+  });
 
   records.toggleShareLike(reader, { id: first.id });
   assert.equal(records.shareDetail(reader, first.id).share.liked, false);

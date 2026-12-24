@@ -1873,6 +1873,25 @@ function shareListCatalog(db, user) {
     .map(tag => publicShareTag(db, user, tag));
 }
 
+function shareAuthorCatalog(db) {
+  const authors = new Map();
+  for (const share of shareRows(db)) {
+    const current = authors.get(share.author_id) ?? {
+      id: share.author_id,
+      name: shareAuthorName(db, share),
+      share_count: 0,
+      like_count: 0,
+      favorite_count: 0
+    };
+    current.name = shareAuthorName(db, share);
+    current.share_count += 1;
+    current.like_count += shareIdList(share.liked_by).length;
+    current.favorite_count += shareIdList(share.favorited_by).length;
+    authors.set(share.author_id, current);
+  }
+  return [...authors.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id - b.id);
+}
+
 function compareShares(sort) {
   const latest = (a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')) || b.id - a.id;
   if (sort === 'likes') {
@@ -5125,14 +5144,22 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const scope = params.scope === 'mine' || params.scope === 'favorites' ? params.scope : 'all';
       const sort = shareSorts.has(params.sort) ? params.sort : 'latest';
       const tagId = params.tag ? recordId(params.tag) : null;
+      const authorId = params.author ? recordId(params.author) : null;
       const rows = shareRows(db)
         .filter(share => scope !== 'mine' || share.author_id === user.id)
         .filter(share => scope !== 'favorites' || shareIdList(share.favorited_by).includes(user.id))
         .filter(share => tagId == null || shareIdList(share.tag_ids).includes(tagId))
+        .filter(share => authorId == null || share.author_id === authorId)
         .filter(share => !query || shareSearchText(db, share).includes(query))
         .sort(compareShares(sort));
       const page = pageOf(rows, params.page);
-      return { ...page, items: page.items.map(share => publicShare(db, user, share)), tags: shareListCatalog(db, user), sort };
+      return {
+        ...page,
+        items: page.items.map(share => publicShare(db, user, share)),
+        tags: shareListCatalog(db, user),
+        authors: shareAuthorCatalog(db),
+        sort
+      };
     },
 
     shareDetail(user, shareId) {
