@@ -6,7 +6,7 @@ import ssh2 from 'ssh2';
 import { RequestError } from './store.mjs';
 
 const directories = new Map([
-  ['requirement', 'requirements'], ['delivery', 'deliverables'], ['project', 'projects'], ['legacy', 'legacy']
+  ['requirement', 'requirements'], ['delivery', 'deliverables'], ['project', 'projects'], ['share', 'shares'], ['legacy', 'legacy']
 ]);
 const missingPath = error => error.code === 2 || error.code === 10;
 const sftpCall = (sftp, method, ...args) => new Promise((resolve, reject) => {

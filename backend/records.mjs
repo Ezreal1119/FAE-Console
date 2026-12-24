@@ -16,6 +16,7 @@ import {
   normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
   taskResponseDeadline, taskTimings, taskWeekRange, workingDuration
 } from '../public/task-planning.mjs';
+import { pinyinSearchText } from '../public/pinyin.mjs';
 
 const fields = {
   profiles: { display_name: 100, emp_no: 100, role: 100, team: 100, status: 20, contact: 200, duty: 10000, remark: 10000 },
@@ -1718,6 +1719,73 @@ export function insertHistoricalTask(db, admin, member, fields) {
   row.owner_name = member.name;
   delete row.pri;
   return row;
+}
+
+const shareTitleMax = 120;
+const shareBodyMax = 20000;
+const shareQueryMax = 200;
+
+function shareRows(db) {
+  return Array.isArray(db.shares) ? db.shares : [];
+}
+
+function ensureShares(db) {
+  if (!Array.isArray(db.shares)) db.shares = [];
+  if (!Number.isSafeInteger(db.seq.share) || db.seq.share < 1) db.seq.share = 1;
+  return db.shares;
+}
+
+function shareAttachments(db, shareId) {
+  return db.attachments.filter(file => file.kind === 'share' && file.share_id === shareId && file.state === 'bound');
+}
+
+function canManageShare(user, share) {
+  return share.author_id === user.id || isPrimaryAdmin(user);
+}
+
+function shareAuthorName(db, share) {
+  const author = db.users.find(row => row.id === share.author_id);
+  return author ? displayName(db, author) : share.author_name;
+}
+
+function shareExcerpt(body) {
+  const text = String(body ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > 140 ? text.slice(0, 140) + '…' : text;
+}
+
+function publicShare(db, user, share, { detail = false } = {}) {
+  const files = shareAttachments(db, share.id).map(file => ({
+    id: file.id, name: file.name, size: file.size, created_at: file.created_at, uploaded_by: file.uploaded_by
+  }));
+  return {
+    id: share.id,
+    title: share.title,
+    body: detail ? share.body : undefined,
+    excerpt: shareExcerpt(share.body),
+    author_id: share.author_id,
+    author_name: shareAuthorName(db, share),
+    created_at: share.created_at,
+    updated_at: share.updated_at,
+    file_count: files.length,
+    files: detail ? files : files.map(file => ({ id: file.id, name: file.name })),
+    can_edit: canManageShare(user, share)
+  };
+}
+
+function shareSearchText(db, share) {
+  const files = shareAttachments(db, share.id);
+  const author = shareAuthorName(db, share);
+  return [
+    share.title, share.body, author, share.author_name,
+    ...files.map(file => file.name),
+    pinyinSearchText(share.title), pinyinSearchText(author)
+  ].filter(Boolean).join('\n').toLowerCase();
+}
+
+function requireShareText(value, maximum, emptyMessage) {
+  const text = optionalText(value, maximum);
+  if (!text) throw new RequestError(400, emptyMessage);
+  return text;
 }
 
 export function openRecords(store, { recordTaskChange, cleanupAttachments, enqueueDirectMessage } = {}) {
@@ -4946,6 +5014,104 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           row.task_id == null && row.kind === 'requirement')
       ));
       if (!file) throw new RequestError(404, '这条任务没有这份可下载的文件。');
+      return file;
+    },
+
+    listShares(user, params = {}) {
+      const db = store.read();
+      const query = String(params.q ?? '').trim().slice(0, shareQueryMax).toLowerCase();
+      const scope = params.scope === 'mine' ? 'mine' : 'all';
+      const rows = shareRows(db)
+        .filter(share => scope !== 'mine' || share.author_id === user.id)
+        .filter(share => !query || shareSearchText(db, share).includes(query))
+        .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')) || b.id - a.id);
+      const page = pageOf(rows, params.page);
+      return { ...page, items: page.items.map(share => publicShare(db, user, share)) };
+    },
+
+    shareDetail(user, shareId) {
+      const id = recordId(shareId);
+      const db = store.read();
+      const share = shareRows(db).find(row => row.id === id);
+      if (!share) throw new RequestError(404, '未找到这条经验分享。');
+      return { share: publicShare(db, user, share, { detail: true }) };
+    },
+
+    createShare(user, { title, body, files } = {}) {
+      const share = store.update(db => {
+        const rows = ensureShares(db);
+        const row = {
+          id: db.seq.share,
+          title: requireShareText(title, shareTitleMax, '请填写分享标题。'),
+          body: requireShareText(body, shareBodyMax, '请填写分享内容。'),
+          author_id: user.id,
+          author_name: displayName(db, user),
+          created_at: now(),
+          updated_at: now()
+        };
+        db.seq.share = row.id + 1;
+        rows.push(row);
+        bindAttachments(db, user, row, 'share', files ?? [], { targetKey: 'share_id' });
+        return row;
+      });
+      return { share: publicShare(store.read(), user, share, { detail: true }) };
+    },
+
+    updateShare(user, { id, title, body, files } = {}) {
+      const shareId = recordId(id);
+      const share = store.update(db => {
+        const row = ensureShares(db).find(item => item.id === shareId);
+        if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        if (!canManageShare(user, row)) throw new RequestError(403, '只能修改自己发布的经验分享。');
+        row.title = requireShareText(title, shareTitleMax, '请填写分享标题。');
+        row.body = requireShareText(body, shareBodyMax, '请填写分享内容。');
+        row.updated_at = now();
+        bindAttachments(db, user, row, 'share', files ?? [], { targetKey: 'share_id' });
+        return row;
+      });
+      return { share: publicShare(store.read(), user, share, { detail: true }) };
+    },
+
+    deleteShare(user, { id } = {}) {
+      const shareId = recordId(id);
+      store.update(db => {
+        const rows = ensureShares(db);
+        const index = rows.findIndex(item => item.id === shareId);
+        if (index < 0) throw new RequestError(404, '未找到这条经验分享。');
+        if (!canManageShare(user, rows[index])) throw new RequestError(403, '只能删除自己发布的经验分享。');
+        rows.splice(index, 1);
+        for (const file of db.attachments) {
+          if (file.kind === 'share' && file.share_id === shareId && file.state === 'bound') file.state = 'deleting';
+        }
+      });
+      void cleanupAttachments?.();
+      return {};
+    },
+
+    deleteShareAttachment(user, { shareId, fileId } = {}) {
+      const id = recordId(shareId);
+      if (typeof fileId !== 'string' || !fileId.trim()) throw new RequestError(400, '文件编号无效。');
+      const share = store.update(db => {
+        const row = ensureShares(db).find(item => item.id === id);
+        if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        if (!canManageShare(user, row)) throw new RequestError(403, '只能删除自己分享里的文件。');
+        const file = shareAttachments(db, id).find(item => item.id === fileId);
+        if (!file) throw new RequestError(404, '未找到这份分享文件。');
+        file.state = 'deleting';
+        row.updated_at = now();
+        return row;
+      });
+      void cleanupAttachments?.();
+      return { share: publicShare(store.read(), user, share, { detail: true }) };
+    },
+
+    shareAttachmentForDownload(user, shareId, fileId) {
+      const id = recordId(shareId);
+      const db = store.read();
+      const share = shareRows(db).find(row => row.id === id);
+      if (!share) throw new RequestError(404, '未找到这条经验分享。');
+      const file = shareAttachments(db, id).find(row => row.id === fileId);
+      if (!file) throw new RequestError(404, '这条分享没有这份可下载的文件。');
       return file;
     }
   };

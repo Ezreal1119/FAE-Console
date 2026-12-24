@@ -56,10 +56,10 @@ export function openStore(directory) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     data = {
-      version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [],
+      version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [], shares: [],
       demandOptions: { proj: [...defaultProjects], proposer: [], ...structuredClone(defaultTaskOptions) },
       projectPresetsSeeded: true,
-      seq: { user: 1, profile: 1, task: 1, demand: 1 }
+      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1 }
     };
   }
 
@@ -86,8 +86,15 @@ export function openStore(directory) {
 
   const missingOptions = taskOptionKinds.filter(key => !Object.hasOwn(data.demandOptions ?? {}, key));
   const needsProjectPresets = data.projectPresetsSeeded !== true;
-  if (missingOptions.length || needsProjectPresets) {
+  const maxShareId = Array.isArray(data.shares)
+    ? data.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
+    : 0;
+  const needsShares = !Array.isArray(data.shares) || !Number.isSafeInteger(data.seq?.share) || data.seq.share <= maxShareId;
+  if (missingOptions.length || needsProjectPresets || needsShares) {
     update(db => {
+      if (!Array.isArray(db.shares)) db.shares = [];
+      const nextShareId = db.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
+      if (!Number.isSafeInteger(db.seq.share) || db.seq.share < nextShareId) db.seq.share = nextShareId;
       db.demandOptions ??= Object.fromEntries(demandOptionKinds.map(key => {
         const names = db.demands.map(row => typeof row[key] === 'string' ? row[key].trim() : '').filter(Boolean);
         return [key, [...new Set(names)]];

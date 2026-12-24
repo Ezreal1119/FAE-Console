@@ -117,6 +117,9 @@ const apiRoutes = new Map([
   ['/api/messages', 'GET'], ['/api/messages/read', 'POST'],
   ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/workspace/overview', 'GET'], ['/api/people/workload', 'GET'],
   ['/api/tasks/list', 'GET'], ['/api/tasks/board', 'GET'], ['/api/tasks/export', 'GET'],
+  ['/api/shares', 'GET'], ['/api/shares/detail', 'GET'],
+  ['/api/shares/create', 'POST'], ['/api/shares/update', 'POST'], ['/api/shares/delete', 'POST'],
+  ['/api/shares/attachments/delete', 'POST'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
@@ -356,6 +359,12 @@ function privateApi(url, session, body) {
     case '/api/workspace/overview': return records.workspaceOverview(session.user);
     case '/api/people/workload': return records.peopleWorkload(session.user);
     case '/api/tasks/list': return records.taskList(session.user, Object.fromEntries(url.searchParams));
+    case '/api/shares': return records.listShares(session.user, Object.fromEntries(url.searchParams));
+    case '/api/shares/detail': return records.shareDetail(session.user, url.searchParams.get('id'));
+    case '/api/shares/create': return records.createShare(session.user, body);
+    case '/api/shares/update': return records.updateShare(session.user, body);
+    case '/api/shares/delete': return records.deleteShare(session.user, body);
+    case '/api/shares/attachments/delete': return records.deleteShareAttachment(session.user, body);
     case '/api/tasks/board': return records.taskBoard(session.user);
     case '/api/tasks/export': return records.taskExport(session.user, Object.fromEntries(url.searchParams));
     case '/api/messages/read': return records.markMessagesRead(session.user, body);
@@ -389,7 +398,7 @@ function privateApi(url, session, body) {
   }
 }
 
-async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute) {
+async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute) {
   const path = url.pathname;
   if (path === '/api/version') {
     return sendJson(res, 200, { ok: true, version: appVersion });
@@ -425,6 +434,7 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
   if (attachmentRoute) return await download(res, records.attachmentForDownload(session.user, attachmentRoute[1], attachmentRoute[2]));
   if (demandAttachmentRoute) return await download(res, records.demandAttachmentForDownload(session.user, demandAttachmentRoute[1], demandAttachmentRoute[2]));
   if (projectAttachmentRoute) return await download(res, records.projectAttachmentForDownload(session.user, projectAttachmentRoute[1]));
+  if (shareAttachmentRoute) return await download(res, records.shareAttachmentForDownload(session.user, shareAttachmentRoute[1], shareAttachmentRoute[2]));
   if (path === '/api/admin/projects/export-template') {
     const workbook = await buildProjectExportWorkbook(records.projectExportData(session.user));
     res.writeHead(200, {
@@ -507,12 +517,13 @@ const server = createServer(async (req, res) => {
     const attachmentRoute = path.match(/^\/api\/attachments\/(\d+)(?:\/([a-f0-9-]{36}))?$/);
     const demandAttachmentRoute = path.match(/^\/api\/demand-attachments\/(\d+)\/([a-f0-9-]{36})$/);
     const projectAttachmentRoute = path.match(/^\/api\/(?:admin\/)?project-attachments\/([a-f0-9-]{36})$/);
-    const method = apiRoutes.get(path) || (attachmentRoute || demandAttachmentRoute || projectAttachmentRoute ? 'GET' : undefined);
+    const shareAttachmentRoute = path.match(/^\/api\/share-attachments\/(\d+)\/([a-f0-9-]{36})$/);
+    const method = apiRoutes.get(path) || (attachmentRoute || demandAttachmentRoute || projectAttachmentRoute || shareAttachmentRoute ? 'GET' : undefined);
     if (!method) throw new RequestError(404, '页面或接口不存在。');
     if (req.method !== method) throw new RequestError(405, '请求方法不受支持。');
     if (method === 'POST') checkOrigin(req);
 
-    await handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute);
+    await handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute);
   } catch (error) {
     if (res.destroyed) return;
     if (res.headersSent) return res.destroy();

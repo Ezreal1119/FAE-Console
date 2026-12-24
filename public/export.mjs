@@ -1,4 +1,4 @@
-export const attachmentLabels = { requirement: '需求文件', delivery: '交付文件', legacy: '历史附件' };
+export const attachmentLabels = { requirement: '需求文件', delivery: '交付文件', share: '附件', legacy: '历史附件' };
 
 const utf8 = new TextEncoder();
 const csvHeader = [

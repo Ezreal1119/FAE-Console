@@ -27,7 +27,7 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === '�
 const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范', shares: '经验分享' };
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
 const catalogTabs = [...Object.entries(catalogLabels).filter(([key]) => key !== 'project_manager'), ['workflow', '任务模板配置']];
@@ -42,10 +42,11 @@ const defaultFilters = {
   projectApprovalQuery: '', projectApprovalStatus: '', projectQuery: '', projectGap: '',
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
-  peopleQuery: '', peopleTeam: ''
+  peopleQuery: '', peopleTeam: '',
+  shareQuery: '', shareScope: 'all'
 };
 const listPageSize = 10;
-const firstListPages = { home: 1, tasks: 1, demands: 1, demandApprovals: 1, projectApprovals: 1, extensionApprovals: 1, messages: 1 };
+const firstListPages = { home: 1, tasks: 1, demands: 1, demandApprovals: 1, projectApprovals: 1, extensionApprovals: 1, messages: 1, shares: 1 };
 const state = {
   user: null, tasks: [], demands: [], profiles: [], accounts: [], messages: [], unreadMessages: 0, projectApplications: [], taskExtensions: [],
   page: 'home', mode: 'login', approvalTab: 'demands',
@@ -61,7 +62,7 @@ const state = {
   projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '',
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
-  loadWarnings: [], workspace: null, overview: null, taskList: null, board: null, workload: {}, approvals: null
+  loadWarnings: [], workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -73,6 +74,7 @@ let guidelinesLoad;
 let guidelinesReachedEnd = false;
 let refreshVersion = 0;
 let taskSearchTimer;
+let shareSearchTimer;
 let pageRefreshTimer;
 const resourceCache = new Map();
 const taskDetailsCache = new Map();
@@ -562,6 +564,10 @@ function invalidateWrite(url, body) {
     return;
   }
   if (['/api/tasks/history', '/api/tasks/exceptions', '/api/tasks/comments', '/api/tasks/plan-preview'].includes(url)) return;
+  if (url.startsWith('/api/shares')) {
+    invalidateResources('shares');
+    return;
+  }
   if (url.startsWith('/api/tasks/') || url.startsWith('/api/demands/') || url.startsWith('/api/admin/') || url === '/api/db') {
     invalidateResources('tasks', 'workspace', 'overview', 'board', 'workload', 'badges', 'messages', 'demands',
       'projectApplications', 'myProjectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
@@ -572,12 +578,13 @@ function invalidateWrite(url, body) {
 
 function resetPageData() {
   clearTimeout(taskSearchTimer);
+  clearTimeout(shareSearchTimer);
   clearTimeout(pageRefreshTimer);
   refreshVersion++;
   resourceCache.clear();
   taskDetailsCache.clear();
   demandDetailsCache.clear();
-  Object.assign(state, { workspace: null, overview: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
+  Object.assign(state, { workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
     projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '' });
 }
 
@@ -618,6 +625,14 @@ function currentPageRequests(force) {
       return [[field, '审核', read(field, approvalSource(field))]];
     }
     case 'messages': return [['messages', '消息', read('messages', '/api/messages')]];
+    case 'shares': {
+      const params = new URLSearchParams({
+        q: state.filters.shareQuery.trim().slice(0, 200),
+        scope: state.filters.shareScope === 'mine' ? 'mine' : 'all',
+        page: state.listPages.shares
+      });
+      return [['shareList', '经验分享', read('shares:' + params, '/api/shares?' + params)]];
+    }
     case 'people': return [
       ['profiles', '人员档案', records('profiles')],
       ['workload', '人员工作量', read('workload', '/api/people/workload')],
@@ -677,6 +692,10 @@ async function loadPageData({ force = false, partial = false } = {}) {
       case 'overview':
         state.overview = value;
         break;
+      case 'shareList':
+        state.shareList = value;
+        state.listPages.shares = value.page;
+        break;
       case 'taskLink': break;
       case 'profiles': state[field] = [...value.data]; break;
       case 'demands':
@@ -699,6 +718,8 @@ async function loadPageData({ force = false, partial = false } = {}) {
     syncTaskFilters();
     refreshTaskQuickFilterBar();
     updatePagedList('tasks');
+  } else if (partial && !state.loadWarnings.length && page === 'shares' && $('#share-list')) {
+    renderShareList();
   } else render();
 }
 
@@ -720,6 +741,7 @@ async function openPage(force = false) {
 
 function refresh() {
   clearTimeout(taskSearchTimer);
+  clearTimeout(shareSearchTimer);
   demandDetailsCache.clear();
   taskDetailsCache.clear();
   for (const key of resourceCache.keys()) {
@@ -3062,8 +3084,124 @@ function openGuidelinesNotice() {
   void loadGuidelines();
 }
 
+function shareAttachmentUrl(shareId, fileId) {
+  return '/api/share-attachments/' + encodeURIComponent(shareId) + '/' + encodeURIComponent(fileId);
+}
+function shareTimeLabel(share) {
+  const created = attachmentUploadTime(share.created_at);
+  if (share.updated_at && share.updated_at !== share.created_at) {
+    return created + ' · 更新于 ' + attachmentUploadTime(share.updated_at);
+  }
+  return created;
+}
+function shareFileLinks(share, { manage = false } = {}) {
+  const files = share.files ?? [];
+  if (!files.length) return '<p class="muted">暂无附件。</p>';
+  return `<ul class="share-files">${files.map(file => `<li class="share-file">
+    <a class="link" href="${shareAttachmentUrl(share.id, file.id)}" download>${text(file.name)}</a>
+    ${manage ? action('删除', 'share-file-delete', JSON.stringify([share.id, file.id]), 'link danger') : ''}
+  </li>`).join('')}</ul>`;
+}
+function shareCards(items) {
+  if (!items.length) return `<p class="empty">${state.filters.shareQuery || state.filters.shareScope === 'mine' ? '没有匹配的经验分享。' : '还没有经验分享，点击右上角即可发布第一条。'}</p>`;
+  return `<div class="share-list" id="share-cards">${items.map(share => `<article class="share-card">
+    <h3>${action(share.title, 'share-detail', share.id, 'link share-title')}</h3>
+    <div class="share-card-meta">
+      <span>${shown(share.author_name)}</span>
+      <span>${text(shareTimeLabel(share))}</span>
+      <span>${share.file_count ? share.file_count + ' 个附件' : '无附件'}</span>
+    </div>
+    <p>${shown(share.excerpt)}</p>
+  </article>`).join('')}</div>`;
+}
+function sharePagination(list) {
+  const total = list?.total ?? 0;
+  const page = list?.page ?? 1;
+  const lastPage = Math.max(1, Math.ceil(total / listPageSize));
+  return {
+    countLabel: total + ' 条',
+    pageLabel: `第 ${page} / ${lastPage} 页`,
+    previousDisabled: page <= 1,
+    nextDisabled: page >= lastPage,
+    paginationHidden: lastPage <= 1
+  };
+}
+function shareListBody() {
+  const list = state.shareList;
+  const page = sharePagination(list);
+  const pagination = `<nav id="share-pagination" class="pagination" aria-label="经验分享分页"${page.paginationHidden ? ' hidden' : ''}>
+    <button type="button" class="button" data-list-step="-1"${page.previousDisabled ? ' disabled' : ''}>上一页</button>
+    <span class="muted text-small" data-page-label>${page.pageLabel}</span>
+    <button type="button" class="button" data-list-step="1"${page.nextDisabled ? ' disabled' : ''}>下一页</button>
+  </nav>`;
+  return shareCards(list?.items ?? []) + pagination;
+}
+function renderShareList() {
+  const host = $('#share-list');
+  if (!host) return;
+  host.innerHTML = shareListBody();
+  const count = $('#share-count');
+  if (count) count.textContent = sharePagination(state.shareList).countLabel;
+}
+function sharesPage() {
+  const toolbar = `<div class="toolbar">${search('shareQuery', '搜索标题、内容、分享人或文件名')}
+    <select aria-label="分享范围" data-filter="shareScope">${option('all', state.filters.shareScope, '全部经验')}${option('mine', state.filters.shareScope, '我分享的')}</select>
+  </div>`;
+  return heading(PAGE_TITLES.shares, '谁都可以发布经验，之后可按标题、内容、分享人或文件名检索查看。',
+    action('刷新', 'refresh') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
+    panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
+      `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`);
+}
+function shareForm(share) {
+  const editing = Boolean(share);
+  const existing = editing && share.files?.length
+    ? `<div class="detail-item"><strong>已有附件</strong>${shareFileLinks(share, { manage: true })}</div>` : '';
+  const form = modalForm(editing ? '编辑经验分享' : '发布经验分享',
+    editing ? '可修改标题和内容，并继续补充附件。' : '标题和内容必填，附件选填。发布后所有人都可以检索查看。',
+    field('标题（必填）', 'title', share?.title ?? '', 'required maxlength="120"') +
+    `<label>内容（必填）<textarea name="body" rows="8" maxlength="20000" required>${text(share?.body ?? '')}</textarea></label>` +
+    existing + taskFileField('share') + uploadProgress,
+    async values => {
+      const session = state.user;
+      const files = await upload('share');
+      if (state.user !== session || !dialog.open || !dialog.contains(form)) return false;
+      const payload = { title: values.title, body: values.body, files };
+      const result = editing
+        ? await post('/api/shares/update', { id: share.id, ...payload })
+        : await post('/api/shares/create', payload);
+      toast(editing ? '经验分享已更新。' : '经验分享已发布。');
+      if (state.page === 'shares') void loadPageData({ force: true });
+      if (dialog.open && dialog.contains(form)) void openShareDetail(result.share.id);
+      return false;
+    }, { submit: editing ? '保存' : '发布' });
+  const filePicker = bindTaskFilePicker(form);
+  const upload = bindFileUploads(form, () => filePicker.files());
+}
+async function openShareDetail(id) {
+  const session = state.user;
+  const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
+  if (state.user !== session) return;
+  const manage = share.can_edit
+    ? action('编辑', 'share-edit', share.id) + action('删除', 'share-delete', share.id, 'button danger')
+    : '';
+  modal(share.title, shown(share.author_name) + ' · ' + shareTimeLabel(share),
+    `<div class="stack">
+      <div class="share-detail-body">${shown(share.body)}</div>
+      <div class="detail-item"><strong>附件</strong>${shareFileLinks(share, { manage: share.can_edit })}</div>
+      ${manage ? `<div class="dialog-actions">${manage}</div>` : ''}
+    </div>`);
+}
+function confirmDeleteShare(id) {
+  confirmDelete('删除经验分享', '确定删除这条经验分享？附件也会一并删除。', async () => {
+    await post('/api/shares/delete', { id });
+    toast('经验分享已删除。');
+    if (dialog.open) dialog.close();
+    if (state.page === 'shares') void loadPageData({ force: true });
+  });
+}
+
 const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage, workflowEditor: workflowEditorPage,
-  people: peoplePage, board: boardPage, guidelines: guidelinesPage };
+  people: peoplePage, board: boardPage, guidelines: guidelinesPage, shares: sharesPage };
 function render() {
   if (!state.user) return;
   const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page === 'workflowEditor' ? 'demandCatalog' : state.page;
@@ -3097,6 +3235,7 @@ function navigate(page) {
   state.projectStageTab = null;
   state.page = page;
   clearTimeout(taskSearchTimer);
+  clearTimeout(shareSearchTimer);
   state.loadWarnings = [];
   if (!projectPages.includes(page) && page !== 'demandCatalog') render();
   void openPage();
@@ -6257,6 +6396,20 @@ async function copyRecordCode(button) {
 
 const actions = {
   go: navigate, close: () => dialog.close(), refresh,
+  'share-new': () => shareForm(),
+  'share-detail': id => openShareDetail(id),
+  'share-edit': async id => {
+    const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
+    shareForm(share);
+  },
+  'share-delete': id => confirmDeleteShare(id),
+  'share-file-delete': async id => {
+    const [shareId, fileId] = JSON.parse(id);
+    const result = await post('/api/shares/attachments/delete', { shareId, fileId });
+    toast('附件已删除。');
+    if (state.page === 'shares') void loadPageData({ force: true });
+    if (dialog.open) void openShareDetail(result.share.id);
+  },
   'overview-go': id => {
     const [target, value] = String(id).split(':');
     if (target === 'tasks') {
@@ -6623,6 +6776,20 @@ document.addEventListener('click', async event => {
   if (button.dataset.page) return navigate(button.dataset.page);
   if (state.user && state.page === 'tasks' && Object.hasOwn(taskSortDefaults, button.dataset.taskSort)) return toggleTaskSort(button);
   const activeKey = activePagedListKey();
+  if (button.dataset.listStep && state.user && state.page === 'shares') {
+    const hadFocus = document.activeElement === button;
+    state.listPages.shares += Number(button.dataset.listStep);
+    clearTimeout(shareSearchTimer);
+    button.disabled = true;
+    await loadPageData({ partial: true });
+    button.disabled = false;
+    if (hadFocus && state.page === 'shares') {
+      const pager = $('#share-pagination');
+      (pager?.querySelector('[data-list-step="' + button.dataset.listStep + '"]:not(:disabled)')
+        ?? pager?.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (button.dataset.listStep && state.user && activeKey) {
     const hadFocus = document.activeElement === button;
     state.listPages[activeKey] += Number(button.dataset.listStep);
@@ -6669,6 +6836,12 @@ function updateFilter(event) {
       if (key === 'taskQuery') taskSearchTimer = setTimeout(() => void loadPageData({ partial: true }), 250);
       else void loadPageData({ partial: true });
     } else updatePagedList(activeKey);
+  } else if (state.page === 'shares') {
+    state.listPages.shares = 1;
+    clearTimeout(shareSearchTimer);
+    refreshVersion++;
+    if (key === 'shareQuery') shareSearchTimer = setTimeout(() => void loadPageData({ partial: true }), 250);
+    else void loadPageData({ partial: true });
   } else if (state.page === 'projects' && $('#project-rows')) {
     const projects = filteredProjects();
     $('#project-rows').innerHTML = projectRows(projects) || emptyRow(projectHeaders.length, projectListEmpty());
@@ -6682,7 +6855,7 @@ content.addEventListener('input', event => {
   if (!event.isComposing && !event.target.matches('select')) updateFilter(event);
 });
 content.addEventListener('compositionend', event => {
-  if (event.target.matches('[data-filter=taskQuery]')) updateFilter(event);
+  if (event.target.matches('[data-filter=taskQuery], [data-filter=shareQuery]')) updateFilter(event);
   const field = event.target.closest('[data-wf-field]');
   if (field) updateWorkflowField(field);
 });
@@ -6695,9 +6868,16 @@ content.addEventListener('change', event => {
   if (field) updateWorkflowField(field);
 });
 content.addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-filter=taskQuery]')) return;
-  clearTimeout(taskSearchTimer);
-  void loadPageData({ partial: true });
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.target.matches('[data-filter=taskQuery]')) {
+    clearTimeout(taskSearchTimer);
+    void loadPageData({ partial: true });
+    return;
+  }
+  if (event.target.matches('[data-filter=shareQuery]')) {
+    clearTimeout(shareSearchTimer);
+    void loadPageData({ partial: true });
+  }
 });
 content.addEventListener('click', event => {
   const tab = event.target.closest('[data-project-stage-tab]');

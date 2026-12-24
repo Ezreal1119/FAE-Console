@@ -511,6 +511,15 @@ tr:last-child td { border-bottom: 0; }
   opacity: 0;
 }
 .custom-select-option[aria-selected="true"] .custom-select-check { opacity: 1; }
+.share-list { display: grid; gap: 12px; }
+.share-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--page); }
+.share-card h3 { margin: 0 0 8px; font-size: 1.02rem; line-height: 1.4; }
+.share-title { font-weight: 700; }
+.share-card-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: .84rem; margin-bottom: 8px; }
+.share-card p { margin: 0; color: var(--ink); line-height: 1.55; overflow-wrap: anywhere; }
+.share-detail-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.share-files { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.share-file { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .pagination .button:disabled { cursor: default; background: var(--surface); }
 .pagination [data-page-label] { font-variant-numeric: tabular-nums; }
