@@ -43,7 +43,7 @@ const defaultFilters = {
   extensionApprovalQuery: '', extensionApprovalStatus: '',
   messageQuery: '', messageCategory: '',
   peopleQuery: '', peopleTeam: '',
-  shareQuery: '', shareScope: 'all'
+  shareQuery: '', shareScope: 'all', shareTag: '', shareSort: 'latest'
 };
 const listPageSize = 10;
 const firstListPages = { home: 1, tasks: 1, demands: 1, demandApprovals: 1, projectApprovals: 1, extensionApprovals: 1, messages: 1, shares: 1 };
@@ -628,7 +628,9 @@ function currentPageRequests(force) {
     case 'shares': {
       const params = new URLSearchParams({
         q: state.filters.shareQuery.trim().slice(0, 200),
-        scope: state.filters.shareScope === 'mine' ? 'mine' : 'all',
+        scope: ['mine', 'favorites'].includes(state.filters.shareScope) ? state.filters.shareScope : 'all',
+        tag: state.filters.shareTag,
+        sort: ['likes', 'favorites'].includes(state.filters.shareSort) ? state.filters.shareSort : 'latest',
         page: state.listPages.shares
       });
       return [['shareList', '经验分享', read('shares:' + params, '/api/shares?' + params)]];
@@ -3102,8 +3104,21 @@ function shareFileLinks(share, { manage = false } = {}) {
     ${manage ? action('删除', 'share-file-delete', JSON.stringify([share.id, file.id]), 'link danger') : ''}
   </li>`).join('')}</ul>`;
 }
+function shareTagChips(tags, { filter = false } = {}) {
+  if (!tags?.length) return '';
+  return `<div class="share-tag-list">${tags.map(tag => filter
+    ? `<button type="button" class="share-tag${String(state.filters.shareTag) === String(tag.id) ? ' active' : ''}" data-action="share-tag-filter" data-id="${text(tag.id)}">${text(tag.name)}</button>`
+    : `<span class="share-tag">${text(tag.name)}</span>`).join('')}</div>`;
+}
+function shareEngageBar(share) {
+  return `<div class="share-engage">
+    <button type="button" class="button${share.liked ? ' active' : ''}" data-action="share-like" data-id="${text(share.id)}">${share.liked ? '已赞' : '点赞'} ${share.like_count ?? 0}</button>
+    <button type="button" class="button${share.favorited ? ' active' : ''}" data-action="share-favorite" data-id="${text(share.id)}">${share.favorited ? '已收藏' : '收藏'} ${share.favorite_count ?? 0}</button>
+  </div>`;
+}
 function shareCards(items) {
-  if (!items.length) return `<p class="empty">${state.filters.shareQuery || state.filters.shareScope === 'mine' ? '没有匹配的经验分享。' : '还没有经验分享，点击右上角即可发布第一条。'}</p>`;
+  const filtered = state.filters.shareQuery || state.filters.shareTag || ['mine', 'favorites'].includes(state.filters.shareScope);
+  if (!items.length) return `<p class="empty">${filtered ? '没有匹配的经验分享。' : '还没有经验分享，点击右上角即可发布第一条。'}</p>`;
   return `<div class="share-list" id="share-cards">${items.map(share => `<article class="share-card">
     <h3>${action(share.title, 'share-detail', share.id, 'link share-title')}</h3>
     <div class="share-card-meta">
@@ -3111,7 +3126,9 @@ function shareCards(items) {
       <span>${text(shareTimeLabel(share))}</span>
       <span>${share.file_count ? share.file_count + ' 个附件' : '无附件'}</span>
     </div>
+    ${shareTagChips(share.tags)}
     <p>${shown(share.excerpt)}</p>
+    ${shareEngageBar(share)}
   </article>`).join('')}</div>`;
 }
 function sharePagination(list) {
@@ -3136,36 +3153,70 @@ function shareListBody() {
   </nav>`;
   return shareCards(list?.items ?? []) + pagination;
 }
+function shareTagPanel() {
+  const tags = state.shareList?.tags ?? [];
+  const items = tags.length ? tags.map(tag => `<div class="share-tag-row">
+    <button type="button" class="share-tag${String(state.filters.shareTag) === String(tag.id) ? ' active' : ''}" data-action="share-tag-filter" data-id="${text(tag.id)}">${text(tag.name)}<span class="muted text-small">${tag.usage_count}</span></button>
+    ${tag.can_delete ? action('删除', 'share-tag-delete', tag.id, 'link danger') : ''}
+  </div>`).join('') : '<p class="muted text-small">还没有标签，可在下方新增。</p>';
+  return `<div class="share-tag-list" id="share-tag-items">${items}</div>
+    <form id="share-tag-form" class="share-tag-form">
+      <input name="name" maxlength="20" placeholder="新增标签" aria-label="新增标签" required>
+      <button type="submit" class="button">添加</button>
+    </form>`;
+}
 function renderShareList() {
   const host = $('#share-list');
   if (!host) return;
   host.innerHTML = shareListBody();
   const count = $('#share-count');
   if (count) count.textContent = sharePagination(state.shareList).countLabel;
+  document.querySelectorAll('[data-action="share-tag-filter"]').forEach(button => {
+    button.classList.toggle('active', String(state.filters.shareTag) === String(button.dataset.id));
+  });
 }
 function sharesPage() {
-  const toolbar = `<div class="toolbar">${search('shareQuery', '搜索标题、内容、分享人或文件名')}
-    <select aria-label="分享范围" data-filter="shareScope">${option('all', state.filters.shareScope, '全部经验')}${option('mine', state.filters.shareScope, '我分享的')}</select>
+  const toolbar = `<div class="toolbar">${search('shareQuery', '搜索标题、内容、分享人、标签或文件名')}
+    <select aria-label="分享范围" data-filter="shareScope">${option('all', state.filters.shareScope, '全部经验')}${option('mine', state.filters.shareScope, '我分享的')}${option('favorites', state.filters.shareScope, '我的收藏')}</select>
+    <select aria-label="分享排序" data-filter="shareSort">${option('latest', state.filters.shareSort, '最新')}${option('likes', state.filters.shareSort, '最多赞')}${option('favorites', state.filters.shareSort, '最多收藏')}</select>
+    <select aria-label="按标签筛选" data-filter="shareTag">${option('', state.filters.shareTag, '全部标签')}${(state.shareList?.tags ?? []).map(tag => option(String(tag.id), String(state.filters.shareTag), tag.name)).join('')}</select>
   </div>`;
-  return heading(PAGE_TITLES.shares, '谁都可以发布经验，之后可按标题、内容、分享人或文件名检索查看。',
+  return heading(PAGE_TITLES.shares, '谁都可以发布经验，之后可按标题、内容、标签、分享人或文件名检索查看。',
     action('刷新', 'refresh') + action('＋ 发布经验', 'share-new', '', 'button primary')) +
-    panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
-      `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`);
+    `<div class="share-layout">
+      ${panel('经验列表', toolbar + `<div id="share-list">${shareListBody()}</div>`,
+        `<span id="share-count" class="muted text-small">${sharePagination(state.shareList).countLabel}</span>`)}
+      <aside class="panel share-tags-panel" id="share-tags"><header class="panel-header"><h2>标签</h2></header>${shareTagPanel()}</aside>
+    </div>`;
+}
+function shareTagPicker(selected = []) {
+  const tags = state.shareList?.tags ?? [];
+  if (!tags.length) return '<p class="muted text-small">还没有标签，可先在右侧标签列表新增。</p>';
+  const chosen = new Set(selected.map(String));
+  return `<fieldset class="share-tag-picker"><legend>标签（选填，最多 8 个）</legend>
+    ${tags.map(tag => `<label class="share-tag-choice"><input type="checkbox" name="tag_ids" value="${text(tag.id)}"${chosen.has(String(tag.id)) ? ' checked' : ''}>${text(tag.name)}</label>`).join('')}
+  </fieldset>`;
+}
+function selectedShareTagIds(form) {
+  return [...form.querySelectorAll('input[name="tag_ids"]:checked')].map(input => Number(input.value));
 }
 function shareForm(share) {
   const editing = Boolean(share);
   const existing = editing && share.files?.length
     ? `<div class="detail-item"><strong>已有附件</strong>${shareFileLinks(share, { manage: true })}</div>` : '';
   const form = modalForm(editing ? '编辑经验分享' : '发布经验分享',
-    editing ? '可修改标题和内容，并继续补充附件。' : '标题和内容必填，附件选填。发布后所有人都可以检索查看。',
+    editing ? '可修改标题、内容、标签，并继续补充附件。' : '标题和内容必填，标签和附件选填。发布后所有人都可以检索查看。',
     field('标题（必填）', 'title', share?.title ?? '', 'required maxlength="120"') +
     `<label>内容（必填）<textarea name="body" rows="8" maxlength="20000" required>${text(share?.body ?? '')}</textarea></label>` +
+    shareTagPicker(share?.tags?.map(tag => tag.id) ?? []) +
     existing + taskFileField('share') + uploadProgress,
     async values => {
       const session = state.user;
+      const tagIds = selectedShareTagIds(form);
+      if (tagIds.length > 8) throw new Error('每条分享最多选择 8 个标签。');
       const files = await upload('share');
       if (state.user !== session || !dialog.open || !dialog.contains(form)) return false;
-      const payload = { title: values.title, body: values.body, files };
+      const payload = { title: values.title, body: values.body, files, tag_ids: tagIds };
       const result = editing
         ? await post('/api/shares/update', { id: share.id, ...payload })
         : await post('/api/shares/create', payload);
@@ -3186,6 +3237,8 @@ async function openShareDetail(id) {
     : '';
   modal(share.title, shown(share.author_name) + ' · ' + shareTimeLabel(share),
     `<div class="stack">
+      ${shareTagChips(share.tags)}
+      ${shareEngageBar(share)}
       <div class="share-detail-body">${shown(share.body)}</div>
       <div class="detail-item"><strong>附件</strong>${shareFileLinks(share, { manage: share.can_edit })}</div>
       ${manage ? `<div class="dialog-actions">${manage}</div>` : ''}
@@ -6410,6 +6463,34 @@ const actions = {
     if (state.page === 'shares') void loadPageData({ force: true });
     if (dialog.open) void openShareDetail(result.share.id);
   },
+  'share-tag-filter': id => {
+    state.filters.shareTag = String(state.filters.shareTag) === String(id) ? '' : String(id);
+    state.listPages.shares = 1;
+    return loadPageData({ force: true });
+  },
+  'share-tag-delete': id => {
+    const tag = (state.shareList?.tags ?? []).find(item => String(item.id) === String(id));
+    if (!tag) return;
+    const message = tag.usage_count
+      ? `有 ${tag.usage_count} 条分享正在使用「${tag.name}」，删除后会从这些分享中移除。`
+      : `确定删除标签「${tag.name}」？`;
+    confirmDelete('删除标签', message, async () => {
+      await post('/api/shares/tags/delete', { id: tag.id, force: true });
+      if (String(state.filters.shareTag) === String(tag.id)) state.filters.shareTag = '';
+      toast('标签已删除。');
+      if (state.page === 'shares') void loadPageData({ force: true });
+    });
+  },
+  'share-like': async id => {
+    const result = await post('/api/shares/like', { id });
+    if (state.page === 'shares') await loadPageData({ force: true });
+    if (dialog.open) void openShareDetail(result.share.id);
+  },
+  'share-favorite': async id => {
+    const result = await post('/api/shares/favorite', { id });
+    if (state.page === 'shares') await loadPageData({ force: true });
+    if (dialog.open) void openShareDetail(result.share.id);
+  },
   'overview-go': id => {
     const [target, value] = String(id).split(':');
     if (target === 'tasks') {
@@ -6944,6 +7025,23 @@ content.addEventListener('keydown', event => {
 });
 content.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id === 'share-tag-form') {
+    event.preventDefault();
+    const input = form.elements.name;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try {
+      await post('/api/shares/tags', { name: input.value });
+      toast('标签已添加。');
+      if (state.page === 'shares') await loadPageData({ force: true });
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+    return;
+  }
   if (form.id !== 'project-stage-form') return;
   event.preventDefault();
   const submit = form.querySelector('button[type="submit"]');

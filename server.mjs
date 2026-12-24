@@ -120,6 +120,8 @@ const apiRoutes = new Map([
   ['/api/shares', 'GET'], ['/api/shares/detail', 'GET'],
   ['/api/shares/create', 'POST'], ['/api/shares/update', 'POST'], ['/api/shares/delete', 'POST'],
   ['/api/shares/attachments/delete', 'POST'],
+  ['/api/shares/tags', 'POST'], ['/api/shares/tags/delete', 'POST'],
+  ['/api/shares/like', 'POST'], ['/api/shares/favorite', 'POST'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
@@ -365,6 +367,10 @@ function privateApi(url, session, body) {
     case '/api/shares/update': return records.updateShare(session.user, body);
     case '/api/shares/delete': return records.deleteShare(session.user, body);
     case '/api/shares/attachments/delete': return records.deleteShareAttachment(session.user, body);
+    case '/api/shares/tags': return records.createShareTag(session.user, body);
+    case '/api/shares/tags/delete': return records.deleteShareTag(session.user, body);
+    case '/api/shares/like': return records.toggleShareLike(session.user, body);
+    case '/api/shares/favorite': return records.toggleShareFavorite(session.user, body);
     case '/api/tasks/board': return records.taskBoard(session.user);
     case '/api/tasks/export': return records.taskExport(session.user, Object.fromEntries(url.searchParams));
     case '/api/messages/read': return records.markMessagesRead(session.user, body);

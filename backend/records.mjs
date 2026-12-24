@@ -1724,15 +1724,86 @@ export function insertHistoricalTask(db, admin, member, fields) {
 const shareTitleMax = 120;
 const shareBodyMax = 20000;
 const shareQueryMax = 200;
+const shareTagNameMax = 20;
+const shareTagLimit = 80;
+const shareTagsPerShare = 8;
+const shareSorts = new Set(['latest', 'likes', 'favorites']);
 
 function shareRows(db) {
   return Array.isArray(db.shares) ? db.shares : [];
+}
+
+function shareTagRows(db) {
+  return Array.isArray(db.shareTags) ? db.shareTags : [];
 }
 
 function ensureShares(db) {
   if (!Array.isArray(db.shares)) db.shares = [];
   if (!Number.isSafeInteger(db.seq.share) || db.seq.share < 1) db.seq.share = 1;
   return db.shares;
+}
+
+function ensureShareTags(db) {
+  if (!Array.isArray(db.shareTags)) db.shareTags = [];
+  if (!Number.isSafeInteger(db.seq.shareTag) || db.seq.shareTag < 1) db.seq.shareTag = 1;
+  return db.shareTags;
+}
+
+function shareIdList(value) {
+  return Array.isArray(value) ? value.filter(id => Number.isSafeInteger(id) && id > 0) : [];
+}
+
+function ensureShareSocial(share) {
+  share.tag_ids = shareIdList(share.tag_ids);
+  share.liked_by = shareIdList(share.liked_by);
+  share.favorited_by = shareIdList(share.favorited_by);
+  return share;
+}
+
+function shareTagName(value) {
+  const name = optionalText(value, shareTagNameMax)?.replace(/\s+/g, ' ');
+  if (!name) throw new RequestError(400, '请填写标签名称。');
+  return name;
+}
+
+function shareTagKey(name) {
+  return name.normalize('NFKC').toLowerCase();
+}
+
+function canDeleteShareTag(user, tag) {
+  return tag.creator_id === user.id || isPrimaryAdmin(user);
+}
+
+function publicShareTag(db, user, tag) {
+  return {
+    id: tag.id,
+    name: tag.name,
+    creator_id: tag.creator_id,
+    usage_count: shareRows(db).filter(share => shareIdList(share.tag_ids).includes(tag.id)).length,
+    can_delete: canDeleteShareTag(user, tag)
+  };
+}
+
+function resolveShareTagIds(db, tagIds) {
+  if (tagIds == null) return [];
+  if (!Array.isArray(tagIds) || tagIds.length > shareTagsPerShare) {
+    throw new RequestError(400, '每条分享最多选择 8 个标签。');
+  }
+  const ids = [];
+  for (const value of tagIds) {
+    const id = recordId(value);
+    if (ids.includes(id)) continue;
+    if (!shareTagRows(db).some(tag => tag.id === id)) throw new RequestError(400, '所选标签不存在，请刷新后重试。');
+    ids.push(id);
+  }
+  return ids;
+}
+
+function toggleShareUser(list, userId) {
+  const index = list.indexOf(userId);
+  if (index >= 0) list.splice(index, 1);
+  else list.push(userId);
+  return index < 0;
 }
 
 function shareAttachments(db, shareId) {
@@ -1757,6 +1828,11 @@ function publicShare(db, user, share, { detail = false } = {}) {
   const files = shareAttachments(db, share.id).map(file => ({
     id: file.id, name: file.name, size: file.size, created_at: file.created_at, uploaded_by: file.uploaded_by
   }));
+  const tagIds = shareIdList(share.tag_ids);
+  const likedBy = shareIdList(share.liked_by);
+  const favoritedBy = shareIdList(share.favorited_by);
+  const tags = tagIds.map(id => shareTagRows(db).find(tag => tag.id === id)).filter(Boolean)
+    .map(tag => ({ id: tag.id, name: tag.name }));
   return {
     id: share.id,
     title: share.title,
@@ -1768,6 +1844,11 @@ function publicShare(db, user, share, { detail = false } = {}) {
     updated_at: share.updated_at,
     file_count: files.length,
     files: detail ? files : files.map(file => ({ id: file.id, name: file.name })),
+    tags,
+    like_count: likedBy.length,
+    liked: likedBy.includes(user.id),
+    favorite_count: favoritedBy.length,
+    favorited: favoritedBy.includes(user.id),
     can_edit: canManageShare(user, share)
   };
 }
@@ -1775,11 +1856,32 @@ function publicShare(db, user, share, { detail = false } = {}) {
 function shareSearchText(db, share) {
   const files = shareAttachments(db, share.id);
   const author = shareAuthorName(db, share);
+  const tags = shareIdList(share.tag_ids).map(id => shareTagRows(db).find(tag => tag.id === id)?.name).filter(Boolean);
   return [
     share.title, share.body, author, share.author_name,
     ...files.map(file => file.name),
-    pinyinSearchText(share.title), pinyinSearchText(author)
+    ...tags,
+    pinyinSearchText(share.title), pinyinSearchText(author),
+    ...tags.map(name => pinyinSearchText(name))
   ].filter(Boolean).join('\n').toLowerCase();
+}
+
+function shareListCatalog(db, user) {
+  return shareTagRows(db)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.id - b.id)
+    .map(tag => publicShareTag(db, user, tag));
+}
+
+function compareShares(sort) {
+  const latest = (a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')) || b.id - a.id;
+  if (sort === 'likes') {
+    return (a, b) => shareIdList(b.liked_by).length - shareIdList(a.liked_by).length || latest(a, b);
+  }
+  if (sort === 'favorites') {
+    return (a, b) => shareIdList(b.favorited_by).length - shareIdList(a.favorited_by).length || latest(a, b);
+  }
+  return latest;
 }
 
 function requireShareText(value, maximum, emptyMessage) {
@@ -5020,13 +5122,17 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     listShares(user, params = {}) {
       const db = store.read();
       const query = String(params.q ?? '').trim().slice(0, shareQueryMax).toLowerCase();
-      const scope = params.scope === 'mine' ? 'mine' : 'all';
+      const scope = params.scope === 'mine' || params.scope === 'favorites' ? params.scope : 'all';
+      const sort = shareSorts.has(params.sort) ? params.sort : 'latest';
+      const tagId = params.tag ? recordId(params.tag) : null;
       const rows = shareRows(db)
         .filter(share => scope !== 'mine' || share.author_id === user.id)
+        .filter(share => scope !== 'favorites' || shareIdList(share.favorited_by).includes(user.id))
+        .filter(share => tagId == null || shareIdList(share.tag_ids).includes(tagId))
         .filter(share => !query || shareSearchText(db, share).includes(query))
-        .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')) || b.id - a.id);
+        .sort(compareShares(sort));
       const page = pageOf(rows, params.page);
-      return { ...page, items: page.items.map(share => publicShare(db, user, share)) };
+      return { ...page, items: page.items.map(share => publicShare(db, user, share)), tags: shareListCatalog(db, user), sort };
     },
 
     shareDetail(user, shareId) {
@@ -5037,7 +5143,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { share: publicShare(db, user, share, { detail: true }) };
     },
 
-    createShare(user, { title, body, files } = {}) {
+    createShare(user, { title, body, files, tag_ids } = {}) {
       const share = store.update(db => {
         const rows = ensureShares(db);
         const row = {
@@ -5046,6 +5152,9 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           body: requireShareText(body, shareBodyMax, '请填写分享内容。'),
           author_id: user.id,
           author_name: displayName(db, user),
+          tag_ids: resolveShareTagIds(db, tag_ids),
+          liked_by: [],
+          favorited_by: [],
           created_at: now(),
           updated_at: now()
         };
@@ -5057,14 +5166,15 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { share: publicShare(store.read(), user, share, { detail: true }) };
     },
 
-    updateShare(user, { id, title, body, files } = {}) {
+    updateShare(user, { id, title, body, files, tag_ids } = {}) {
       const shareId = recordId(id);
       const share = store.update(db => {
-        const row = ensureShares(db).find(item => item.id === shareId);
-        if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        const row = ensureShareSocial(ensureShares(db).find(item => item.id === shareId) ?? {});
+        if (!row.id) throw new RequestError(404, '未找到这条经验分享。');
         if (!canManageShare(user, row)) throw new RequestError(403, '只能修改自己发布的经验分享。');
         row.title = requireShareText(title, shareTitleMax, '请填写分享标题。');
         row.body = requireShareText(body, shareBodyMax, '请填写分享内容。');
+        if (tag_ids !== undefined) row.tag_ids = resolveShareTagIds(db, tag_ids);
         row.updated_at = now();
         bindAttachments(db, user, row, 'share', files ?? [], { targetKey: 'share_id' });
         return row;
@@ -5094,6 +5204,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const share = store.update(db => {
         const row = ensureShares(db).find(item => item.id === id);
         if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        ensureShareSocial(row);
         if (!canManageShare(user, row)) throw new RequestError(403, '只能删除自己分享里的文件。');
         const file = shareAttachments(db, id).find(item => item.id === fileId);
         if (!file) throw new RequestError(404, '未找到这份分享文件。');
@@ -5113,6 +5224,71 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const file = shareAttachments(db, id).find(row => row.id === fileId);
       if (!file) throw new RequestError(404, '这条分享没有这份可下载的文件。');
       return file;
+    },
+
+    createShareTag(user, { name } = {}) {
+      const tag = store.update(db => {
+        const tags = ensureShareTags(db);
+        if (tags.length >= shareTagLimit) throw new RequestError(400, '标签数量已达上限。');
+        const label = shareTagName(name);
+        const key = shareTagKey(label);
+        if (tags.some(row => shareTagKey(row.name) === key)) throw new RequestError(409, '这个标签已存在。');
+        const row = {
+          id: db.seq.shareTag,
+          name: label,
+          creator_id: user.id,
+          creator_name: displayName(db, user),
+          created_at: now()
+        };
+        db.seq.shareTag = row.id + 1;
+        tags.push(row);
+        return row;
+      });
+      return { tag: publicShareTag(store.read(), user, tag), tags: shareListCatalog(store.read(), user) };
+    },
+
+    deleteShareTag(user, { id, force } = {}) {
+      const tagId = recordId(id);
+      store.update(db => {
+        const tags = ensureShareTags(db);
+        const index = tags.findIndex(tag => tag.id === tagId);
+        if (index < 0) throw new RequestError(404, '未找到这个标签。');
+        if (!canDeleteShareTag(user, tags[index])) throw new RequestError(403, '只能删除自己新增的标签。');
+        const used = ensureShares(db).filter(share => shareIdList(share.tag_ids).includes(tagId));
+        if (used.length && force !== true) {
+          throw new RequestError(409, `有 ${used.length} 条分享正在使用这个标签，确认后才会删除。`);
+        }
+        tags.splice(index, 1);
+        for (const share of used) {
+          ensureShareSocial(share);
+          share.tag_ids = share.tag_ids.filter(item => item !== tagId);
+        }
+      });
+      return { tags: shareListCatalog(store.read(), user) };
+    },
+
+    toggleShareLike(user, { id } = {}) {
+      const shareId = recordId(id);
+      const share = store.update(db => {
+        const row = ensureShares(db).find(item => item.id === shareId);
+        if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        ensureShareSocial(row);
+        toggleShareUser(row.liked_by, user.id);
+        return row;
+      });
+      return { share: publicShare(store.read(), user, share, { detail: true }) };
+    },
+
+    toggleShareFavorite(user, { id } = {}) {
+      const shareId = recordId(id);
+      const share = store.update(db => {
+        const row = ensureShares(db).find(item => item.id === shareId);
+        if (!row) throw new RequestError(404, '未找到这条经验分享。');
+        ensureShareSocial(row);
+        toggleShareUser(row.favorited_by, user.id);
+        return row;
+      });
+      return { share: publicShare(store.read(), user, share, { detail: true }) };
     }
   };
 }

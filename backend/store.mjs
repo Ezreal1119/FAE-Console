@@ -56,10 +56,10 @@ export function openStore(directory) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     data = {
-      version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [], shares: [],
+      version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [], shares: [], shareTags: [],
       demandOptions: { proj: [...defaultProjects], proposer: [], ...structuredClone(defaultTaskOptions) },
       projectPresetsSeeded: true,
-      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1 }
+      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1, shareTag: 1 }
     };
   }
 
@@ -90,11 +90,18 @@ export function openStore(directory) {
     ? data.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
     : 0;
   const needsShares = !Array.isArray(data.shares) || !Number.isSafeInteger(data.seq?.share) || data.seq.share <= maxShareId;
-  if (missingOptions.length || needsProjectPresets || needsShares) {
+  const maxShareTagId = Array.isArray(data.shareTags)
+    ? data.shareTags.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
+    : 0;
+  const needsShareTags = !Array.isArray(data.shareTags) || !Number.isSafeInteger(data.seq?.shareTag) || data.seq.shareTag <= maxShareTagId;
+  if (missingOptions.length || needsProjectPresets || needsShares || needsShareTags) {
     update(db => {
       if (!Array.isArray(db.shares)) db.shares = [];
       const nextShareId = db.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
       if (!Number.isSafeInteger(db.seq.share) || db.seq.share < nextShareId) db.seq.share = nextShareId;
+      if (!Array.isArray(db.shareTags)) db.shareTags = [];
+      const nextShareTagId = db.shareTags.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
+      if (!Number.isSafeInteger(db.seq.shareTag) || db.seq.shareTag < nextShareTagId) db.seq.shareTag = nextShareTagId;
       db.demandOptions ??= Object.fromEntries(demandOptionKinds.map(key => {
         const names = db.demands.map(row => typeof row[key] === 'string' ? row[key].trim() : '').filter(Boolean);
         return [key, [...new Set(names)]];

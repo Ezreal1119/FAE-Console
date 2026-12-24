@@ -50,10 +50,14 @@ test('old databases gain an empty shares collection without losing existing reco
   const store = openStore(dir);
   const db = store.read();
   assert.deepEqual(db.shares, []);
+  assert.deepEqual(db.shareTags, []);
   assert.equal(db.seq.share, 1);
+  assert.equal(db.seq.shareTag, 1);
   const saved = JSON.parse(readFileSync(join(dir, 'db.json'), 'utf8'));
   assert.deepEqual(saved.shares, []);
+  assert.deepEqual(saved.shareTags, []);
   assert.equal(saved.seq.share, 1);
+  assert.equal(saved.seq.shareTag, 1);
 });
 
 test('anyone can publish, search and view shares, and only the author or primary admin can change them', t => {
@@ -108,4 +112,43 @@ test('share publish requires title and body', t => {
   const { records } = setup(t);
   assert.throws(() => records.createShare(author, { title: ' ', body: '有内容' }), { status: 400, message: '请填写分享标题。' });
   assert.throws(() => records.createShare(author, { title: '有标题', body: '' }), { status: 400, message: '请填写分享内容。' });
+});
+
+test('share tags, likes and favorites support filter, sort and tightened tag deletion', t => {
+  const { records } = setup(t);
+  const power = records.createShareTag(author, { name: ' 电源 ' }).tag;
+  assert.equal(power.name, '电源');
+  assert.throws(() => records.createShareTag(reader, { name: '电源' }), { status: 409 });
+  const fixture = records.createShareTag(reader, { name: '治具' }).tag;
+
+  const first = records.createShare(author, {
+    title: '电源纹波排查经验', body: '先看纹波频谱。', tag_ids: [power.id]
+  }).share;
+  const second = records.createShare(reader, {
+    title: '治具对位经验', body: '先固定基准面。', tag_ids: [fixture.id]
+  }).share;
+
+  assert.equal(records.listShares(author, { tag: power.id }).total, 1);
+  assert.equal(records.listShares(author, { q: '电源' }).total, 1);
+  assert.equal(records.listShares(author, { q: 'dianyuan' }).items[0].id, first.id);
+
+  records.toggleShareLike(reader, { id: first.id });
+  records.toggleShareLike(author, { id: first.id });
+  records.toggleShareFavorite(reader, { id: first.id });
+  assert.equal(records.shareDetail(author, first.id).share.like_count, 2);
+  assert.equal(records.shareDetail(author, first.id).share.favorite_count, 1);
+  assert.equal(records.listShares(reader, { scope: 'favorites' }).total, 1);
+  assert.equal(records.listShares(author, { sort: 'likes' }).items[0].id, first.id);
+  assert.equal(records.listShares(author, { sort: 'favorites' }).items[0].id, first.id);
+
+  records.toggleShareLike(reader, { id: first.id });
+  assert.equal(records.shareDetail(reader, first.id).share.liked, false);
+  assert.equal(records.shareDetail(reader, first.id).share.like_count, 1);
+
+  assert.throws(() => records.deleteShareTag(reader, { id: power.id, force: true }), { status: 403 });
+  assert.throws(() => records.deleteShareTag(author, { id: power.id }), { status: 409 });
+  records.deleteShareTag(author, { id: power.id, force: true });
+  assert.deepEqual(records.shareDetail(author, first.id).share.tags, []);
+  assert.equal(records.listShares(author).tags.some(tag => tag.id === fixture.id), true);
+  assert.equal(second.tags[0].name, '治具');
 });
