@@ -3357,7 +3357,6 @@ async function openShareDetail(id) {
       ${manage ? `<div class="dialog-actions">${manage}</div>` : ''}
     </div>`, false, shareLinkButton(share.id));
   dialog.dataset.shareView = 'detail';
-  delete dialog.dataset.shareReturn;
 }
 async function openLinkedShare() {
   const id = linkedShareId();
@@ -3373,30 +3372,26 @@ async function openLinkedShare() {
     toast(error.message);
   }
 }
-function shareLinkDialog(id, { fromDetail = false } = {}) {
+async function copyShareLink(id) {
   const url = sharePageUrl(id);
-  setShareLink(id);
-  modal('分享链接', '把这个地址发给同事。打开后会进入这条经验分享，未登录时先登录。',
-    `<div class="stack">
-      <label class="share-link-field">网页地址<input id="share-link-url" value="${text(url)}" readonly></label>
-      <div class="dialog-actions">${action('复制链接', 'share-link-copy', id, 'button primary')}${action('关闭', 'close')}</div>
-    </div>`);
-  dialog.dataset.shareView = 'link';
-  if (fromDetail) dialog.dataset.shareReturn = String(id);
-  else delete dialog.dataset.shareReturn;
-  const input = dialog.querySelector('#share-link-url');
-  input?.focus({ preventScroll: true });
-  input?.select();
-}
-async function copyShareLink() {
-  const input = dialog.querySelector('#share-link-url');
-  const url = input?.value;
-  if (!url) return;
   const copied = await navigator.clipboard?.writeText(url).then(() => true, () => false);
   if (!copied) {
-    input.focus({ preventScroll: true });
-    input.select();
-    if (!document.execCommand?.('copy')) throw new Error('复制失败，请选中地址后手动复制。');
+    const host = dialog.open ? dialog : document.body;
+    const focused = document.activeElement;
+    const input = document.createElement('textarea');
+    input.className = 'clipboard-copy-source';
+    input.value = url;
+    input.readOnly = true;
+    input.tabIndex = -1;
+    host.appendChild(input);
+    try {
+      input.focus({ preventScroll: true });
+      input.select();
+      if (!document.execCommand?.('copy')) throw new Error('复制失败，请稍后重试。');
+    } finally {
+      input.remove();
+      focused?.focus({ preventScroll: true });
+    }
   }
   toast('链接已复制。');
 }
@@ -6638,8 +6633,7 @@ const actions = {
     return loadPageData({ force: true });
   },
   'share-detail': id => openShareDetail(id),
-  'share-link': id => shareLinkDialog(id, { fromDetail: dialog.open && dialog.dataset.shareView === 'detail' }),
-  'share-link-copy': () => copyShareLink(),
+  'share-link': id => copyShareLink(id),
   'share-edit': async id => {
     const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
     shareForm(share);
@@ -7326,13 +7320,10 @@ dialog.addEventListener('cancel', event => {
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
   const view = dialog.dataset.shareView;
-  const returnId = dialog.dataset.shareReturn;
   dialog.replaceChildren();
   dialog.classList.remove('share-rank-dialog');
   delete dialog.dataset.shareView;
-  delete dialog.dataset.shareReturn;
-  if (view === 'link' && returnId) void openShareDetail(returnId);
-  else if (view === 'detail' || view === 'link') clearShareLink();
+  if (view === 'detail') clearShareLink();
 });
 guidelinesDialog.addEventListener('cancel', event => event.preventDefault());
 guidelinesDialog.addEventListener('close', () => {

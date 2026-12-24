@@ -550,7 +550,6 @@ button.share-tag { cursor: pointer; }
 .share-react.pop svg { animation: share-react-pop .42s cubic-bezier(.2, 1.5, .4, 1); }
 .share-icon-btn { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; }
 .share-icon-btn:hover { color: var(--brand-dark); background: #eef3ff; }
-.share-link-field input { font-variant-numeric: tabular-nums; }
 dialog.share-rank-dialog { width: min(calc(100% - 30px), 740px); padding: 0; overflow: hidden; background: #f7f9fd; }
 dialog.share-rank-dialog .dialog-heading { margin: 0; padding: 22px 24px 18px; background: linear-gradient(145deg, #152247 0%, #243a78 62%, #3155d7 100%); color: #fff; }
 dialog.share-rank-dialog .dialog-heading .muted, dialog.share-rank-dialog .dialog-close { color: #d5def6; }
