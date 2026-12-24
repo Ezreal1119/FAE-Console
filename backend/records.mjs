@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { attachmentKind, bindAttachments } from './attachments.mjs';
 import {
   canApproveWorkflows, canAutoApprove, canCreateProjectDemands, canDeleteDemands, canDeleteProjects, canDeleteTasks,
-  canManageDemands, canManagePeople, canManageProjects, canManageTasks, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
+  canManageDemands, canManagePeople, canManageProjects, canManageTasks, canViewOverview, isAdmin, isPrimaryAdmin, now, optionalText, publicAutoPlan
 } from './accounts.mjs';
 import {
   allProjectTemplateRows, changeProjectRequirement, changeProjectTemplateRequirement, DEFAULT_PROJECT_TYPE,
@@ -1369,8 +1369,11 @@ function managesRecord(user, row) {
   return canManageTasks(user) || (row.creator_id ?? row.owner_id) === user.id;
 }
 
+const canViewAllTasks = user => canManageTasks(user) || canViewOverview(user);
+const canViewAllDemands = user => canManageDemands(user) || canApproveWorkflows(user) || canViewOverview(user);
+
 function visibleTask(user, task) {
-  return managesRecord(user, task) || task.requirement_owner_id === user.id || taskHandledAt(user, task) !== null;
+  return canViewAllTasks(user) || managesRecord(user, task) || task.requirement_owner_id === user.id || taskHandledAt(user, task) !== null;
 }
 
 function isProjectTask(db, task) {
@@ -1515,7 +1518,7 @@ function taskPriorityIndex(task) {
 
 function queryTaskRows(db, user, params, at, sort = true) {
   const index = readIndex(db);
-  const canViewAll = canManageTasks(user);
+  const canViewAll = canViewAllTasks(user);
   const canSeeDispatched = canViewAll || canManageDemands(user);
   const mineOrHelper = [
     ...(index.tasksByAssignee.get(user.id) ?? []),
@@ -1606,12 +1609,12 @@ function isProjectDemand(demand) {
 }
 
 function visibleDemandInList(user, linkedTasks) {
-  if (canManageDemands(user) || canApproveWorkflows(user)) return true;
+  if (canViewAllDemands(user)) return true;
   return linkedTasks.some(task => task.assignee_id === user.id);
 }
 
 function readableDemand(db, user, demand, linkedTasks) {
-  if (canManageDemands(user) || canApproveWorkflows(user)) return true;
+  if (canViewAllDemands(user)) return true;
   if ((isMemberDemand(demand) || isDirectProjectDemand(demand)) && demandCreatorId(demand) === user.id) return true;
   if (isMemberProjectDispatcher(db, user, demand)) return true;
   if (!isMemberDemand(demand) && !isDirectProjectDemand(demand) && isProjectDemand(demand)) return true;
@@ -2411,10 +2414,120 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       return { unreadCount: messages.filter(item => !item.read_at).length, approvals };
     },
 
+    workspaceOverview(user) {
+      if (!canViewOverview(user)) throw new RequestError(403, '无管理总览权限。');
+      const db = store.read();
+      const index = readIndex(db);
+      const at = Date.now();
+      const [from, to] = taskWeekRange(at);
+      const highPriorityIndex = TASK_PRIORITIES.indexOf('高');
+      const pending = items => (items ?? []).filter(item => item.status === 'pending');
+      const factsOf = task => indexedTaskFields(db, index, task);
+      const overdueOf = (task, facts) => calculateTaskOverdue({ ...task, exception_active: facts.exception_active }, at);
+      const openTasks = [];
+      const attention = [];
+      const projectOpen = new Map();
+      let planning = 0, inProgress = 0, overdue = 0, exception = 0, highPriority = 0, waiting = 0;
+      for (const task of db.tasks) {
+        if (isClosedTask(task)) continue;
+        const facts = factsOf(task);
+        const overdueState = overdueOf(task, facts);
+        const blocked = task.status === blockedTaskStatus;
+        const actionable = !blocked;
+        const isOverdue = actionable && overdueState.is_overdue === true;
+        const isException = Boolean(facts.exception_active);
+        const isHigh = actionable && taskPriorityIndex(task) >= highPriorityIndex;
+        if (blocked) waiting++;
+        else openTasks.push(task);
+        if (task.status === '待规划') planning++;
+        if (ACTIVE_TASK_STATUSES.includes(task.status)) inProgress++;
+        if (isOverdue) overdue++;
+        if (isException) exception++;
+        if (isHigh) highPriority++;
+        const projectKey = facts.proj || '未分类';
+        const bucket = projectOpen.get(projectKey) ?? { open: 0, overdue: 0, exception: 0 };
+        if (actionable) bucket.open++;
+        if (isOverdue) bucket.overdue++;
+        if (isException) bucket.exception++;
+        projectOpen.set(projectKey, bucket);
+        if (isException || isOverdue || isHigh) {
+          attention.push({
+            task, facts, overdueState,
+            rank: isException ? 0 : isOverdue ? 1 : 2,
+            deadline: taskDeadlineMs({ ...task, ...taskDateFields(task, at), exception_active: facts.exception_active }, at) ?? Infinity
+          });
+        }
+      }
+      attention.sort((a, b) => a.rank - b.rank || a.deadline - b.deadline || b.task.id - a.task.id);
+      const weekly = db.tasks.filter(task => {
+        if (task.status !== '已完成') return false;
+        const { endDate } = taskDateFields(task, at);
+        return endDate >= from && endDate <= to;
+      });
+      const weeklyDue = weekly.map(task => taskDateFields(task, at)).filter(task => task.dueDate && task.endDate);
+      const pendingDemands = db.demands.filter(demand => demandApprovalStatus(demand) === 'pending');
+      const dispatchDemands = db.demands.filter(demand =>
+        demandApprovalStatus(demand) === 'approved' && !(index.tasksByDemand.get(demand.id) ?? []).length);
+      const demandItem = demand => ({
+        id: demand.id, code: demand.code, proj: demand.proj ?? null,
+        proposer: demand.proposer ?? null, descr: demand.descr ?? null,
+        dispatcher_name: demandDispatcherName(db, demand),
+        created_at: demand.created_at ?? null
+      });
+      const projects = (db.projects ?? []).map(project => {
+        const summary = projectSummary(db, project, index);
+        const load = projectOpen.get(project.name) ?? { open: 0, overdue: 0, exception: 0 };
+        return { ...summary, ...load };
+      }).filter(project => project.open || project.overdue || project.exception || project.unpushed_count || project.prior_incomplete_count)
+        .sort((a, b) =>
+          (b.overdue + b.exception + b.unpushed_count + b.prior_incomplete_count) -
+          (a.overdue + a.exception + a.unpushed_count + a.prior_incomplete_count) ||
+          b.open - a.open || a.name.localeCompare(b.name, 'zh-CN'));
+      const workload = db.profiles
+        .filter(profile => profile.status !== '已离职' && profile.display_name && !index.users.get(profile.owner_id)?.primary_admin)
+        .map(profile => {
+          const active = (index.tasksByAssignee.get(profile.owner_id) ?? [])
+            .filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus);
+          return {
+            id: profile.id, name: profile.display_name, team: profile.team ?? null,
+            count: active.length,
+            hours: roundHours(active.reduce((sum, task) => sum + (Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0), 0)),
+            overdue: active.filter(task => overdueOf(task, factsOf(task)).is_overdue === true).length
+          };
+        })
+        .sort((a, b) => b.hours - a.hours || b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+      return {
+        name: index.profiles.get(user.id)?.display_name || user.name,
+        stats: {
+          open: openTasks.length, inProgress, planning, overdue, exception, highPriority, waiting,
+          pendingApproval: pendingDemands.length, pendingDispatch: dispatchDemands.length,
+          pendingProjects: pending(db.projectApplications).length,
+          pendingExtensions: pending(db.taskExtensions).length,
+          weeklyCompleted: weekly.length,
+          weeklyHours: roundHours(weekly.reduce((sum, row) => sum + (Number(row.planned_hours ?? row.estimated_hours ?? row.hours) || 0), 0)),
+          weeklyOnTime: weeklyDue.filter(task => task.endDate <= task.dueDate).length,
+          weeklyDue: weeklyDue.length,
+          idlePeople: workload.filter(person => person.count === 0).length,
+          activePeople: workload.length
+        },
+        attention: attention.slice(0, 12).map(({ task }) => taskListRow(db, index, task)),
+        attentionTotal: attention.length,
+        projects: projects.slice(0, 12),
+        projectTotal: projects.length,
+        workload: workload.slice(0, 8),
+        pipeline: {
+          pendingApproval: pendingDemands.slice(0, 6).map(demandItem),
+          pendingDispatch: dispatchDemands.slice(0, 6).map(demandItem)
+        }
+      };
+    },
+
     taskBoard(user) {
       const db = store.read();
       const index = readIndex(db);
-      const tasks = db.tasks.filter(task => managesRecord(user, task) || task.assignee_id === user.id);
+      const tasks = canViewAllTasks(user)
+        ? db.tasks
+        : db.tasks.filter(task => managesRecord(user, task) || task.assignee_id === user.id);
       const done = tasks.filter(task => task.status === '已完成');
       const due = done.map(task => taskDateFields(task)).filter(task => task.dueDate && task.endDate);
       const active = tasks.filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus);
@@ -2438,7 +2551,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const unassigned = groupByKey(db.tasks.filter(task => task.assignee_id == null), task => task.owner_name);
       const workload = {};
       for (const profile of db.profiles) {
-        if (profile.owner_id !== user.id && ((!canManagePeople(user) && !canManageTasks(user)) || index.users.get(profile.owner_id)?.primary_admin)) continue;
+        if (profile.owner_id !== user.id && ((!canManagePeople(user) && !canViewAllTasks(user)) || index.users.get(profile.owner_id)?.primary_admin)) continue;
         const active = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
           .filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus && visibleTask(user, task));
         workload[profile.id] = {

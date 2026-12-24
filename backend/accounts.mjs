@@ -15,7 +15,8 @@ export const PERMISSIONS = [
   'delete_tasks',
   'approve_workflows',
   'auto_approve',
-  'manage_people'
+  'manage_people',
+  'view_overview'
 ];
 const permissionSet = new Set(PERMISSIONS);
 const legacyAdminPermissions = ['manage_config', 'manage_demands', 'manage_projects', 'manage_tasks', 'manage_people'];
@@ -50,6 +51,7 @@ export const canDeleteTasks = user => hasPermission(user, 'delete_tasks');
 export const canApproveWorkflows = user => hasPermission(user, 'approve_workflows');
 export const canAutoApprove = user => hasPermission(user, 'auto_approve');
 export const canManagePeople = user => hasPermission(user, 'manage_people');
+export const canViewOverview = user => hasPermission(user, 'view_overview');
 export const isDemandApprover = user => canApproveWorkflows(user);
 export const now = () => new Date().toISOString();
 const cryptoOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };

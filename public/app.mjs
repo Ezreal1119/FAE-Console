@@ -61,7 +61,7 @@ const state = {
   projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '',
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
-  loadWarnings: [], workspace: null, taskList: null, board: null, workload: {}, approvals: null
+  loadWarnings: [], workspace: null, overview: null, taskList: null, board: null, workload: {}, approvals: null
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -96,7 +96,8 @@ const PERMISSION_ITEMS = [
   { key: 'delete_tasks', label: '授权删除任务', desc: '删除可查看的任务，异常冻结期间需先处理异常' },
   { key: 'approve_workflows', label: '授权审核', desc: '在「审核事项」处理需求、项目和延期申请，驳回任务异常并接收审核通知' },
   { key: 'auto_approve', label: '授权自动审核', desc: '自己发起的需求、项目、延期等所有流程无需审核，直接通过' },
-  { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' }
+  { key: 'manage_people', label: '授权人员管理', desc: '添加/导入成员、编辑他人档案、标记离职、删档案、重置密码、绑定企微 ID' },
+  { key: 'view_overview', label: '授权管理总览', desc: '登录后工作台改为全局总览，可查看全部任务、需求、项目进展和团队负载' }
 ];
 const primaryAdmin = () => state.user?.is_primary_admin === true;
 const hasPerm = key => primaryAdmin() || Boolean(state.user?.permissions?.includes(key));
@@ -110,8 +111,10 @@ const canDeleteTasks = () => hasPerm('delete_tasks');
 const demandApprover = () => hasPerm('approve_workflows');
 const canAutoApprove = () => hasPerm('auto_approve');
 const canManagePeople = () => hasPerm('manage_people');
-const canViewAllDemands = () => canManageDemands() || demandApprover();
-const admin = () => canManageTasks();
+const canViewOverview = () => hasPerm('view_overview');
+const canViewAllTasks = () => canManageTasks() || canViewOverview();
+const canViewAllDemands = () => canManageDemands() || demandApprover() || canViewOverview();
+const admin = () => canViewAllTasks();
 const canSwitchUser = () => state.user?.can_switch_user === true;
 const isImpersonating = () => Boolean(state.user?.impersonating);
 const accountRole = account => account.is_primary_admin
@@ -519,7 +522,7 @@ function readResource(key, load, force = false) {
 }
 
 function invalidateResources(...groups) {
-  const active = state.page === 'home' ? ['workspace']
+  const active = state.page === 'home' ? ['workspace', 'overview']
     : state.page === 'taskLink' ? ['taskDetail']
     : state.page === 'people' ? ['profiles', 'accounts', 'workload']
     : state.page === 'demandApprovals' ? [state.approvalTab === 'projects' ? 'projectApplications'
@@ -549,7 +552,7 @@ function invalidateWrite(url, body) {
   }
   if ((url === '/api/db' && body?.table === 'profiles') ||
       (url.startsWith('/api/admin/') && /(?:account|member)/.test(url))) {
-    invalidateResources('profiles', 'accounts', 'tasks', 'workspace', 'workload', 'projects', 'projectDetail', 'board');
+    invalidateResources('profiles', 'accounts', 'tasks', 'workspace', 'overview', 'workload', 'projects', 'projectDetail', 'board');
     return;
   }
   if (url === '/api/messages/read') {
@@ -560,7 +563,7 @@ function invalidateWrite(url, body) {
   }
   if (['/api/tasks/history', '/api/tasks/exceptions', '/api/tasks/comments', '/api/tasks/plan-preview'].includes(url)) return;
   if (url.startsWith('/api/tasks/') || url.startsWith('/api/demands/') || url.startsWith('/api/admin/') || url === '/api/db') {
-    invalidateResources('tasks', 'workspace', 'board', 'workload', 'badges', 'messages', 'demands',
+    invalidateResources('tasks', 'workspace', 'overview', 'board', 'workload', 'badges', 'messages', 'demands',
       'projectApplications', 'myProjectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
     if (url.includes('requirement-template')) invalidateResources('projectTemplate');
     if (url.includes('demand-options')) invalidateResources('demandCatalog');
@@ -574,7 +577,7 @@ function resetPageData() {
   resourceCache.clear();
   taskDetailsCache.clear();
   demandDetailsCache.clear();
-  Object.assign(state, { workspace: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
+  Object.assign(state, { workspace: null, overview: null, taskList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
     projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '' });
 }
 
@@ -599,6 +602,7 @@ function currentPageRequests(force) {
   const records = table => readResource(table, () => db(table, 'select'), force);
   switch (state.page) {
     case 'home': {
+      if (canViewOverview()) return [['overview', '管理总览', read('overview', '/api/workspace/overview')]];
       const page = state.listPages.home;
       return [['workspace', '工作台', read('workspace:' + page, '/api/workspace?handledPage=' + page)]];
     }
@@ -669,6 +673,9 @@ async function loadPageData({ force = false, partial = false } = {}) {
       case 'workspace':
         state.workspace = value;
         state.listPages.home = value.handled.page;
+        break;
+      case 'overview':
+        state.overview = value;
         break;
       case 'taskLink': break;
       case 'profiles': state[field] = [...value.data]; break;
@@ -814,7 +821,85 @@ function chart(rows, empty, unit = '') {
   const max = Math.max(1, ...rows.map(([, value]) => value));
   return `<div class="chart-list">${rows.map(([name, value, color, pretty]) => `<div class="chart-row"><span>${text(name)}</span><div class="bar" aria-hidden="true"><i style="width:${Math.max(0, Number(value) / max * 100)}%;${color ? 'background:' + color : ''}"></i></div><span class="chart-value">${text(pretty ?? value + unit)}</span></div>`).join('')}</div>`;
 }
+function overviewRiskBadges(task) {
+  const badges = [];
+  if (task.exception_active) badges.push('<span class="tag danger">异常中</span>');
+  if (overdue(task)) badges.push('<span class="tag danger">已逾期</span>');
+  if (PRIORITY.indexOf(taskPriority(task.pri)) >= PRIORITY.indexOf('高')) badges.push(priorityBadge(task.pri));
+  return badges.join('') || '—';
+}
+function overviewPage() {
+  const overview = state.overview ?? { stats: {}, attention: [], projects: [], workload: [], pipeline: {} };
+  const metrics = overview.stats ?? {};
+  const {
+    open = 0, overdue: late = 0, exception = 0, planning = 0, pendingDispatch = 0, pendingApproval = 0,
+    weeklyCompleted = 0, weeklyHours = 0, weeklyOnTime = 0, weeklyDue = 0, idlePeople = 0, activePeople = 0,
+    pendingProjects = 0, pendingExtensions = 0, highPriority = 0, waiting = 0, inProgress = 0
+  } = metrics;
+  const at = Date.now();
+  const attentionRows = (overview.attention ?? []).map(normalizeTask).map(task => `<tr>
+      <td>${action(task.code, 'task-detail', task.id, 'link task-code')}</td>
+      <td>${shown(task.proj)}</td><td>${shown(task.owner_name)}</td>
+      <td>${taskStatusBadges(task, true)}</td><td>${overviewRiskBadges(task)}</td>
+      ${taskRemainingCell(task, at)}${descCell(task.desc)}
+    </tr>`).join('');
+  const projectRows = (overview.projects ?? []).map(project => `<tr>
+      <td><a class="link" data-project-link="projectDetail" href="/?project=${encodeURIComponent(String(project.id))}">${text(project.name)}</a></td>
+      <td>${shown(project.stage)}</td><td>${shown(project.npi_manager)}</td>
+      <td>${project.open}</td><td class="${project.overdue ? 'text-red' : ''}">${project.overdue}</td>
+      <td>${project.unpushed_count || '—'}</td><td>${project.prior_incomplete_count || '—'}</td>
+    </tr>`).join('');
+  const load = (overview.workload ?? []).map(person => [
+    person.team ? person.name + ' · ' + person.team : person.name,
+    person.hours,
+    person.overdue || person.hours > 40 ? '#b02c42' : '#26a980',
+    person.count + ' 项 · ' + person.hours + 'h' + (person.overdue ? ' · 逾期 ' + person.overdue : '')
+  ]);
+  const pipelineItems = [
+    ['待审核需求', pendingApproval, 'demands:待审核'],
+    ['待派发需求', pendingDispatch, 'demands:待派发'],
+    ['项目申请', pendingProjects, demandApprover() ? 'approvals:projects' : 'projects'],
+    ['延期申请', pendingExtensions, demandApprover() ? 'approvals:extensions' : 'tasks']
+  ];
+  const pipelineList = items => (items ?? []).map(item =>
+    `<div class="detail-item overview-demand-item">${action(item.code || '需求', 'overview-demand', item.id, 'link')}<span class="muted text-small">${shown(item.proj)}</span><p class="muted text-small">${shown(item.descr)}</p></div>`
+  ).join('');
+  const pendingApprovalList = pipelineList(overview.pipeline?.pendingApproval);
+  const pendingDispatchList = pipelineList(overview.pipeline?.pendingDispatch);
+  const weeklyRate = weeklyDue ? Math.round(weeklyOnTime / weeklyDue * 100) + '%' : '—';
+  return heading('工作台', (overview.name || myName() ? '你好，' + (overview.name || myName()) + '。' : '') + '当前为全局总览，可查看全部任务、需求、项目和团队负载。',
+    action('数据看板', 'go', 'board') + action('刷新', 'refresh')) +
+    `<div class="stats stats-overview">${[
+      ['进行中任务', open, `开发/测试 ${inProgress} · 等待前置 ${waiting}`, 'tasks:open'],
+      ['逾期任务', late, highPriority ? `高优先级 ${highPriority} 项` : '当前无高优先级积压', 'tasks:overdue'],
+      ['异常中', exception, '计时已冻结，需先处理异常', 'tasks:exception'],
+      ['待规划', planning, '尚未确认投入工时', 'tasks:planning'],
+      ['待派发需求', pendingDispatch, '已通过审核，等待派人', 'demands:待派发'],
+      ['待审核', pendingApproval, pendingProjects || pendingExtensions ? `项目 ${pendingProjects} · 延期 ${pendingExtensions}` : '需求审核队列', 'demands:待审核']
+    ].map(([label, value, detail, go]) => `<button type="button" class="stat stat-link" data-action="overview-go" data-id="${text(go)}">
+      <div class="stat-label">${text(label)}</div>
+      <div class="stat-value${(label !== '进行中任务' && Number(value) > 0) ? ' is-alert' : ''}">${text(value)}</div>
+      <div class="stat-detail">${text(detail)}</div>
+    </button>`).join('')}</div>` +
+    `<div class="overview-summary">${[
+      ['本周完成', weeklyCompleted + ' 项'],
+      ['本周完成工时', weeklyHours + 'h'],
+      ['本周按时交付', weeklyRate],
+      ['空闲成员', idlePeople + ' / ' + activePeople]
+    ].map(([label, value]) => `<div><span>${text(label)}</span><strong>${text(value)}</strong></div>`).join('')}</div>` +
+    `<div class="grid-two">${panel('需要关注', table(['任务编号', '项目', '负责人', '状态', '风险', '剩余时间（规划/完成）', '任务描述'], attentionRows, '当前没有逾期、异常或高优先级任务。', 'overview-attention-rows'),
+      `<span class="muted text-small">${overview.attentionTotal > (overview.attention ?? []).length ? `前 ${(overview.attention ?? []).length} / 共 ${overview.attentionTotal} 项` : `${overview.attentionTotal ?? 0} 项`}</span>`)}
+    ${panel('待处理事项', `<div class="overview-pipeline">${pipelineItems.map(([label, value, go]) =>
+      `<button type="button" class="overview-pipeline-item" data-action="overview-go" data-id="${text(go)}"><span>${text(label)}</span><strong>${text(value)}</strong></button>`).join('')}</div>` +
+      (pendingApprovalList || pendingDispatchList
+        ? `<div class="details-list">${pendingApprovalList}${pendingDispatchList}</div>`
+        : '<p class="empty">当前没有待审核或待派发需求。</p>'))}</div>` +
+    `<div class="grid-two">${panel('项目进展', table(['项目', '阶段', 'NPI', '进行中', '逾期', '未部署', '前置未完'], projectRows, '暂无项目。', 'overview-project-rows'),
+      action('全部项目', 'go', 'projects', 'link'))}
+    ${panel('团队负载', chart(load, '暂无在职成员。'), `<span class="muted text-small">按进行中计划/预计工时排序</span>`)}</div>`;
+}
 function workspacePage() {
+  if (canViewOverview()) return overviewPage();
   const { stats: metrics, todo } = state.workspace ?? { stats: {}, todo: [] };
   const { active = 0, overdue: late = 0, weeklyCompleted = 0, weeklyHours = 0 } = metrics;
   const weeklyTotal = weeklyCompleted + active;
@@ -1084,7 +1169,8 @@ function updateTaskClocks() {
   const clocks = document.querySelectorAll('[data-task-deadline], [data-task-remaining], [data-task-freeze-start], [data-task-timing], [data-task-response-due]');
   if (clocks.length) {
     const rows = [...state.tasks, ...(state.workspace?.todo ?? []).map(normalizeTask),
-      ...(state.workspace?.handled.items ?? []).map(normalizeTask), ...taskDetailsCache.values()];
+      ...(state.workspace?.handled.items ?? []).map(normalizeTask),
+      ...(state.overview?.attention ?? []).map(normalizeTask), ...taskDetailsCache.values()];
     const tasks = new Map();
     for (const task of rows) {
       const key = String(task.id);
@@ -2810,7 +2896,7 @@ function boardPage() {
     .map(([name, value]) => [name, Math.round(value / 40 * 100), value > 40 ? '#b02c42' : '#26a980', Math.round(value / 40 * 100) + '% · ' + value + 'h']);
   const completed = board.recent.map(task => `<div class="detail-item">${action(task.code, 'task-detail', task.id, 'link')}<span class="number">${shown(task.endDate)}</span><p class="muted text-small">${shown(task.result)}</p></div>`).join('');
   const distribution = STATUS.map((status, index) => [status, board.statuses[index] ?? 0, colors[index]]);
-  return heading('数据看板', admin() ? '根据团队可见任务实时计算。' : '根据你可见的任务实时计算。', action('返回工作台', 'go', 'home')) +
+  return heading('数据看板', admin() ? '根据全部可见任务实时计算。' : '根据你可见的任务实时计算。', action('返回工作台', 'go', 'home')) +
     stats([['任务总数', board.total], ['完成率', board.total ? Math.round(board.done / board.total * 100) + '%' : '0%', board.done + ' 项已完成'],
       ['历史手填工时', board.hours + 'h', board.withAttachments + ' 项含附件'],
       ['按时交付率', board.due ? Math.round(board.onTime / board.due * 100) + '%' : '—', board.due ? Math.round(board.onTime) + ' / ' + board.due + ' 项' : '暂无可统计交付日期']]) +
@@ -3165,7 +3251,7 @@ function confirmDeleteTask(row, onCancel) {
 function getRow(key, id) {
   const detail = key === 'tasks' ? taskDetailsCache.get(String(id)) : key === 'demands' ? demandDetailsCache.get(String(id)) : null;
   const row = state[key].find(record => same(record.id, id))
-    ?? (key === 'tasks' ? [...(state.workspace?.todo ?? []), ...(state.workspace?.handled.items ?? [])].find(record => same(record.id, id)) : null);
+    ?? (key === 'tasks' ? [...(state.workspace?.todo ?? []), ...(state.workspace?.handled.items ?? []), ...(state.overview?.attention ?? [])].find(record => same(record.id, id)) : null);
   if (key === 'demands') {
     if (detail) return detail;
     if (row) return row;
@@ -6171,6 +6257,43 @@ async function copyRecordCode(button) {
 
 const actions = {
   go: navigate, close: () => dialog.close(), refresh,
+  'overview-go': id => {
+    const [target, value] = String(id).split(':');
+    if (target === 'tasks') {
+      state.filters.taskQuery = '';
+      state.filters.taskKind = '';
+      state.filters.taskPriority = '';
+      state.filters.taskStage = '';
+      state.filters.taskTeam = '';
+      state.filters.taskScope = 'all';
+      state.listPages.tasks = 1;
+      if (value === 'open') {
+        state.filters.taskQuick = '';
+        state.filters.taskStatus = '未完成';
+      } else {
+        state.filters.taskStatus = '';
+        state.filters.taskQuick = ['planning', 'overdue', 'exception', 'high_priority'].includes(value) ? value : '';
+      }
+      navigate('tasks');
+      return;
+    }
+    if (target === 'demands') {
+      state.filters.demandQuery = '';
+      state.filters.demandType = '';
+      state.filters.demandScope = '';
+      state.filters.demandProgress = value || '';
+      state.listPages.demands = 1;
+      navigate('demands');
+      return;
+    }
+    if (target === 'approvals' && demandApprover()) {
+      state.approvalTab = value === 'extensions' ? 'extensions' : value === 'projects' ? 'projects' : 'demands';
+      navigate('demandApprovals');
+      return;
+    }
+    if (target === 'projects') navigate('projects');
+  },
+  'overview-demand': id => openLinkedDemand(id),
   'guidelines-load': loadGuidelines,
   'guidelines-jump': id => {
     const section = document.getElementById(id);

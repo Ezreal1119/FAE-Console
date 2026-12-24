@@ -72,7 +72,7 @@ test('granular permissions migrate legacy accounts without granting project dele
 
     // 1. Migration check
     const originalPermissions = PERMISSIONS.filter(permission =>
-      !['delete_projects', 'delete_demands', 'delete_tasks', 'create_project_demands'].includes(permission));
+      !['delete_projects', 'delete_demands', 'delete_tasks', 'create_project_demands', 'view_overview'].includes(permission));
     assert.deepEqual(legacyApprover.permissions, originalPermissions);
     assert.equal(canApproveWorkflows(legacyApprover), true);
     assert.equal(canAutoApprove(legacyApprover), true);

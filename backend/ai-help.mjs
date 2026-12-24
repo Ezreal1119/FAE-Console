@@ -14,7 +14,8 @@ const permissionLabels = {
   delete_tasks: '删除任务',
   approve_workflows: '流程审核',
   auto_approve: '自动审核',
-  manage_people: '人员管理'
+  manage_people: '人员管理',
+  view_overview: '管理总览'
 };
 
 function currentUserContext(user) {

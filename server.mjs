@@ -115,7 +115,7 @@ const apiRoutes = new Map([
   ['/api/admin/project-applications', 'GET'], ['/api/admin/project-applications/review', 'POST'],
   ['/api/admin/task-extensions', 'GET'], ['/api/admin/task-extensions/review', 'POST'],
   ['/api/messages', 'GET'], ['/api/messages/read', 'POST'],
-  ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/people/workload', 'GET'],
+  ['/api/workspace', 'GET'], ['/api/workspace/badges', 'GET'], ['/api/workspace/overview', 'GET'], ['/api/people/workload', 'GET'],
   ['/api/tasks/list', 'GET'], ['/api/tasks/board', 'GET'], ['/api/tasks/export', 'GET'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
@@ -353,6 +353,7 @@ function privateApi(url, session, body) {
     case '/api/messages': return records.listMessages(session.user);
     case '/api/workspace': return records.workspace(session.user, url.searchParams.get('handledPage'));
     case '/api/workspace/badges': return records.workspaceBadges(session.user);
+    case '/api/workspace/overview': return records.workspaceOverview(session.user);
     case '/api/people/workload': return records.peopleWorkload(session.user);
     case '/api/tasks/list': return records.taskList(session.user, Object.fromEntries(url.searchParams));
     case '/api/tasks/board': return records.taskBoard(session.user);
