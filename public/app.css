@@ -531,9 +531,11 @@ button.share-tag { cursor: pointer; }
 .share-tag.active { border-color: var(--brand); background: #eaf0ff; color: #3151b1; font-weight: 650; }
 .share-tag-form { display: flex; gap: 8px; margin-top: 12px; }
 .share-tag-form input { flex: 1; min-width: 0; }
-.share-tag-picker { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
-.share-tag-picker legend { font-weight: 650; margin-bottom: 4px; }
-.share-tag-choice { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; font-weight: 400; }
+.share-tag-picker { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.share-tag-picker legend { flex: 1 0 100%; font-weight: 650; margin-bottom: 4px; }
+.share-tag-choice { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-weight: 400; cursor: pointer; }
+.share-tag-choice input { flex: none; width: 15px; height: 15px; min-height: 15px; margin: 0; padding: 0; accent-color: var(--brand); }
+.share-tag-choice:has(input:checked) { border-color: var(--brand); background: #eaf0ff; color: #3151b1; font-weight: 650; }
 .share-engage { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #eef2f7; }
 .share-react, .share-icon-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: #6b7a94; cursor: pointer; transition: background .18s ease, color .18s ease, transform .18s ease; }
 .share-react { gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 999px; font-size: .86rem; font-weight: 650; }
