@@ -62,7 +62,8 @@ const state = {
   projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '',
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
-  loadWarnings: [], workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null
+  loadWarnings: [], workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null,
+  shareExpanded: new Set()
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -79,6 +80,7 @@ let pageRefreshTimer;
 const resourceCache = new Map();
 const taskDetailsCache = new Map();
 const demandDetailsCache = new Map();
+const shareDetailCache = new Map();
 const pageCacheMs = 30_000;
 let authOptionsVersion = 0;
 let linkedTaskOpenVersion = 0;
@@ -608,6 +610,8 @@ function resetPageData() {
   resourceCache.clear();
   taskDetailsCache.clear();
   demandDetailsCache.clear();
+  shareDetailCache.clear();
+  state.shareExpanded.clear();
   Object.assign(state, { workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
     projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '' });
 }
@@ -722,6 +726,10 @@ async function loadPageData({ force = false, partial = false } = {}) {
       case 'shareList':
         state.shareList = value;
         state.listPages.shares = value.page;
+        for (const item of value.items ?? []) {
+          const cached = shareDetailCache.get(String(item.id));
+          if (cached && cached.updated_at !== item.updated_at) shareDetailCache.delete(String(item.id));
+        }
         break;
       case 'taskLink': break;
       case 'profiles': state[field] = [...value.data]; break;
@@ -3139,6 +3147,7 @@ function shareTagChips(tags, { filter = false } = {}) {
 const shareHeartIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.4S4.8 16 4.8 10.2A3.9 3.9 0 0 1 12 7.6a3.9 3.9 0 0 1 7.2 2.6C19.2 16 12 20.4 12 20.4Z"/></svg>';
 const shareBookmarkIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 4.8h9.6A1.2 1.2 0 0 1 18 6v13.1l-6-3.3-6 3.3V6a1.2 1.2 0 0 1 1.2-1.2Z"/></svg>';
 const shareLinkIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.2a3.6 3.6 0 0 0 5.1.1l2.2-2.2a3.6 3.6 0 0 0-5.1-5.1l-1.2 1.2"/><path d="M14 10.8a3.6 3.6 0 0 0-5.1-.1L6.7 12.9a3.6 3.6 0 1 0 5.1 5.1l1.2-1.2"/></svg>';
+const shareChevronIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5 15 12 9 17.5"/></svg>';
 function shareReactButton(share, kind) {
   const liked = kind === 'like';
   const on = liked ? share.liked : share.favorited;
@@ -3150,12 +3159,6 @@ function shareReactButton(share, kind) {
 }
 function shareLinkButton(id) {
   return `<button type="button" class="share-icon-btn" data-action="share-link" data-id="${text(id)}" aria-label="分享链接" title="分享链接">${shareLinkIcon}</button>`;
-}
-function shareEngageBar(share) {
-  return `<div class="share-engage">
-    ${shareReactButton(share, 'like')}
-    ${shareReactButton(share, 'favorite')}
-  </div>`;
 }
 function syncShareEngage(share) {
   const id = CSS.escape(String(share.id));
@@ -3180,23 +3183,84 @@ function pulseShareEngage(id, kind) {
     button.classList.add('pop');
   });
 }
+function shareCardOpen(id) {
+  return state.shareExpanded.has(String(id));
+}
+function shareCardDetail(share) {
+  return shareDetailCache.get(String(share.id)) ?? share;
+}
+function shareCardBody(share) {
+  const detail = shareCardDetail(share);
+  const files = detail.files ?? share.files ?? [];
+  const canEdit = detail.can_edit ?? share.can_edit;
+  const manage = canEdit
+    ? `<div class="share-card-manage">${action('编辑', 'share-edit', share.id)}${action('删除', 'share-delete', share.id, 'button danger')}</div>`
+    : '';
+  return `<div class="share-card-meta">
+      <span>${text(shareTimeLabel(detail))}</span>
+      <span>${files.length ? files.length + ' 个附件' : '无附件'}</span>
+    </div>
+    <div class="share-card-body share-detail-body">${shown(detail.body ?? share.excerpt)}</div>
+    <div class="detail-item"><strong>附件</strong>${files.length ? shareFileLinks({ id: share.id, files }) : '<p class="muted">暂无附件。</p>'}</div>
+    ${manage}`;
+}
 function shareCards(items) {
   const filtered = state.filters.shareQuery || state.filters.shareTag || state.filters.shareAuthor || ['mine', 'favorites'].includes(state.filters.shareScope);
   if (!items.length) return `<p class="empty">${filtered ? '没有匹配的经验分享。' : '还没有经验分享，点击右上角即可发布第一条。'}</p>`;
-  return `<div class="share-list" id="share-cards">${items.map(share => `<article class="share-card">
-    <div class="share-card-head">
-      <h3>${action(share.title, 'share-detail', share.id, 'link share-title')}</h3>
-      ${shareLinkButton(share.id)}
+  return `<div class="share-list" id="share-cards">${items.map(share => {
+    const id = text(share.id);
+    const open = shareCardOpen(share.id);
+    return `<article class="share-card${open ? ' open' : ''}" data-share-id="${id}">
+    <div class="share-card-summary">
+      <button type="button" class="share-card-toggle" data-action="share-toggle" data-id="${id}" aria-expanded="${open}" aria-controls="share-card-panel-${id}">
+        <span class="share-card-chevron">${shareChevronIcon}</span>
+        <span class="share-card-title">${text(share.title)}</span>
+      </button>
+      <div class="share-card-tags">${shareTagChips(share.tags)}</div>
+      <span class="share-card-author">${shown(share.author_name)}</span>
+      <div class="share-card-actions">
+        ${shareReactButton(share, 'like')}
+        ${shareReactButton(share, 'favorite')}
+        ${shareLinkButton(share.id)}
+      </div>
     </div>
-    <div class="share-card-meta">
-      <span>${shown(share.author_name)}</span>
-      <span>${text(shareTimeLabel(share))}</span>
-      <span>${share.file_count ? share.file_count + ' 个附件' : '无附件'}</span>
+    <div class="share-card-panel" id="share-card-panel-${id}"${open ? '' : ' inert'}>
+      <div class="share-card-panel-inner">${open ? shareCardBody(share) : ''}</div>
     </div>
-    ${shareTagChips(share.tags)}
-    <p>${shown(share.excerpt)}</p>
-    ${shareEngageBar(share)}
-  </article>`).join('')}</div>`;
+  </article>`;
+  }).join('')}</div>`;
+}
+async function loadShareDetail(id) {
+  const key = String(id);
+  const cached = shareDetailCache.get(key);
+  if (cached) return cached;
+  const session = state.user;
+  const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
+  if (state.user !== session) return share;
+  shareDetailCache.set(key, share);
+  return share;
+}
+function fillShareCard(id) {
+  const item = state.shareList?.items?.find(row => String(row.id) === String(id));
+  const card = document.querySelector(`.share-card[data-share-id="${CSS.escape(String(id))}"]`);
+  const inner = card?.querySelector('.share-card-panel-inner');
+  if (item && inner && shareCardOpen(id)) inner.innerHTML = shareCardBody(item);
+}
+async function toggleShareCard(id) {
+  const key = String(id);
+  if (shareCardOpen(key)) state.shareExpanded.delete(key);
+  else state.shareExpanded.add(key);
+  renderShareList();
+  $('#share-list')?.querySelector(`.share-card-toggle[data-id="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  if (!shareCardOpen(key) || shareDetailCache.has(key)) return;
+  const detail = await loadShareDetail(key);
+  if (!shareCardOpen(key)) return;
+  const item = state.shareList?.items?.find(row => String(row.id) === key);
+  if (item) Object.assign(item, {
+    body: detail.body, files: detail.files, can_edit: detail.can_edit,
+    updated_at: detail.updated_at, file_count: detail.file_count
+  });
+  fillShareCard(key);
 }
 function sharePagination(list) {
   const total = list?.total ?? 0;
@@ -3243,6 +3307,25 @@ function renderShareList() {
   host.innerHTML = shareListBody();
   const count = $('#share-count');
   if (count) count.textContent = sharePagination(state.shareList).countLabel;
+  void hydrateExpandedShareCards();
+}
+async function hydrateExpandedShareCards() {
+  const session = state.user;
+  await Promise.all([...state.shareExpanded].map(async id => {
+    if (!state.shareList?.items?.some(item => String(item.id) === String(id))) return;
+    try {
+      const detail = await loadShareDetail(id);
+      if (state.user !== session || !shareCardOpen(id)) return;
+      const item = state.shareList?.items?.find(row => String(row.id) === String(id));
+      if (item) Object.assign(item, {
+        body: detail.body, files: detail.files, can_edit: detail.can_edit,
+        updated_at: detail.updated_at, file_count: detail.file_count
+      });
+      fillShareCard(id);
+    } catch (error) {
+      if (state.user === session) toast(error.message);
+    }
+  }));
 }
 function shareRankMetric(sort) {
   return { likes: 'like_count', favorites: 'favorite_count' }[sort] || 'share_count';
@@ -3334,6 +3417,7 @@ function shareForm(share) {
         ? await post('/api/shares/update', { id: share.id, ...payload })
         : await post('/api/shares/create', payload);
       toast(editing ? '经验分享已更新。' : '经验分享已发布。');
+      shareDetailCache.delete(String(result.share.id));
       if (state.page === 'shares') void loadPageData({ force: true });
       if (dialog.open && dialog.contains(form)) void openShareDetail(result.share.id);
       return false;
@@ -3416,6 +3500,8 @@ function confirmDeleteShare(id) {
   confirmDelete('删除经验分享', '确定删除这条经验分享？附件也会一并删除。', async () => {
     await post('/api/shares/delete', { id });
     toast('经验分享已删除。');
+    shareDetailCache.delete(String(id));
+    state.shareExpanded.delete(String(id));
     if (dialog.open) dialog.close();
     if (state.page === 'shares') void loadPageData({ force: true });
   });
@@ -6633,6 +6719,7 @@ const actions = {
     return loadPageData({ force: true });
   },
   'share-detail': id => openShareDetail(id),
+  'share-toggle': id => toggleShareCard(id),
   'share-link': id => copyShareLink(id),
   'share-edit': async id => {
     const { share } = await request('/api/shares/detail?id=' + encodeURIComponent(id));
@@ -6643,6 +6730,7 @@ const actions = {
     const [shareId, fileId] = JSON.parse(id);
     const result = await post('/api/shares/attachments/delete', { shareId, fileId });
     toast('附件已删除。');
+    shareDetailCache.delete(String(shareId));
     if (state.page === 'shares') void loadPageData({ force: true });
     if (dialog.open) void openShareDetail(result.share.id);
   },
@@ -7138,6 +7226,12 @@ content.addEventListener('keydown', event => {
   }
 });
 content.addEventListener('click', event => {
+  const shareSummary = event.target.closest('.share-card-summary');
+  if (shareSummary && !event.target.closest('button, a')) {
+    const id = shareSummary.closest('.share-card')?.dataset.shareId;
+    if (id) void toggleShareCard(id).catch(error => toast(error.message));
+    return;
+  }
   const tab = event.target.closest('[data-project-stage-tab]');
   if (tab) selectProjectStageTab(tab);
   const drop = event.target.closest('[data-project-file-drop]');

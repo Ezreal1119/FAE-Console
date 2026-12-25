@@ -511,14 +511,32 @@ tr:last-child td { border-bottom: 0; }
   opacity: 0;
 }
 .custom-select-option[aria-selected="true"] .custom-select-check { opacity: 1; }
-.share-list { display: grid; gap: 16px; }
-.share-card { border: 1px solid #e4ebf4; border-radius: 16px; padding: 18px 20px 14px; background: var(--surface); box-shadow: 0 1px 0 #edf2f8; transition: box-shadow .22s ease, transform .22s ease, border-color .22s ease; }
-.share-card:hover { border-color: #d5e0ef; box-shadow: 0 10px 28px #15224712; transform: translateY(-1px); }
-.share-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.share-card h3 { margin: 0; flex: 1; min-width: 0; font-size: 1.05rem; line-height: 1.45; }
-.share-title { font-weight: 700; }
-.share-card-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: .84rem; margin-bottom: 10px; }
-.share-card p { margin: 12px 0 0; color: var(--ink); line-height: 1.65; overflow-wrap: anywhere; }
+.share-list { display: grid; gap: 8px; }
+.share-card { border: 1px solid #e4ebf4; border-radius: 14px; background: var(--surface); box-shadow: 0 1px 0 #edf2f8; transition: border-color .2s ease, box-shadow .2s ease; }
+.share-card:hover { border-color: #d3deee; box-shadow: 0 8px 22px #1522470d; }
+.share-card.open { border-color: #c9d6ee; box-shadow: 0 10px 26px #15224710; }
+.share-card-summary { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) auto auto; align-items: center; gap: 10px 14px; min-height: 58px; padding: 8px 12px 8px 8px; cursor: pointer; }
+.share-card-toggle { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 6px 4px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.share-card-toggle:focus-visible { outline: 3px solid #718cfa; outline-offset: 2px; border-radius: 8px; }
+.share-card-chevron { flex: none; display: grid; place-items: center; width: 22px; height: 22px; color: #7b8aa3; transition: transform .22s ease, color .22s ease; }
+.share-card-chevron svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.share-card.open .share-card-chevron { transform: rotate(90deg); color: var(--brand); }
+.share-card-title { min-width: 0; font-size: .98rem; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.share-card-tags { min-width: 0; }
+.share-card-tags .share-tag-list { gap: 6px; }
+.share-card-tags .share-tag { padding: 3px 8px; background: #f6f8fc; font-size: .76rem; }
+.share-card-author { color: var(--muted); font-size: .84rem; white-space: nowrap; }
+.share-card-actions { display: flex; align-items: center; gap: 2px; }
+.share-card .share-react { min-height: 32px; padding: 4px 8px; }
+.share-card .share-icon-btn { flex-basis: 32px; width: 32px; height: 32px; }
+.share-card-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .28s ease; }
+.share-card.open .share-card-panel { grid-template-rows: 1fr; }
+.share-card-panel-inner { overflow: hidden; min-height: 0; }
+.share-card.open .share-card-panel-inner { padding: 12px 18px 16px 42px; border-top: 1px solid #eef2f7; }
+.share-card-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: .84rem; }
+.share-card-body { margin-top: 12px; }
+.share-card-manage { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.share-card .detail-item { margin-top: 14px; }
 .share-detail { gap: 14px; }
 .share-detail-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .share-files { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
@@ -536,7 +554,6 @@ button.share-tag { cursor: pointer; }
 .share-tag-choice { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-weight: 400; cursor: pointer; }
 .share-tag-choice input { flex: none; width: 15px; height: 15px; min-height: 15px; margin: 0; padding: 0; accent-color: var(--brand); }
 .share-tag-choice:has(input:checked) { border-color: var(--brand); background: #eaf0ff; color: #3151b1; font-weight: 650; }
-.share-engage { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #eef2f7; }
 .share-react, .share-icon-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: #6b7a94; cursor: pointer; transition: background .18s ease, color .18s ease, transform .18s ease; }
 .share-react { gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 999px; font-size: .86rem; font-weight: 650; }
 .share-react span { min-width: 1ch; font-variant-numeric: tabular-nums; }
@@ -583,6 +600,14 @@ dialog.share-rank-dialog .share-rank-list { padding: 8px 22px 22px; }
 .share-rank-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #6d8cff, #3155d7); }
 .share-rank-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; color: #6b7a94; font-size: .78rem; font-variant-numeric: tabular-nums; }
 .share-rank-stats .on { color: #243a78; font-weight: 750; }
+@media (max-width: 860px) {
+  .share-card-summary { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title actions" "tags author"; }
+  .share-card-toggle { grid-area: title; }
+  .share-card-tags { grid-area: tags; }
+  .share-card-author { grid-area: author; justify-self: end; }
+  .share-card-actions { grid-area: actions; }
+  .share-card.open .share-card-panel-inner { padding-left: 18px; }
+}
 @media (max-width: 690px) {
   .share-rank-podium { flex-direction: column; align-items: stretch; }
   .share-rank-podium-item { max-width: none; }
@@ -597,8 +622,8 @@ dialog.share-rank-dialog .share-rank-list { padding: 8px 22px 22px; }
   100% { transform: scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .share-card, .share-react, .share-icon-btn, .share-react svg { transition: none; }
-  .share-card:hover, .share-react:hover, .share-icon-btn:hover, .share-react:active, .share-icon-btn:active { transform: none; }
+  .share-card, .share-card-chevron, .share-card-panel, .share-react, .share-icon-btn, .share-react svg { transition: none; }
+  .share-react:hover, .share-icon-btn:hover, .share-react:active, .share-icon-btn:active { transform: none; }
   .share-react.pop svg { animation: none; }
 }
 .pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
