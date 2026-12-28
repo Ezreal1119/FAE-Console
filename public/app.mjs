@@ -3760,7 +3760,19 @@ function personalTransferMeta(item) {
   if (item.status === 'error') return item.error || personalTransferLabels.error;
   return `${size} · ${personalTransferLabels[item.status] || item.status}`;
 }
+function paintPersonalTransferBadge() {
+  const badge = $('#personal-transfer-indicator');
+  if (!badge) return;
+  const active = (state.personalTransfers ?? []).filter(personalTransferActive);
+  if (!active.length || state.page === 'personalFiles' || !state.user) {
+    badge.hidden = true;
+    return;
+  }
+  badge.hidden = false;
+  badge.textContent = `上传中 ${active.length}`;
+}
 function paintPersonalTransfers() {
+  paintPersonalTransferBadge();
   const host = content.querySelector('[data-personal-transfer-host]');
   if (!host || state.page !== 'personalFiles') return;
   const panel = host.querySelector('[data-personal-transfers]');
@@ -3876,6 +3888,7 @@ function schedulePersonalTransferClear() {
     state.personalTransfers = [];
     paintPersonalTransfers();
   }, 2400);
+  paintPersonalTransferBadge();
 }
 async function runPersonalTransfers() {
   if (personalTransferBusy) return;
@@ -3883,7 +3896,7 @@ async function runPersonalTransfers() {
   const session = state.user;
   try {
     while (true) {
-      if (state.user !== session || state.page !== 'personalFiles') {
+      if (state.user !== session) {
         cancelPersonalTransfers({ silent: true });
         break;
       }
@@ -3919,7 +3932,7 @@ async function runPersonalTransfers() {
         paintPersonalTransfers();
       }
     }
-    if (state.user === session && state.page === 'personalFiles') {
+    if (state.user === session) {
       const groups = new Map();
       for (const item of state.personalTransfers.filter(row => row.status === 'uploaded')) {
         const key = item.folderId == null ? '' : String(item.folderId);
@@ -3950,14 +3963,10 @@ async function runPersonalTransfers() {
       if (saved) toast(saved === 1 ? '文件已保存到个人文件存储。' : `已保存 ${saved} 个文件。`);
       paintPersonalTransfers();
       schedulePersonalTransferClear();
-    } else if (state.user === session) {
-      const leftover = state.personalTransfers.filter(item => item.status === 'uploaded').map(item => item.id);
-      for (const item of state.personalTransfers.filter(row => row.status === 'uploaded')) item.status = 'cancelled';
-      if (leftover.length) await discardPersonalIds(leftover).catch(() => {});
     }
   } finally {
     personalTransferBusy = false;
-    if (state.user === session && state.page === 'personalFiles' && state.personalTransfers.some(item => item.status === 'queued')) {
+    if (state.user === session && state.personalTransfers.some(item => item.status === 'queued')) {
       void runPersonalTransfers();
     }
   }
@@ -4011,6 +4020,7 @@ function render() {
   const warnings = state.loadWarnings.length && !projectPages.includes(state.page)
     ? `<div class="panel actions" role="status"><span class="text-red">${text(state.loadWarnings.join('、'))}加载失败。</span>${action('重新加载', 'refresh', '', 'link')}</div>` : '';
   content.innerHTML = warnings + pages[state.page]();
+  paintPersonalTransferBadge();
 }
 function navigate(page) {
   if (!Object.hasOwn(pages, page) ||
@@ -4029,7 +4039,6 @@ function navigate(page) {
     }
   }
   if (state.page === 'shares' && page !== 'shares') clearShareLink();
-  if (state.page === 'personalFiles' && page !== 'personalFiles') cancelPersonalTransfers({ silent: true });
   state.projectStageTab = null;
   state.page = page;
   clearTimeout(taskSearchTimer);

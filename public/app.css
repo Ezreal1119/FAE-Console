@@ -168,6 +168,8 @@ select { appearance: none; padding-right: 30px; background-image: linear-gradien
 .signout:hover { text-decoration: underline; }
 .topbar { min-height: 59px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 clamp(18px, 3.7vw, 54px); background: #fff; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .87rem; }
 .topbar-right { display: flex; align-items: center; gap: 14px; }
+.topbar-transfer { border: 1px solid #d6e2ff; border-radius: 999px; background: #eef3ff; color: var(--brand-dark); padding: 5px 10px; font-size: .78rem; font-weight: 650; }
+.topbar-transfer:hover { background: #e4ecff; }
 .topbar-bell {
   position: relative;
   display: inline-flex;

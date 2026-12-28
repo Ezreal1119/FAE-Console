@@ -1,6 +1,6 @@
 {
   "name": "fae-console-desktop",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "工程小管家桌面客户端",
   "main": "main.cjs",
