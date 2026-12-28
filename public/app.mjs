@@ -1117,6 +1117,31 @@ function taskAutoPlanDialog() {
   syncState();
 }
 
+const desktopBlockedPreviewExtensions = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.vbs', '.vbe',
+  '.js', '.jse', '.wsf', '.wsh', '.ps1', '.psm1', '.reg', '.app',
+  '.command', '.sh', '.dll', '.cpl', '.hta', '.lnk', '.pif', '.msc',
+  '.msp', '.mst', '.jar', '.jnlp', '.chm', '.url', '.scf',
+  '.settingcontent-ms', '.library-ms', '.appref-ms', '.gadget',
+  '.inf', '.ins', '.isp', '.iso', '.img', '.vhd', '.vhdx', '.dmg',
+  '.pkg', '.action', '.workflow', '.applescript', '.scpt',
+  '.html', '.htm', '.xhtml', '.mht', '.mhtml', '.svg', '.swf',
+  '.apk', '.ipa', '.deb', '.rpm'
+]);
+
+function canDesktopPreviewAttachment(name) {
+  if (typeof window.faeDesktop?.previewAttachment !== 'function') return false;
+  const cleaned = String(name ?? '').trim().replace(/[. ]+$/g, '');
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && desktopBlockedPreviewExtensions.has(cleaned.slice(dot).toLowerCase())) return false;
+  return true;
+}
+
+function attachmentPreviewButton(url, name, cls = 'button') {
+  if (!canDesktopPreviewAttachment(name)) return '';
+  return `<button type="button" class="${cls}" data-action="attachment-preview" data-preview-url="${text(url)}" data-preview-name="${text(name || '')}">预览</button>`;
+}
+
 function attachmentUrl(taskId, fileId) {
   return '/api/attachments/' + encodeURIComponent(taskId) + '/' + encodeURIComponent(fileId);
 }
@@ -1124,9 +1149,12 @@ function demandAttachmentUrl(demandId, fileId) {
   return '/api/demand-attachments/' + encodeURIComponent(demandId) + '/' + encodeURIComponent(fileId);
 }
 function taskFiles(task, kind, { allowAppend = true } = {}) {
-  const links = task.attachments.filter(file => file.kind === kind).map(file => file.id
-    ? `<div><a class="link" href="${attachmentUrl(task.id, file.id)}" download>${text(file.name)}</a></div>`
-    : `<div>${text(file.name)} <small class="muted">桌面本地附件</small></div>`);
+  const links = task.attachments.filter(file => file.kind === kind).map(file => {
+    if (!file.id) return `<div>${text(file.name)} <small class="muted">桌面本地附件</small></div>`;
+    const url = attachmentUrl(task.id, file.id);
+    const preview = attachmentPreviewButton(url, file.name, 'link');
+    return `<div class="inline-file-row"><a class="link" href="${url}" download>${text(file.name)}</a>${preview}</div>`;
+  });
   const canAppend = allowAppend && (kind === 'requirement' ? task.canAppendRequirement : kind === 'delivery' && task.canAppendDelivery);
   if (canAppend) links.push(action('补传' + attachmentLabels[kind], 'task-attachment-append', JSON.stringify([task.id, kind]), 'link'));
   return links.join('') || '—';
@@ -2077,13 +2105,18 @@ function projectFilesListMarkup(attachments) {
   const list = [...(attachments ?? [])].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
   if (!list.length) return '<p class="muted text-small">暂无项目文件。</p>';
   const canDelete = canManageProjects();
-  return `<div class="upload-history-list">${list.map(file => `<div class="upload-history-item">
+  return `<div class="upload-history-list">${list.map(file => {
+    const url = '/api/project-attachments/' + encodeURIComponent(file.id);
+    const preview = attachmentPreviewButton(url, file.name);
+    return `<div class="upload-history-item">
     <div class="upload-history-meta"><strong>${text(file.name)}</strong><time class="muted text-small">${text(attachmentUploadTime(file.created_at))}</time></div>
     <div class="upload-history-actions">
-      <a class="button" href="/api/project-attachments/${encodeURIComponent(file.id)}" download>下载</a>
+      ${preview}
+      <a class="button" href="${url}" download>下载</a>
       ${canDelete ? `<button type="button" class="button danger" data-project-file-delete="${text(file.id)}">删除</button>` : ''}
     </div>
-  </div>`).join('')}</div>`;
+  </div>`;
+  }).join('')}</div>`;
 }
 
 function projectNpiOptions(people, currentId, currentName) {
@@ -3133,10 +3166,16 @@ function shareTimeLabel(share) {
 function shareFileLinks(share, { manage = false } = {}) {
   const files = share.files ?? [];
   if (!files.length) return '<p class="muted">暂无附件。</p>';
-  return `<ul class="share-files">${files.map(file => `<li class="share-file">
-    <a class="link" href="${shareAttachmentUrl(share.id, file.id)}" download>${text(file.name)}</a>
-    ${manage ? action('删除', 'share-file-delete', JSON.stringify([share.id, file.id]), 'link danger') : ''}
-  </li>`).join('')}</ul>`;
+  return `<ul class="share-files">${files.map(file => {
+    const url = shareAttachmentUrl(share.id, file.id);
+    const preview = attachmentPreviewButton(url, file.name, 'link');
+    const remove = manage ? action('删除', 'share-file-delete', JSON.stringify([share.id, file.id]), 'link danger') : '';
+    const trailing = (preview || remove) ? `<span class="share-file-actions">${preview}${remove}</span>` : '';
+    return `<li class="share-file">
+    <a class="link" href="${url}" download>${text(file.name)}</a>
+    ${trailing}
+  </li>`;
+  }).join('')}</ul>`;
 }
 function shareTagChips(tags, { filter = false } = {}) {
   if (!tags?.length) return '';
@@ -4623,13 +4662,15 @@ function renderTaskUploadHistory(id) {
       const name = file.id
         ? `<strong>${text(file.name)}</strong>`
         : `<strong>${text(file.name)}</strong> <small class="muted">桌面本地附件</small>`;
+      const url = file.id ? attachmentUrl(task.id, file.id) : '';
+      const preview = file.id ? attachmentPreviewButton(url, file.name) : '';
       const download = file.id
-        ? `<a class="button" href="${attachmentUrl(task.id, file.id)}" download>下载</a>`
+        ? `<a class="button" href="${url}" download>下载</a>`
         : '';
       const remove = file.id && (file.canDelete ?? task.canDeleteDelivery)
         ? `<button type="button" class="button danger" data-upload-delete="${text(file.id)}">删除</button>`
         : '';
-      const actionsHtml = (download || remove) ? `<div class="upload-history-actions">${download}${remove}</div>` : '';
+      const actionsHtml = (preview || download || remove) ? `<div class="upload-history-actions">${preview}${download}${remove}</div>` : '';
       const metaText = [file.uploader_name, attachmentUploadTime(file.created_at)].filter(Boolean).join(' · ');
       return `<div class="upload-history-item">
         <div class="upload-history-meta">${name}<time class="muted text-small">${text(metaText)}</time></div>
@@ -4653,8 +4694,10 @@ const openTaskRequirementFiles = taskDetailLoader(task => {
       const name = file.id
         ? `<strong>${text(file.name)}</strong>`
         : `<strong>${text(file.name)}</strong> <small class="muted">桌面本地附件</small>`;
+      const url = file.id ? attachmentUrl(task.id, file.id) : '';
+      const preview = file.id ? attachmentPreviewButton(url, file.name) : '';
       const download = file.id
-        ? `<div class="upload-history-actions"><a class="button" href="${attachmentUrl(task.id, file.id)}" download>下载</a></div>`
+        ? `<div class="upload-history-actions">${preview}<a class="button" href="${url}" download>下载</a></div>`
         : '';
       return `<div class="upload-history-item">
         <div class="upload-history-meta">${name}<time class="muted text-small">${text(attachmentUploadTime(file.created_at))}</time></div>
@@ -5990,11 +6033,13 @@ function demandDetail(id, returnTask = null) {
     const files = [...(row.attachments || [])].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
     filesContainer.hidden = !files.length;
     filesContainer.innerHTML = files.map(file => {
-      const download = `<a class="button" href="${demandAttachmentUrl(row.id, file.id)}" download>下载</a>`;
+      const url = demandAttachmentUrl(row.id, file.id);
+      const preview = attachmentPreviewButton(url, file.name);
+      const download = `<a class="button" href="${url}" download>下载</a>`;
       const remove = canManageFiles ? `<button type="button" class="button danger" data-demand-file-delete="${text(file.id)}">删除</button>` : '';
       return `<div class="upload-history-item">
         <div class="upload-history-meta"><strong>${text(file.name)}</strong><time class="muted text-small">${text(attachmentUploadTime(file.created_at))}</time></div>
-        <div class="upload-history-actions">${download}${remove}</div>
+        <div class="upload-history-actions">${preview}${download}${remove}</div>
       </div>`;
     }).join('');
   }
@@ -6999,7 +7044,26 @@ const actions = {
     render();
     catalog(kind);
   },
-  password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks
+  password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks,
+  'attachment-preview': async (_id, button) => {
+    if (typeof window.faeDesktop?.previewAttachment !== 'function') {
+      toast('当前客户端版本暂不支持直接预览，请更新桌面端或点击下载。');
+      return;
+    }
+    const url = button?.dataset.previewUrl;
+    const name = button?.dataset.previewName || '';
+    if (!url) return;
+    const originalLabel = button.textContent;
+    button.textContent = '打开中…';
+    try {
+      const result = await window.faeDesktop.previewAttachment({ url, name });
+      if (!result?.ok) toast(result?.error || '无法使用本机应用打开该文件，请点击下载。');
+    } catch {
+      toast('无法使用本机应用打开该文件，请点击下载。');
+    } finally {
+      button.textContent = originalLabel;
+    }
+  }
 };
 
 let switchingUser = false;

@@ -541,6 +541,7 @@ tr:last-child td { border-bottom: 0; }
 .share-detail-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .share-files { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .share-file { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.share-file-actions { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .share-tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .share-tag-manage { display: grid; gap: 8px; }
 .share-tag-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -658,6 +659,7 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .task-demand-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.1fr) minmax(0, .75fr) minmax(0, 1.35fr); gap: 10px 12px; margin: 0; }
 .task-demand-grid dd { font-size: .84rem; }
 .task-demand-files { padding-top: 8px; border-top: 1px solid var(--line); }
+.inline-file-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .task-schedule-summary { padding: 12px 14px; border-radius: 8px; background: var(--page); }
 .task-schedule-summary dd { font-variant-numeric: tabular-nums; }
 .plan-hours-field { display: grid; gap: 6px; }
