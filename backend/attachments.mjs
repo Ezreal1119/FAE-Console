@@ -61,7 +61,7 @@ export function openAttachments(store, storage) {
           for (const file of db.attachments) if (ids.has(file.id)) file.state = 'deleting';
         });
       }
-      for (const file of store.read().attachments.filter(row => row.state === 'deleting')) {
+      for (const file of store.read().attachments.filter(row => row.state === 'deleting' && !uploads.has(row.uploaded_by))) {
         try {
           await storage.remove(file);
           store.update(db => { db.attachments = db.attachments.filter(row => row.id !== file.id); });
@@ -92,14 +92,16 @@ export function openAttachments(store, storage) {
       const selected = new Set(ids);
       store.update(db => {
         for (const file of db.attachments) {
-          if (file.state === 'pending' && file.uploaded_by === user.id && selected.has(file.id)) file.state = 'deleting';
+          if ((file.state === 'pending' || file.state === 'uploading') && file.uploaded_by === user.id && selected.has(file.id)) {
+            file.state = 'deleting';
+          }
         }
       });
       void cleanup();
       return {};
     },
 
-    async upload(user, kind, req, signal, authorize) {
+    async upload(user, kind, req, signal, authorize, requestedId) {
       attachmentKind(kind);
       const declared = req.headers['content-length'];
       if (Number(declared) > attachmentLimit) throw new RequestError(413, '单个文件最多 100 MB。');
@@ -107,8 +109,14 @@ export function openAttachments(store, storage) {
       if (uploads.size >= 4 || uploads.has(user.id)) {
         throw new RequestError(429, '正在上传文件，请稍后重试。');
       }
+      if (requestedId != null && requestedId !== '' && (typeof requestedId !== 'string' || !uuid.test(requestedId))) {
+        throw new RequestError(400, '文件编号无效。');
+      }
+      if (requestedId && store.read().attachments.some(row => row.id === requestedId)) {
+        throw new RequestError(409, '文件编号已存在，请重新上传。');
+      }
 
-      const file = { id: randomUUID(), task_id: null, kind, uploaded_by: user.id, created_at: Date.now(), state: 'uploading' };
+      const file = { id: requestedId || randomUUID(), task_id: null, kind, uploaded_by: user.id, created_at: Date.now(), state: 'uploading' };
       let size = 0;
       let ready = false;
       async function* body() {
@@ -130,10 +138,21 @@ export function openAttachments(store, storage) {
         await storage.put(file, body, signal);
         signal.throwIfAborted();
         authorize();
-        store.update(db => {
-          const row = db.attachments.find(item => item.id === file.id);
-          Object.assign(row, { size, state: 'pending' });
-        });
+        const cancelled = store.read().attachments.find(item => item.id === file.id);
+        if (!cancelled || cancelled.state === 'deleting') {
+          await storage.remove(file).catch(() => {});
+          throw new RequestError(409, '上传已取消。');
+        }
+        try {
+          store.update(db => {
+            const row = db.attachments.find(item => item.id === file.id);
+            if (!row || row.state === 'deleting') throw new RequestError(409, '上传已取消。');
+            Object.assign(row, { size, state: 'pending' });
+          });
+        } catch (error) {
+          await storage.remove(file).catch(() => {});
+          throw error;
+        }
         ready = true;
         return { id: file.id };
       } finally {

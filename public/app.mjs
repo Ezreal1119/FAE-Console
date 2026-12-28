@@ -66,7 +66,7 @@ const state = {
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
   loadWarnings: [], workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null,
   shareExpanded: new Set(),
-  personalFolderId: null, personalDrive: null
+  personalFolderId: null, personalDrive: null, personalTransfers: []
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -232,6 +232,7 @@ function storeCatalog() { localStorage.setItem('yxt-web-catalog-' + state.user.i
 function showAuth(error = '') {
   const entering = $('#auth-view').hidden;
   setAiHelpEnabled(false);
+  cancelPersonalTransfers({ silent: true });
   state.user = null;
   state.tasks = [];
   state.demands = [];
@@ -610,6 +611,7 @@ function invalidateWrite(url, body) {
 }
 
 function resetPageData() {
+  cancelPersonalTransfers({ silent: true });
   clearTimeout(taskSearchTimer);
   clearTimeout(shareSearchTimer);
   clearTimeout(pageRefreshTimer);
@@ -620,7 +622,7 @@ function resetPageData() {
   shareDetailCache.clear();
   state.shareExpanded.clear();
   Object.assign(state, { workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
-    projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '', personalFolderId: null, personalDrive: null });
+    projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '', personalFolderId: null, personalDrive: null, personalTransfers: [] });
 }
 
 function taskQueryParams(scope = state.filters.taskScope) {
@@ -3633,17 +3635,25 @@ function personalFilesPage() {
   </div>`;
   const upload = `<div class="personal-upload" data-personal-file-upload>
     <input type="file" multiple hidden data-personal-file-input>
-    <button type="button" class="import-drop file-drop" data-personal-file-drop>
-      <strong>点击选择文件，或拖拽文件到这里</strong>
+    <button type="button" class="import-drop file-drop personal-drop" data-personal-file-drop>
+      <span class="personal-drop-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 16V5"/><path d="m8 9 4-4 4 4"/><path d="M5 19h14"/>
+        </svg>
+      </span>
+      <strong>把文件拖到这里，或点击选择</strong>
       <span>支持多选，每次最多 12 个，单个不超过 ${attachmentMaxLabel}</span>
     </button>
-    <p class="muted text-small" data-personal-upload-progress role="status" hidden></p>
+    <div data-personal-transfer-host>${personalTransferPanel()}</div>
     <p class="form-error" data-personal-file-error role="alert" hidden></p>
   </div>`;
   const folderRows = folders.map(folder => `<div class="personal-item">
     <button type="button" class="personal-item-main" data-action="personal-folder-open" data-id="${text(folder.id)}">
-      <strong>${text(folder.name)}</strong>
-      <small class="muted">${text(folder.item_count)} 项</small>
+      <span class="personal-kind folder" aria-hidden="true">DIR</span>
+      <span class="personal-item-copy">
+        <strong>${text(folder.name)}</strong>
+        <small class="muted">${text(folder.item_count)} 项</small>
+      </span>
     </button>
     <div class="upload-history-actions">
       ${action('重命名', 'personal-folder-rename', folder.id)}
@@ -3656,8 +3666,11 @@ function personalFilesPage() {
     const preview = attachmentPreviewButton(url, file.name);
     return `<div class="personal-item">
       <div class="personal-item-main">
-        <strong>${text(file.name)}</strong>
-        <small class="muted">${text(formatFileSize(file.size))} · ${text(attachmentUploadTime(file.created_at))}</small>
+        <span class="personal-kind" aria-hidden="true">${text(personalFileExt(file.name))}</span>
+        <span class="personal-item-copy">
+          <strong>${text(file.name)}</strong>
+          <small class="muted">${text(formatFileSize(file.size))} · ${text(attachmentUploadTime(file.created_at))}</small>
+        </span>
       </div>
       <div class="upload-history-actions">
         ${preview}
@@ -3676,17 +3689,287 @@ function personalFilesPage() {
   return heading(PAGE_TITLES.personalFiles, '只属于自己的文件和文件夹。', action('返回其他功能', 'extras-home') + action('刷新', 'refresh')) +
     panel('我的文件', toolbar + upload + list);
 }
+const personalTransferLabels = {
+  queued: '等待上传', uploading: '上传中', uploaded: '等待保存', done: '已保存', cancelled: '已取消', error: '上传失败'
+};
+let personalTransferBusy = false;
+let personalTransferAbort = null;
+let personalTransferClearTimer = 0;
+
+function personalTransferActive(item) {
+  return item && ['queued', 'uploading', 'uploaded'].includes(item.status);
+}
+function personalTransferPercent(item) {
+  if (item.status === 'done' || item.status === 'uploaded') return 100;
+  if (!item.size) return 0;
+  return Math.max(0, Math.min(100, Math.round((item.loaded / item.size) * 100)));
+}
+function personalTransferPanel() {
+  const items = state.personalTransfers ?? [];
+  if (!items.length) return '';
+  const active = items.filter(personalTransferActive);
+  const total = items.filter(item => item.status !== 'cancelled').reduce((sum, item) => sum + (item.size || 0), 0);
+  const loaded = items.filter(item => item.status !== 'cancelled').reduce((sum, item) => {
+    if (item.status === 'done' || item.status === 'uploaded') return sum + (item.size || 0);
+    return sum + Math.min(item.loaded || 0, item.size || 0);
+  }, 0);
+  const overall = total ? Math.round((loaded / total) * 100) : 0;
+  const failed = items.some(item => item.status === 'error');
+  const summary = active.length
+    ? `正在处理 ${active.length} 个文件 · ${overall}%`
+    : failed ? '有文件上传失败' : '本次传输已结束';
+  return `<section class="transfer-panel${failed && !active.length ? ' has-error' : ''}" data-personal-transfers>
+    <header class="transfer-head">
+      <div>
+        <strong>传输列表</strong>
+        <p class="muted text-small" data-transfer-summary>${text(summary)}</p>
+      </div>
+      ${active.length ? action('全部取消', 'personal-transfer-cancel-all', '', 'button') : ''}
+    </header>
+    <div class="transfer-overall" aria-hidden="true"><span data-transfer-overall style="width:${overall}%"></span></div>
+    <div class="transfer-list">${items.map(personalTransferRow).join('')}</div>
+  </section>`;
+}
+function personalTransferRow(item) {
+  const percent = personalTransferPercent(item);
+  const canCancel = personalTransferActive(item);
+  return `<article class="transfer-row ${text(item.status)}" data-transfer="${text(item.key)}">
+    <div class="transfer-file">
+      <span class="transfer-ext">${text(personalFileExt(item.name))}</span>
+      <div class="transfer-copy">
+        <strong>${text(item.name)}</strong>
+        <small data-transfer-meta>${text(personalTransferMeta(item))}</small>
+      </div>
+      <span class="transfer-status" data-transfer-status>${text(personalTransferLabels[item.status] || item.status)}</span>
+      <span class="transfer-percent" data-transfer-percent>${percent}%</span>
+      ${canCancel ? `<button type="button" class="transfer-cancel" data-action="personal-transfer-cancel" data-id="${text(item.key)}" aria-label="取消 ${text(item.name)}">取消</button>` : ''}
+    </div>
+    <div class="transfer-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" data-transfer-bar>
+      <span data-transfer-fill style="width:${percent}%"></span>
+    </div>
+  </article>`;
+}
+function personalFileExt(name) {
+  const dot = String(name ?? '').lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).trim() : '';
+  return (ext || 'FILE').slice(0, 4).toUpperCase();
+}
+function personalTransferMeta(item) {
+  const size = formatFileSize(item.size);
+  if (item.status === 'uploading') return `${formatFileSize(item.loaded)} / ${size} · ${personalTransferLabels.uploading}`;
+  if (item.status === 'error') return item.error || personalTransferLabels.error;
+  return `${size} · ${personalTransferLabels[item.status] || item.status}`;
+}
+function paintPersonalTransfers() {
+  const host = content.querySelector('[data-personal-transfer-host]');
+  if (!host || state.page !== 'personalFiles') return;
+  const panel = host.querySelector('[data-personal-transfers]');
+  if (!panel || panel.querySelectorAll('[data-transfer]').length !== state.personalTransfers.length) {
+    host.innerHTML = personalTransferPanel();
+    return;
+  }
+  const items = state.personalTransfers;
+  const active = items.filter(personalTransferActive);
+  const total = items.filter(item => item.status !== 'cancelled').reduce((sum, item) => sum + (item.size || 0), 0);
+  const loaded = items.filter(item => item.status !== 'cancelled').reduce((sum, item) => {
+    if (item.status === 'done' || item.status === 'uploaded') return sum + (item.size || 0);
+    return sum + Math.min(item.loaded || 0, item.size || 0);
+  }, 0);
+  const overall = total ? Math.round((loaded / total) * 100) : 0;
+  const failed = items.some(item => item.status === 'error');
+  panel.classList.toggle('has-error', failed && !active.length);
+  const summary = host.querySelector('[data-transfer-summary]');
+  if (summary) summary.textContent = active.length ? `正在处理 ${active.length} 个文件 · ${overall}%` : failed ? '有文件上传失败' : '本次传输已结束';
+  const overallBar = host.querySelector('[data-transfer-overall]');
+  if (overallBar) overallBar.style.width = overall + '%';
+  for (const item of items) {
+    const row = host.querySelector(`[data-transfer="${CSS.escape(item.key)}"]`);
+    if (!row) { host.innerHTML = personalTransferPanel(); return; }
+    const percent = personalTransferPercent(item);
+    row.className = 'transfer-row ' + item.status;
+    const meta = row.querySelector('[data-transfer-meta]');
+    const statusEl = row.querySelector('[data-transfer-status]');
+    const percentEl = row.querySelector('[data-transfer-percent]');
+    const bar = row.querySelector('[data-transfer-bar]');
+    const fill = row.querySelector('[data-transfer-fill]');
+    if (meta) meta.textContent = personalTransferMeta(item);
+    if (statusEl) statusEl.textContent = personalTransferLabels[item.status] || item.status;
+    if (percentEl) percentEl.textContent = percent + '%';
+    if (bar) bar.setAttribute('aria-valuenow', String(percent));
+    if (fill) fill.style.width = percent + '%';
+    const cancel = row.querySelector('[data-action="personal-transfer-cancel"]');
+    if (!personalTransferActive(item) && cancel) cancel.remove();
+  }
+  const cancelAll = host.querySelector('[data-action="personal-transfer-cancel-all"]');
+  if (!active.length && cancelAll) cancelAll.remove();
+}
+async function discardPersonalIds(ids) {
+  const unique = [...new Set(ids.filter(id => typeof id === 'string' && id))];
+  for (let index = 0; index < unique.length; index += 12) {
+    await post('/api/upload/discard', { ids: unique.slice(index, index + 12) });
+  }
+}
+function uploadPersonalFile(item, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload?kind=personal&id=' + encodeURIComponent(item.id));
+    xhr.responseType = 'json';
+    xhr.upload.addEventListener('progress', event => {
+      if (!event.lengthComputable || item.status === 'cancelled') return;
+      item.loaded = event.loaded;
+      item.size = event.total || item.size;
+      paintPersonalTransfers();
+    });
+    const abort = () => xhr.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    xhr.addEventListener('load', () => {
+      signal.removeEventListener('abort', abort);
+      const data = xhr.response && typeof xhr.response === 'object' ? xhr.response : null;
+      if (xhr.status === 401 && state.user) {
+        showAuth();
+        toast('登录已失效，请重新登录。');
+      }
+      if (xhr.status < 200 || xhr.status >= 300 || data?.error || data?.ok === false) {
+        reject(new Error(data?.message || data?.error || '上传失败，请稍后再试。'));
+        return;
+      }
+      resolve(data);
+    });
+    xhr.addEventListener('error', () => reject(new Error('无法连接工作台服务，请稍后再试。')));
+    xhr.addEventListener('abort', () => {
+      const error = new Error('上传已取消。');
+      error.name = 'AbortError';
+      reject(error);
+    });
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    xhr.send(item.file);
+  });
+}
+function cancelPersonalTransfer(key) {
+  const item = state.personalTransfers.find(row => row.key === key);
+  if (!personalTransferActive(item)) return;
+  item.status = 'cancelled';
+  item.abort?.();
+  paintPersonalTransfers();
+  if (item.id) void discardPersonalIds([item.id]).catch(() => {});
+}
+function cancelPersonalTransfers({ silent = false } = {}) {
+  const ids = [];
+  for (const item of state.personalTransfers ?? []) {
+    if (!personalTransferActive(item)) continue;
+    item.status = 'cancelled';
+    item.abort?.();
+    if (item.id) ids.push(item.id);
+  }
+  personalTransferAbort?.abort();
+  if (ids.length) void discardPersonalIds(ids).catch(() => {});
+  if (!silent) paintPersonalTransfers();
+}
+function schedulePersonalTransferClear() {
+  clearTimeout(personalTransferClearTimer);
+  if (state.personalTransfers.some(personalTransferActive) || state.personalTransfers.some(item => item.status === 'error')) return;
+  personalTransferClearTimer = setTimeout(() => {
+    if (state.personalTransfers.some(personalTransferActive)) return;
+    state.personalTransfers = [];
+    paintPersonalTransfers();
+  }, 2400);
+}
+async function runPersonalTransfers() {
+  if (personalTransferBusy) return;
+  personalTransferBusy = true;
+  const session = state.user;
+  try {
+    while (true) {
+      if (state.user !== session || state.page !== 'personalFiles') {
+        cancelPersonalTransfers({ silent: true });
+        break;
+      }
+      const item = state.personalTransfers.find(row => row.status === 'queued');
+      if (!item) break;
+      const controller = new AbortController();
+      personalTransferAbort = controller;
+      item.abort = () => controller.abort();
+      item.status = 'uploading';
+      item.loaded = 0;
+      paintPersonalTransfers();
+      try {
+        await uploadPersonalFile(item, controller.signal);
+        if (item.status === 'cancelled' || state.user !== session) {
+          item.status = 'cancelled';
+          await discardPersonalIds([item.id]).catch(() => {});
+          continue;
+        }
+        item.status = 'uploaded';
+        item.loaded = item.size;
+      } catch (error) {
+        if (item.status === 'cancelled' || error.name === 'AbortError') {
+          item.status = 'cancelled';
+          await discardPersonalIds([item.id]).catch(() => {});
+        } else {
+          item.status = 'error';
+          item.error = error.message;
+          await discardPersonalIds([item.id]).catch(() => {});
+        }
+      } finally {
+        item.abort = null;
+        if (personalTransferAbort === controller) personalTransferAbort = null;
+        paintPersonalTransfers();
+      }
+    }
+    if (state.user === session && state.page === 'personalFiles') {
+      const groups = new Map();
+      for (const item of state.personalTransfers.filter(row => row.status === 'uploaded')) {
+        const key = item.folderId == null ? '' : String(item.folderId);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+      for (const [key, items] of groups) {
+        try {
+          const result = await post('/api/personal-files/add', {
+            folder_id: key === '' ? null : Number(key),
+            files: items.map(item => ({ id: item.id, name: item.name }))
+          });
+          for (const item of items) item.status = 'done';
+          if (state.page === 'personalFiles' && (state.personalFolderId ?? null) === (key === '' ? null : Number(key))) {
+            applyPersonalDrive(result);
+          }
+        } catch (error) {
+          for (const item of items) {
+            item.status = 'error';
+            item.error = error.message;
+          }
+          await discardPersonalIds(items.map(item => item.id)).catch(() => {});
+          const errorEl = content.querySelector('[data-personal-file-error]');
+          if (errorEl) formError(errorEl, error.message);
+        }
+      }
+      const saved = state.personalTransfers.filter(item => item.status === 'done').length;
+      if (saved) toast(saved === 1 ? '文件已保存到个人文件存储。' : `已保存 ${saved} 个文件。`);
+      paintPersonalTransfers();
+      schedulePersonalTransferClear();
+    } else if (state.user === session) {
+      const leftover = state.personalTransfers.filter(item => item.status === 'uploaded').map(item => item.id);
+      for (const item of state.personalTransfers.filter(row => row.status === 'uploaded')) item.status = 'cancelled';
+      if (leftover.length) await discardPersonalIds(leftover).catch(() => {});
+    }
+  } finally {
+    personalTransferBusy = false;
+    if (state.user === session && state.page === 'personalFiles' && state.personalTransfers.some(item => item.status === 'queued')) {
+      void runPersonalTransfers();
+    }
+  }
+}
 async function uploadPersonalFiles(incoming) {
   if (state.page !== 'personalFiles') return;
-  const section = content.querySelector('[data-personal-file-upload]');
-  const drop = section?.querySelector('[data-personal-file-drop]');
-  const progress = section?.querySelector('[data-personal-upload-progress]');
-  const errorEl = section?.querySelector('[data-personal-file-error]');
-  if (!section || !drop || drop.disabled) return;
+  const errorEl = content.querySelector('[data-personal-file-error]');
   const valid = [];
   formError(errorEl, '');
+  const activeCount = state.personalTransfers.filter(personalTransferActive).length;
   for (const file of [...incoming].filter(item => item?.name)) {
-    if (valid.length >= 12) { formError(errorEl, '每次最多上传 12 个文件。'); break; }
+    if (activeCount + valid.length >= 12) { formError(errorEl, '每次最多上传 12 个文件。'); break; }
     if (!file.size || file.size > attachmentMaxBytes) { formError(errorEl, '请选择不超过 100 MB 的非空文件。'); continue; }
     if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
       formError(errorEl, '文件名称无效，请重新命名后上传。'); continue;
@@ -3694,31 +3977,23 @@ async function uploadPersonalFiles(incoming) {
     valid.push(file);
   }
   if (!valid.length) return;
-  const session = state.user;
-  const folderId = state.personalFolderId;
-  const uploaded = [];
-  drop.disabled = true;
-  try {
-    for (const [index, file] of valid.entries()) {
-      if (state.user !== session || state.page !== 'personalFiles' || state.personalFolderId !== folderId) return;
-      progress.textContent = `正在上传文件 ${index + 1} / ${valid.length}…`;
-      progress.hidden = false;
-      const { id } = await request('/api/upload?kind=personal', { method: 'POST', file });
-      uploaded.push({ id, name: file.name });
-    }
-    const result = await post('/api/personal-files/add', { folder_id: folderId, files: uploaded });
-    if (state.user === session && state.page === 'personalFiles') applyPersonalDrive(result);
-    toast('文件已保存到个人文件存储。');
-  } catch (error) {
-    if (uploaded.length && state.user === session) {
-      void post('/api/upload/discard', { ids: uploaded.map(item => item.id) }).catch(() => {});
-    }
-    if (state.user === session && state.page === 'personalFiles' && errorEl) formError(errorEl, error.message);
-    else toast(error.message);
-  } finally {
-    if (progress) progress.hidden = true;
-    if (drop) drop.disabled = false;
+  clearTimeout(personalTransferClearTimer);
+  if (!state.personalTransfers.some(personalTransferActive)) state.personalTransfers = [];
+  for (const file of valid) {
+    state.personalTransfers.push({
+      key: crypto.randomUUID(),
+      id: crypto.randomUUID(),
+      file,
+      name: file.name,
+      size: file.size,
+      loaded: 0,
+      folderId: state.personalFolderId,
+      status: 'queued',
+      error: ''
+    });
   }
+  paintPersonalTransfers();
+  void runPersonalTransfers();
 }
 
 const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage, workflowEditor: workflowEditorPage,
@@ -3754,6 +4029,7 @@ function navigate(page) {
     }
   }
   if (state.page === 'shares' && page !== 'shares') clearShareLink();
+  if (state.page === 'personalFiles' && page !== 'personalFiles') cancelPersonalTransfers({ silent: true });
   state.projectStageTab = null;
   state.page = page;
   clearTimeout(taskSearchTimer);
@@ -7221,6 +7497,8 @@ const actions = {
   },
   password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks,
   'extras-home': () => navigate('extras'),
+  'personal-transfer-cancel': id => cancelPersonalTransfer(id),
+  'personal-transfer-cancel-all': () => cancelPersonalTransfers(),
   'personal-folder-open': async id => {
     state.personalFolderId = id ? Number(id) : null;
     state.personalDrive = null;

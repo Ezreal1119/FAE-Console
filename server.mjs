@@ -506,7 +506,7 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
   if (path === '/api/upload') {
     try {
       const result = await streamResponse(res, signal => attachments.upload(
-        session.user, url.searchParams.get('kind'), req, signal, () => sessionFor(req, path)
+        session.user, url.searchParams.get('kind'), req, signal, () => sessionFor(req, path), url.searchParams.get('id')
       ));
       return sendJson(res, 200, { ok: true, ...result });
     } finally {
