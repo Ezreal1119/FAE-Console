@@ -520,6 +520,10 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
         db.users = db.users.filter(item => item.id !== user.id);
         db.profiles = db.profiles.filter(item => item.owner_id !== user.id);
         db.sessions = db.sessions.filter(item => item.user_id !== user.id);
+        db.personalFolders = (db.personalFolders ?? []).filter(folder => folder.owner_id !== user.id);
+        for (const file of db.attachments) {
+          if (file.kind === 'personal' && file.uploaded_by === user.id && file.state !== 'deleting') file.state = 'deleting';
+        }
         for (const item of db.sessions) {
           if (item.impersonated_user_id === user.id) delete item.impersonated_user_id;
         }

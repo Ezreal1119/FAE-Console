@@ -6,7 +6,7 @@ import ssh2 from 'ssh2';
 import { RequestError } from './store.mjs';
 
 const directories = new Map([
-  ['requirement', 'requirements'], ['delivery', 'deliverables'], ['project', 'projects'], ['share', 'shares'], ['legacy', 'legacy']
+  ['requirement', 'requirements'], ['delivery', 'deliverables'], ['project', 'projects'], ['share', 'shares'], ['personal', 'personal'], ['legacy', 'legacy']
 ]);
 const missingPath = error => error.code === 2 || error.code === 10;
 const sftpCall = (sftp, method, ...args) => new Promise((resolve, reject) => {
@@ -80,7 +80,7 @@ export function openSftpStorage(settings) {
   async function withSftp(operation, requestSignal) {
     if (!host) throw new RequestError(503, '附件存储暂不可用，请稍后重试。');
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6 * 60_000),
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15 * 60_000),
       ...(requestSignal ? [requestSignal] : [])]);
     signal.throwIfAborted();
     const client = new ssh2.Client();

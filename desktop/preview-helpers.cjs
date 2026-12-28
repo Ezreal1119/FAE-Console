@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
-const MAX_PREVIEW_BYTES = 50 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 100 * 1024 * 1024;
 
 const blockedOpenExtensions = new Set([
   '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.vbs', '.vbe',
@@ -20,7 +20,8 @@ const attachmentApiPatterns = [
   /^\/api\/attachments\/\d+(?:\/[a-f0-9-]{36})?$/,
   /^\/api\/demand-attachments\/\d+\/[a-f0-9-]{36}$/,
   /^\/api\/(?:admin\/)?project-attachments\/[a-f0-9-]{36}$/,
-  /^\/api\/share-attachments\/\d+\/[a-f0-9-]{36}$/
+  /^\/api\/share-attachments\/\d+\/[a-f0-9-]{36}$/,
+  /^\/api\/personal-attachments\/[a-f0-9-]{36}$/
 ];
 
 const windowsReservedNames = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

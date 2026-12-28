@@ -124,7 +124,7 @@ function downloadPreviewOnce({ resolved, senderSession, sessionKey, explicitCook
       if (Number.isFinite(contentLength) && contentLength > MAX_PREVIEW_BYTES) {
         failed = true;
         request.abort();
-        finish({ ok: false, error: '文件超过 50 MB 预览上限，请点击下载查看。' });
+        finish({ ok: false, error: '文件超过 100 MB 预览上限，请点击下载查看。' });
         return;
       }
 
@@ -180,7 +180,7 @@ function downloadPreviewOnce({ resolved, senderSession, sessionKey, explicitCook
         if (written > MAX_PREVIEW_BYTES) {
           failed = true;
           request.abort();
-          finish({ ok: false, error: '文件超过 50 MB 预览上限，请点击下载查看。' });
+          finish({ ok: false, error: '文件超过 100 MB 预览上限，请点击下载查看。' });
           return;
         }
         writer.write(chunk);

@@ -704,6 +704,15 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .upload-history-meta { min-width: 0; display: grid; gap: 2px; }
 .upload-history-meta strong, .upload-history-meta a { overflow-wrap: anywhere; }
 .upload-history-meta time { font-variant-numeric: tabular-nums; }
+.personal-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
+.personal-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.personal-breadcrumb .link { padding: 0; }
+.personal-upload { display: grid; gap: 8px; margin-bottom: 14px; }
+.personal-list { display: grid; gap: 8px; }
+.personal-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
+.personal-item-main { min-width: 0; display: grid; gap: 2px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; }
+button.personal-item-main { cursor: pointer; }
+.personal-item-main strong { overflow-wrap: anywhere; }
 .task-history-item { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
 .task-history-header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .task-history-header time { font-variant-numeric: tabular-nums; }

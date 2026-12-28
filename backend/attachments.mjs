@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './store.mjs';
 
-export const attachmentLimit = 50 * 1024 * 1024;
+export const attachmentLimit = 100 * 1024 * 1024;
 const batchLimit = 12;
 const expiry = 24 * 60 * 60 * 1000;
-const kinds = new Set(['requirement', 'delivery', 'project', 'share']);
+const kinds = new Set(['requirement', 'delivery', 'project', 'share', 'personal']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export function attachmentKind(kind) {
@@ -102,7 +102,7 @@ export function openAttachments(store, storage) {
     async upload(user, kind, req, signal, authorize) {
       attachmentKind(kind);
       const declared = req.headers['content-length'];
-      if (Number(declared) > attachmentLimit) throw new RequestError(413, '单个文件最多 50 MB。');
+      if (Number(declared) > attachmentLimit) throw new RequestError(413, '单个文件最多 100 MB。');
       if (declared === '0') throw new RequestError(400, '请选择非空文件。');
       if (uploads.size >= 4 || uploads.has(user.id)) {
         throw new RequestError(429, '正在上传文件，请稍后重试。');
@@ -114,7 +114,7 @@ export function openAttachments(store, storage) {
       async function* body() {
         for await (const chunk of req.iterator({ destroyOnReturn: false })) {
           size += chunk.length;
-          if (size > attachmentLimit) throw new RequestError(413, '单个文件最多 50 MB。');
+          if (size > attachmentLimit) throw new RequestError(413, '单个文件最多 100 MB。');
           yield chunk;
         }
         if (!size) throw new RequestError(400, '请选择非空文件。');

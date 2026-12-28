@@ -10,6 +10,7 @@ import {
 } from './backend/accounts.mjs';
 import { loadAiHelp } from './backend/ai-help.mjs';
 import { openAttachments } from './backend/attachments.mjs';
+import { openPersonalFiles } from './backend/personal-files.mjs';
 import { MEMBER_IMPORT_LIMIT_BYTES, readMemberWorkbook } from './backend/member-import.mjs';
 import { PROJECT_IMPORT_LIMIT_BYTES, buildProjectExportWorkbook, readProjectWorkbook } from './backend/project-import.mjs';
 import { seedProjectRequirements, upgradeProjectRequirements } from './backend/project-requirements.mjs';
@@ -53,6 +54,7 @@ const aiHelp = await loadAiHelp(process.env);
 const aiHelpCapability = aiHelp ? { aiHelpEnabled: true } : {};
 const storage = openSftpStorage(process.env);
 const attachments = openAttachments(store, storage);
+const personalFiles = openPersonalFiles(store, { cleanupAttachments: attachments.cleanup });
 let directConfig;
 try { directConfig = readWecomDirectConfig(process.env); }
 catch (error) { console.error('企微私聊未启用：', error.message); }
@@ -122,6 +124,10 @@ const apiRoutes = new Map([
   ['/api/shares/attachments/delete', 'POST'],
   ['/api/shares/tags', 'POST'], ['/api/shares/tags/delete', 'POST'],
   ['/api/shares/like', 'POST'], ['/api/shares/favorite', 'POST'],
+  ['/api/personal-files', 'GET'], ['/api/personal-files/add', 'POST'],
+  ['/api/personal-files/rename', 'POST'], ['/api/personal-files/move', 'POST'], ['/api/personal-files/delete', 'POST'],
+  ['/api/personal-folders', 'POST'], ['/api/personal-folders/rename', 'POST'],
+  ['/api/personal-folders/move', 'POST'], ['/api/personal-folders/delete', 'POST'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
   ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
@@ -371,6 +377,15 @@ function privateApi(url, session, body) {
     case '/api/shares/tags/delete': return records.deleteShareTag(session.user, body);
     case '/api/shares/like': return records.toggleShareLike(session.user, body);
     case '/api/shares/favorite': return records.toggleShareFavorite(session.user, body);
+    case '/api/personal-files': return personalFiles.list(session.user, Object.fromEntries(url.searchParams));
+    case '/api/personal-files/add': return personalFiles.addFiles(session.user, body);
+    case '/api/personal-files/rename': return personalFiles.renameFile(session.user, body);
+    case '/api/personal-files/move': return personalFiles.moveFile(session.user, body);
+    case '/api/personal-files/delete': return personalFiles.deleteFile(session.user, body);
+    case '/api/personal-folders': return personalFiles.createFolder(session.user, body);
+    case '/api/personal-folders/rename': return personalFiles.renameFolder(session.user, body);
+    case '/api/personal-folders/move': return personalFiles.moveFolder(session.user, body);
+    case '/api/personal-folders/delete': return personalFiles.deleteFolder(session.user, body);
     case '/api/tasks/board': return records.taskBoard(session.user);
     case '/api/tasks/export': return records.taskExport(session.user, Object.fromEntries(url.searchParams));
     case '/api/messages/read': return records.markMessagesRead(session.user, body);
@@ -398,13 +413,14 @@ function privateApi(url, session, body) {
     case '/api/admin/reset-account': return accounts.resetMember(session.user, body);
     case '/api/admin/delete-account':
       accounts.deleteMember(session.user, body.userId);
+      void attachments.cleanup();
       return {};
     case '/api/db': return records.query(session.user, body);
     default: throw new RequestError(404, '接口不存在。');
   }
 }
 
-async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute) {
+async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute, personalAttachmentRoute) {
   const path = url.pathname;
   if (path === '/api/version') {
     return sendJson(res, 200, { ok: true, version: appVersion });
@@ -441,6 +457,7 @@ async function handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, 
   if (demandAttachmentRoute) return await download(res, records.demandAttachmentForDownload(session.user, demandAttachmentRoute[1], demandAttachmentRoute[2]));
   if (projectAttachmentRoute) return await download(res, records.projectAttachmentForDownload(session.user, projectAttachmentRoute[1]));
   if (shareAttachmentRoute) return await download(res, records.shareAttachmentForDownload(session.user, shareAttachmentRoute[1], shareAttachmentRoute[2]));
+  if (personalAttachmentRoute) return await download(res, personalFiles.fileForDownload(session.user, personalAttachmentRoute[1]));
   if (path === '/api/admin/projects/export-template') {
     const workbook = await buildProjectExportWorkbook(records.projectExportData(session.user));
     res.writeHead(200, {
@@ -524,12 +541,13 @@ const server = createServer(async (req, res) => {
     const demandAttachmentRoute = path.match(/^\/api\/demand-attachments\/(\d+)\/([a-f0-9-]{36})$/);
     const projectAttachmentRoute = path.match(/^\/api\/(?:admin\/)?project-attachments\/([a-f0-9-]{36})$/);
     const shareAttachmentRoute = path.match(/^\/api\/share-attachments\/(\d+)\/([a-f0-9-]{36})$/);
-    const method = apiRoutes.get(path) || (attachmentRoute || demandAttachmentRoute || projectAttachmentRoute || shareAttachmentRoute ? 'GET' : undefined);
+    const personalAttachmentRoute = path.match(/^\/api\/personal-attachments\/([a-f0-9-]{36})$/);
+    const method = apiRoutes.get(path) || (attachmentRoute || demandAttachmentRoute || projectAttachmentRoute || shareAttachmentRoute || personalAttachmentRoute ? 'GET' : undefined);
     if (!method) throw new RequestError(404, '页面或接口不存在。');
     if (req.method !== method) throw new RequestError(405, '请求方法不受支持。');
     if (method === 'POST') checkOrigin(req);
 
-    await handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute);
+    await handleApi(req, res, url, attachmentRoute, demandAttachmentRoute, projectAttachmentRoute, shareAttachmentRoute, personalAttachmentRoute);
   } catch (error) {
     if (res.destroyed) return;
     if (res.headersSent) return res.destroy();

@@ -27,7 +27,9 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === '�
 const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范', shares: '经验分享' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范', shares: '经验分享', extras: '其他功能' };
+const attachmentMaxBytes = 100 * 1024 * 1024;
+const attachmentMaxLabel = '100 MB';
 const dictionaries = { teams: '团队', roles: '岗位' };
 const catalogLabels = { proposer: '需求提出方', device_type: '设备类型', project_stage: '项目阶段', task_status: '任务状态', project_manager: '项目经理' };
 const catalogTabs = [...Object.entries(catalogLabels).filter(([key]) => key !== 'project_manager'), ['workflow', '任务模板配置']];
@@ -63,7 +65,8 @@ const state = {
   projectTemplate: null, projectTemplateError: '', projectTemplateType: '标准项目',
   guidelines: undefined, guidelinesError: '', guidelinesPending: false,
   loadWarnings: [], workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null,
-  shareExpanded: new Set()
+  shareExpanded: new Set(),
+  personalFolderId: null, personalDrive: null
 };
 let toastTimer;
 let demandCatalogLoad;
@@ -594,6 +597,10 @@ function invalidateWrite(url, body) {
     invalidateResources('shares');
     return;
   }
+  if (url.startsWith('/api/personal-')) {
+    invalidateResources('personalDrive');
+    return;
+  }
   if (url.startsWith('/api/tasks/') || url.startsWith('/api/demands/') || url.startsWith('/api/admin/') || url === '/api/db') {
     invalidateResources('tasks', 'workspace', 'overview', 'board', 'workload', 'badges', 'messages', 'demands',
       'projectApplications', 'myProjectApplications', 'taskExtensions', 'projectDetail', 'projects', 'taskDetail', 'demandDetail');
@@ -613,7 +620,7 @@ function resetPageData() {
   shareDetailCache.clear();
   state.shareExpanded.clear();
   Object.assign(state, { workspace: null, overview: null, taskList: null, shareList: null, board: null, workload: {}, approvals: null, loadWarnings: [],
-    projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '' });
+    projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '', personalFolderId: null, personalDrive: null });
 }
 
 function taskQueryParams(scope = state.filters.taskScope) {
@@ -663,6 +670,11 @@ function currentPageRequests(force) {
         page: state.listPages.shares
       });
       return [['shareList', '经验分享', read('shares:' + params, '/api/shares?' + params)]];
+    }
+    case 'extras': {
+      const params = new URLSearchParams();
+      if (state.personalFolderId != null) params.set('folder_id', String(state.personalFolderId));
+      return [['personalDrive', '个人文件存储', read('personalDrive:' + params, '/api/personal-files?' + params)]];
     }
     case 'people': return [
       ['profiles', '人员档案', records('profiles')],
@@ -2169,11 +2181,11 @@ function projectDetailPage() {
       </div>
     </form>
     <div class="project-files-section" data-project-file-upload>
-      <p class="file-upload-title">项目文件（每次最多 12 个，每个最多 50 MB）</p>
+      <p class="file-upload-title">项目文件（每次最多 12 个，每个最多 100 MB）</p>
       <input type="file" multiple hidden data-project-file-input>
       <button type="button" class="import-drop file-drop" data-project-file-drop>
         <strong>点击选择文件，或拖拽文件到这里</strong>
-        <span>支持多选，每次最多 12 个，单个不超过 50 MB</span>
+        <span>支持多选，每次最多 12 个，单个不超过 100 MB</span>
       </button>
       <p class="muted text-small" data-project-upload-progress role="status" hidden></p>
       <p class="form-error" data-project-file-error role="alert" hidden></p>
@@ -2665,7 +2677,7 @@ function projectForm(initial = {}) {
     formError(message, '');
     for (const file of [...event.target.files].filter(item => item?.name)) {
       if (next.length >= 12) { formError(message, '每项最多上传 12 个文件。'); break; }
-      if (!file.size || file.size > 50 * 1024 * 1024) { formError(message, '请选择不超过 50 MB 的非空文件。'); continue; }
+      if (!file.size || file.size > attachmentMaxBytes) { formError(message, '请选择不超过 100 MB 的非空文件。'); continue; }
       if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
         formError(message, '文件名称无效，请重新命名后上传。'); continue;
       }
@@ -2740,7 +2752,7 @@ async function uploadProjectFiles(incoming) {
   formError(errorEl, '');
   for (const file of [...incoming].filter(item => item?.name)) {
     if (valid.length >= 12) { formError(errorEl, '每次最多上传 12 个文件。'); break; }
-    if (!file.size || file.size > 50 * 1024 * 1024) { formError(errorEl, '请选择不超过 50 MB 的非空文件。'); continue; }
+    if (!file.size || file.size > attachmentMaxBytes) { formError(errorEl, '请选择不超过 100 MB 的非空文件。'); continue; }
     if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
       formError(errorEl, '文件名称无效，请重新命名后上传。'); continue;
     }
@@ -3546,8 +3558,162 @@ function confirmDeleteShare(id) {
   });
 }
 
+function formatFileSize(bytes) {
+  const size = Number(bytes);
+  if (!Number.isFinite(size) || size < 0) return '—';
+  if (size < 1024) return size + ' B';
+  if (size < 1024 * 1024) return (size / 1024).toFixed(size < 10 * 1024 ? 1 : 0) + ' KB';
+  return (size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0) + ' MB';
+}
+function personalDriveUrl(fileId) {
+  return '/api/personal-attachments/' + encodeURIComponent(fileId);
+}
+function personalFolderQuery() {
+  const params = new URLSearchParams();
+  if (state.personalFolderId != null) params.set('folder_id', String(state.personalFolderId));
+  return params;
+}
+async function reloadPersonalDrive() {
+  const result = await request('/api/personal-files?' + personalFolderQuery());
+  state.personalDrive = result;
+  state.personalFolderId = result.folder_id ?? null;
+  if (state.page === 'extras') render();
+  return result;
+}
+function applyPersonalDrive(result) {
+  state.personalDrive = result;
+  if (result.folder_id !== undefined) state.personalFolderId = result.folder_id;
+  if (state.page === 'extras') render();
+}
+function personalMoveOptions(movingFolderId = null) {
+  const tree = state.personalDrive?.folders_tree ?? [];
+  const blocked = new Set();
+  if (movingFolderId != null) {
+    blocked.add(Number(movingFolderId));
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const folder of tree) {
+        if (folder.parent_id != null && blocked.has(folder.parent_id) && !blocked.has(folder.id)) {
+          blocked.add(folder.id);
+          grew = true;
+        }
+      }
+    }
+  }
+  return [{ id: '', path: '根目录' }, ...tree.filter(folder => !blocked.has(folder.id)).map(folder => ({ id: String(folder.id), path: folder.path }))];
+}
+function extrasPage() {
+  const drive = state.personalDrive;
+  const crumbs = drive?.breadcrumbs ?? [];
+  const folders = drive?.folders ?? [];
+  const files = drive?.files ?? [];
+  const breadcrumb = `<nav class="personal-breadcrumb" aria-label="当前目录">
+    <button type="button" class="link" data-action="personal-folder-open" data-id="">根目录</button>
+    ${crumbs.map(item => `<span aria-hidden="true">/</span><button type="button" class="link" data-action="personal-folder-open" data-id="${text(item.id)}">${text(item.name)}</button>`).join('')}
+  </nav>`;
+  const currentFolderActions = state.personalFolderId == null ? '' :
+    action('重命名当前文件夹', 'personal-folder-rename', state.personalFolderId) +
+    action('移动当前文件夹', 'personal-folder-move', state.personalFolderId);
+  const toolbar = `<div class="personal-toolbar">
+    ${breadcrumb}
+    <div class="actions">
+      ${action('新建文件夹', 'personal-folder-new', '', 'button')}
+      ${currentFolderActions}
+    </div>
+  </div>`;
+  const upload = `<div class="personal-upload" data-personal-file-upload>
+    <input type="file" multiple hidden data-personal-file-input>
+    <button type="button" class="import-drop file-drop" data-personal-file-drop>
+      <strong>点击选择文件，或拖拽文件到这里</strong>
+      <span>支持多选，每次最多 12 个，单个不超过 ${attachmentMaxLabel}</span>
+    </button>
+    <p class="muted text-small" data-personal-upload-progress role="status" hidden></p>
+    <p class="form-error" data-personal-file-error role="alert" hidden></p>
+  </div>`;
+  const folderRows = folders.map(folder => `<div class="personal-item">
+    <button type="button" class="personal-item-main" data-action="personal-folder-open" data-id="${text(folder.id)}">
+      <strong>${text(folder.name)}</strong>
+      <small class="muted">${text(folder.item_count)} 项</small>
+    </button>
+    <div class="upload-history-actions">
+      ${action('重命名', 'personal-folder-rename', folder.id)}
+      ${action('移动', 'personal-folder-move', folder.id)}
+      ${action('删除', 'personal-folder-delete', folder.id, 'button danger')}
+    </div>
+  </div>`).join('');
+  const fileRows = files.map(file => {
+    const url = personalDriveUrl(file.id);
+    const preview = attachmentPreviewButton(url, file.name);
+    return `<div class="personal-item">
+      <div class="personal-item-main">
+        <strong>${text(file.name)}</strong>
+        <small class="muted">${text(formatFileSize(file.size))} · ${text(attachmentUploadTime(file.created_at))}</small>
+      </div>
+      <div class="upload-history-actions">
+        ${preview}
+        <a class="button" href="${url}" download>下载</a>
+        ${action('重命名', 'personal-file-rename', file.id)}
+        ${action('移动', 'personal-file-move', file.id)}
+        ${action('删除', 'personal-file-delete', file.id, 'button danger')}
+      </div>
+    </div>`;
+  }).join('');
+  const list = !drive
+    ? '<p class="empty">正在读取个人文件…</p>'
+    : (!folders.length && !files.length
+      ? '<p class="empty">这个文件夹是空的，可以上传文件或新建文件夹。</p>'
+      : `<div class="personal-list">${folderRows}${fileRows}</div>`);
+  return heading(PAGE_TITLES.extras, '这里放置独立小功能。个人文件仅自己可见，可按文件夹整理。', action('刷新', 'refresh')) +
+    panel('个人文件存储', toolbar + upload + list);
+}
+async function uploadPersonalFiles(incoming) {
+  if (state.page !== 'extras') return;
+  const section = content.querySelector('[data-personal-file-upload]');
+  const drop = section?.querySelector('[data-personal-file-drop]');
+  const progress = section?.querySelector('[data-personal-upload-progress]');
+  const errorEl = section?.querySelector('[data-personal-file-error]');
+  if (!section || !drop || drop.disabled) return;
+  const valid = [];
+  formError(errorEl, '');
+  for (const file of [...incoming].filter(item => item?.name)) {
+    if (valid.length >= 12) { formError(errorEl, '每次最多上传 12 个文件。'); break; }
+    if (!file.size || file.size > attachmentMaxBytes) { formError(errorEl, '请选择不超过 100 MB 的非空文件。'); continue; }
+    if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
+      formError(errorEl, '文件名称无效，请重新命名后上传。'); continue;
+    }
+    valid.push(file);
+  }
+  if (!valid.length) return;
+  const session = state.user;
+  const folderId = state.personalFolderId;
+  const uploaded = [];
+  drop.disabled = true;
+  try {
+    for (const [index, file] of valid.entries()) {
+      if (state.user !== session || state.page !== 'extras' || state.personalFolderId !== folderId) return;
+      progress.textContent = `正在上传文件 ${index + 1} / ${valid.length}…`;
+      progress.hidden = false;
+      const { id } = await request('/api/upload?kind=personal', { method: 'POST', file });
+      uploaded.push({ id, name: file.name });
+    }
+    const result = await post('/api/personal-files/add', { folder_id: folderId, files: uploaded });
+    if (state.user === session && state.page === 'extras') applyPersonalDrive(result);
+    toast('文件已保存到个人文件存储。');
+  } catch (error) {
+    if (uploaded.length && state.user === session) {
+      void post('/api/upload/discard', { ids: uploaded.map(item => item.id) }).catch(() => {});
+    }
+    if (state.user === session && state.page === 'extras' && errorEl) formError(errorEl, error.message);
+    else toast(error.message);
+  } finally {
+    if (progress) progress.hidden = true;
+    if (drop) drop.disabled = false;
+  }
+}
+
 const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage, workflowEditor: workflowEditorPage,
-  people: peoplePage, board: boardPage, guidelines: guidelinesPage, shares: sharesPage };
+  people: peoplePage, board: boardPage, guidelines: guidelinesPage, shares: sharesPage, extras: extrasPage };
 function render() {
   if (!state.user) return;
   const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page === 'workflowEditor' ? 'demandCatalog' : state.page;
@@ -4733,13 +4899,13 @@ async function openLocalSelectedFile(file) {
 
 const uploadProgress = '<p class="muted text-small" data-upload-progress role="status" hidden></p>';
 function taskFileField(kind, required = false) {
-  const title = attachmentLabels[kind] + '（' + (required ? '必填，' : '选填，') + '每次最多 12 个，每个最多 50 MB）';
+  const title = attachmentLabels[kind] + '（' + (required ? '必填，' : '选填，') + '每次最多 12 个，每个最多 100 MB）';
   return `<div class="file-upload-field" data-file-upload>
     <p class="file-upload-title">${text(title)}</p>
     <input name="files" type="file" multiple hidden>
     <button type="button" class="import-drop file-drop">
       <strong>点击选择文件，或拖拽文件到这里</strong>
-      <span>支持多选，每次最多 12 个，单个不超过 50 MB</span>
+      <span>支持多选，每次最多 12 个，单个不超过 100 MB</span>
     </button>
     <ul class="file-selected-list" data-selected-files hidden></ul>
   </div>`;
@@ -4773,8 +4939,8 @@ function bindTaskFilePicker(form, { onFiles } = {}) {
           formError(message, '每次最多上传 12 个文件。');
           break;
         }
-        if (!file.size || file.size > 50 * 1024 * 1024) {
-          formError(message, '请选择不超过 50 MB 的非空文件。');
+        if (!file.size || file.size > attachmentMaxBytes) {
+          formError(message, '请选择不超过 100 MB 的非空文件。');
           continue;
         }
         if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
@@ -4792,8 +4958,8 @@ function bindTaskFilePicker(form, { onFiles } = {}) {
         formError(message, '每次最多上传 12 个文件。');
         break;
       }
-      if (!file.size || file.size > 50 * 1024 * 1024) {
-        formError(message, '请选择不超过 50 MB 的非空文件。');
+      if (!file.size || file.size > attachmentMaxBytes) {
+        formError(message, '请选择不超过 100 MB 的非空文件。');
         continue;
       }
       if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
@@ -4861,7 +5027,7 @@ function bindFileUploads(form, getFiles) {
     const files = [...(overrideFiles ?? getFiles() ?? [])].filter(file => file.name);
     if (files.length > 12) throw new Error('每次最多上传 12 个文件。');
     for (const file of files) {
-      if (!file.size || file.size > 50 * 1024 * 1024) throw new Error('请选择不超过 50 MB 的非空文件。');
+      if (!file.size || file.size > attachmentMaxBytes) throw new Error('请选择不超过 100 MB 的非空文件。');
       if (!file.name.trim() || file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) {
         throw new Error('文件名称无效，请重新命名后上传。');
       }
@@ -7045,6 +7211,72 @@ const actions = {
     catalog(kind);
   },
   password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks,
+  'personal-folder-open': async id => {
+    state.personalFolderId = id ? Number(id) : null;
+    state.personalDrive = null;
+    render();
+    try { await reloadPersonalDrive(); }
+    catch (error) { toast(error.message); }
+  },
+  'personal-folder-new': () => {
+    modalForm('新建文件夹', '文件夹会创建在当前目录中。', field('文件夹名称', 'name', '', 'required maxlength="100"'), async values => {
+      const result = await post('/api/personal-folders', { name: values.name, parent_id: state.personalFolderId });
+      applyPersonalDrive(result);
+      toast('文件夹已创建。');
+    }, { submit: '创建' });
+  },
+  'personal-folder-rename': id => {
+    const folder = [...(state.personalDrive?.folders ?? []), ...(state.personalDrive?.breadcrumbs ?? [])].find(item => same(item.id, id));
+    modalForm('重命名文件夹', '', field('文件夹名称', 'name', folder?.name ?? '', 'required maxlength="100"'), async values => {
+      const result = await post('/api/personal-folders/rename', { id: Number(id), name: values.name });
+      if (state.personalFolderId != null && same(state.personalFolderId, id)) {
+        await reloadPersonalDrive();
+      } else applyPersonalDrive(result);
+      toast('文件夹已重命名。');
+    }, { submit: '保存' });
+  },
+  'personal-folder-move': id => {
+    const options = personalMoveOptions(id).map(item => `<option value="${text(item.id)}">${text(item.path)}</option>`).join('');
+    modalForm('移动文件夹', '请选择目标目录。', `<label>目标目录<select name="parent_id">${options}</select></label>`, async values => {
+      const result = await post('/api/personal-folders/move', { id: Number(id), parent_id: values.parent_id });
+      if (state.personalFolderId != null && same(state.personalFolderId, id)) await reloadPersonalDrive();
+      else applyPersonalDrive(result);
+      toast('文件夹已移动。');
+    }, { submit: '移动' });
+  },
+  'personal-folder-delete': id => {
+    const folder = (state.personalDrive?.folders ?? []).find(item => same(item.id, id))
+      ?? (state.personalDrive?.breadcrumbs ?? []).find(item => same(item.id, id));
+    confirmDelete('删除文件夹', '确定删除「' + (folder?.name || '这个文件夹') + '」？其中的子文件夹和文件也会一并删除。', async () => {
+      const result = await post('/api/personal-folders/delete', { id: Number(id) });
+      if (state.personalFolderId != null && same(state.personalFolderId, id)) {
+        state.personalFolderId = result.folder_id ?? null;
+      }
+      applyPersonalDrive(result);
+      toast('文件夹已删除。');
+    });
+  },
+  'personal-file-rename': id => {
+    const file = (state.personalDrive?.files ?? []).find(item => item.id === id);
+    modalForm('重命名文件', '', field('文件名称', 'name', file?.name ?? '', 'required maxlength="255"'), async values => {
+      applyPersonalDrive(await post('/api/personal-files/rename', { id, name: values.name }));
+      toast('文件已重命名。');
+    }, { submit: '保存' });
+  },
+  'personal-file-move': id => {
+    const options = personalMoveOptions().map(item => `<option value="${text(item.id)}">${text(item.path)}</option>`).join('');
+    modalForm('移动文件', '请选择目标目录。', `<label>目标目录<select name="folder_id">${options}</select></label>`, async values => {
+      applyPersonalDrive(await post('/api/personal-files/move', { id, folder_id: values.folder_id }));
+      toast('文件已移动。');
+    }, { submit: '移动' });
+  },
+  'personal-file-delete': id => {
+    const file = (state.personalDrive?.files ?? []).find(item => item.id === id);
+    confirmDelete('删除文件', '确定删除「' + (file?.name || '这份文件') + '」？', async () => {
+      applyPersonalDrive(await post('/api/personal-files/delete', { id }));
+      toast('文件已删除。');
+    });
+  },
   'attachment-preview': async (_id, button) => {
     if (typeof window.faeDesktop?.previewAttachment !== 'function') {
       toast('当前客户端版本暂不支持直接预览，请更新桌面端或点击下载。');
@@ -7304,6 +7536,11 @@ content.addEventListener('click', event => {
     input?.click();
     return;
   }
+  const personalDrop = event.target.closest('[data-personal-file-drop]');
+  if (personalDrop && !personalDrop.disabled) {
+    personalDrop.closest('[data-personal-file-upload]')?.querySelector('[data-personal-file-input]')?.click();
+    return;
+  }
   const removeFile = event.target.closest('[data-project-file-delete]');
   if (removeFile) {
     void deleteProjectFile(removeFile);
@@ -7320,27 +7557,39 @@ content.addEventListener('change', event => {
     updateFilter(event);
     return;
   }
-  if (!event.target.matches('[data-project-file-input]')) return;
-  const files = event.target.files;
-  void uploadProjectFiles(files);
+  if (event.target.matches('[data-project-file-input]')) {
+    const files = event.target.files;
+    void uploadProjectFiles(files);
+    event.target.value = '';
+    return;
+  }
+  if (!event.target.matches('[data-personal-file-input]')) return;
+  void uploadPersonalFiles(event.target.files);
   event.target.value = '';
 });
 content.addEventListener('dragover', event => {
-  const drop = event.target.closest('[data-project-file-drop]');
+  const drop = event.target.closest('[data-project-file-drop], [data-personal-file-drop]');
   if (!drop) return;
   event.preventDefault();
   if (!drop.disabled) drop.classList.add('dragging');
 });
 content.addEventListener('dragleave', event => {
-  const drop = event.target.closest('[data-project-file-drop]');
+  const drop = event.target.closest('[data-project-file-drop], [data-personal-file-drop]');
   if (drop && !drop.contains(event.relatedTarget)) drop.classList.remove('dragging');
 });
 content.addEventListener('drop', event => {
-  const drop = event.target.closest('[data-project-file-drop]');
-  if (!drop) return;
+  const projectDrop = event.target.closest('[data-project-file-drop]');
+  if (projectDrop) {
+    event.preventDefault();
+    projectDrop.classList.remove('dragging');
+    if (!projectDrop.disabled) void uploadProjectFiles(event.dataTransfer?.files || []);
+    return;
+  }
+  const personalDrop = event.target.closest('[data-personal-file-drop]');
+  if (!personalDrop) return;
   event.preventDefault();
-  drop.classList.remove('dragging');
-  if (!drop.disabled) void uploadProjectFiles(event.dataTransfer?.files || []);
+  personalDrop.classList.remove('dragging');
+  if (!personalDrop.disabled) void uploadPersonalFiles(event.dataTransfer?.files || []);
 });
 window.addEventListener('popstate', () => {
   if (!state.user) return;

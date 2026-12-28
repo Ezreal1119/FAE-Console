@@ -26,7 +26,8 @@ test('resolvePreviewUrl only accepts same-origin attachment API routes without q
     `/api/demand-attachments/34/${sampleUuid}`,
     `/api/project-attachments/${sampleUuid}`,
     `/api/admin/project-attachments/${sampleUuid}`,
-    `/api/share-attachments/56/${sampleUuid}`
+    `/api/share-attachments/56/${sampleUuid}`,
+    `/api/personal-attachments/${sampleUuid}`
   ];
   for (const route of validPaths) {
     assert.equal(isAllowedAttachmentPath(route), true, route);

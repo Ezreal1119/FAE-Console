@@ -57,9 +57,10 @@ export function openStore(directory) {
     if (error.code !== 'ENOENT') throw error;
     data = {
       version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [], shares: [], shareTags: [],
+      personalFolders: [],
       demandOptions: { proj: [...defaultProjects], proposer: [], ...structuredClone(defaultTaskOptions) },
       projectPresetsSeeded: true,
-      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1, shareTag: 1 }
+      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1, shareTag: 1, personalFolder: 1 }
     };
   }
 
@@ -94,7 +95,12 @@ export function openStore(directory) {
     ? data.shareTags.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
     : 0;
   const needsShareTags = !Array.isArray(data.shareTags) || !Number.isSafeInteger(data.seq?.shareTag) || data.seq.shareTag <= maxShareTagId;
-  if (missingOptions.length || needsProjectPresets || needsShares || needsShareTags) {
+  const maxPersonalFolderId = Array.isArray(data.personalFolders)
+    ? data.personalFolders.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
+    : 0;
+  const needsPersonalFolders = !Array.isArray(data.personalFolders) || !Number.isSafeInteger(data.seq?.personalFolder) ||
+    data.seq.personalFolder <= maxPersonalFolderId;
+  if (missingOptions.length || needsProjectPresets || needsShares || needsShareTags || needsPersonalFolders) {
     update(db => {
       if (!Array.isArray(db.shares)) db.shares = [];
       const nextShareId = db.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
@@ -102,6 +108,11 @@ export function openStore(directory) {
       if (!Array.isArray(db.shareTags)) db.shareTags = [];
       const nextShareTagId = db.shareTags.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
       if (!Number.isSafeInteger(db.seq.shareTag) || db.seq.shareTag < nextShareTagId) db.seq.shareTag = nextShareTagId;
+      if (!Array.isArray(db.personalFolders)) db.personalFolders = [];
+      const nextPersonalFolderId = db.personalFolders.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
+      if (!Number.isSafeInteger(db.seq.personalFolder) || db.seq.personalFolder < nextPersonalFolderId) {
+        db.seq.personalFolder = nextPersonalFolderId;
+      }
       db.demandOptions ??= Object.fromEntries(demandOptionKinds.map(key => {
         const names = db.demands.map(row => typeof row[key] === 'string' ? row[key].trim() : '').filter(Boolean);
         return [key, [...new Set(names)]];
