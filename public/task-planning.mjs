@@ -1,3 +1,4 @@
+export const DEFAULT_TASK_PRIORITY = '低';
 export const PRIORITY_RESPONSE_HOURS = { 低: null, 中: 8, 高: 4, 很高: 2, 立即: 1 };
 export const TASK_PRIORITIES = Object.keys(PRIORITY_RESPONSE_HOURS);
 export const TASK_KINDS = { L: '临时任务', W: '工作任务', P: '项目任务' };

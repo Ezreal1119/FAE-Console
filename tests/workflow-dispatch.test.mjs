@@ -642,3 +642,25 @@ test('completed tasks allow delivery corrections but always retain a bound deliv
   });
   assert.throws(() => remove(dispatcher, correct), /没有权限/);
 });
+
+test('new tasks default to low unless the dispatcher supplies a priority', t => {
+  const { records } = fixture(t);
+  const task = { assignee_id: alice.id, device_type: 'POS', task_kind: 'W', desc: '测试' };
+  const direct = records.query(dispatcher, { table: 'tasks', op: 'insert', payload: task }).data[0];
+  const single = records.dispatchDemand(dispatcher, {
+    demandId: demand(records).id, dispatchKey: randomUUID(), files: [], task
+  }).task;
+  const batch = records.dispatchDemand(dispatcher, {
+    demandId: demand(records).id, dispatchKey: randomUUID(), files: [],
+    batch: { task_kind: 'W', device_type: 'POS', items: [task, { ...task, assignee_id: bob.id }] }
+  }).tasks;
+  for (const row of [direct, single, ...batch]) {
+    assert.equal(row.pri, '低');
+    assert.equal(row.response_due_at, null);
+  }
+  const manual = records.dispatchDemand(dispatcher, {
+    demandId: demand(records).id, dispatchKey: randomUUID(), files: [], task: { ...task, pri: '高' }
+  }).task;
+  assert.equal(manual.pri, '高');
+  assert.ok(manual.response_due_at);
+});

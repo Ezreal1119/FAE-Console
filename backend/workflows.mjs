@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { now } from './accounts.mjs';
 import { RequestError } from './store.mjs';
-import { TASK_PRIORITIES } from '../public/task-planning.mjs';
+import { DEFAULT_TASK_PRIORITY, TASK_PRIORITIES } from '../public/task-planning.mjs';
 
 export const MAX_WORKFLOW_NODES = 26;
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -46,7 +46,7 @@ function cleanNode(node) {
   if (!nodeKeyPattern.test(key)) throw new RequestError(400, '任务模板条目编号无效，请重新打开后再保存。');
   const title = requiredText(node.title, nodeTitleLimit, '请为每个任务填写标题，最多 60 字。');
   const description = requiredText(node.desc, nodeDescriptionLimit, `任务「${title}」需要填写描述，最多 2000 字。`);
-  const pri = node.pri == null || node.pri === '' ? '中' : node.pri;
+  const pri = node.pri == null || node.pri === '' ? DEFAULT_TASK_PRIORITY : node.pri;
   if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, `请为任务「${title}」选择优先级。`);
   const hours = cleanHours(node.estimated_hours, `任务「${title}」的预计工时无效，最小 0.01 小时，最多两位小数。`);
   const assigneeId = cleanAssigneeId(node.assignee_id);

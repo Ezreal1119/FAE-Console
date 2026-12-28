@@ -2,7 +2,7 @@ import { attachmentLabels, exportWeek } from './export.mjs';
 import { bindAiHelp } from './ai-help.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime,
-  formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
+  DEFAULT_TASK_PRIORITY, formatWorkingDuration, normalizeTaskPriority, plannedCompletion, PRIORITY_RESPONSE_HOURS, TASK_PRIORITIES as PRIORITY,
   TASK_KINDS, taskDateFields, taskDeadlineMs, taskResponseDeadline, taskTimings, WORKDAY_HOURS, workingDuration
 } from './task-planning.mjs';
 import { pinyinSearchText } from './pinyin.mjs';
@@ -1959,7 +1959,7 @@ function addWorkflowNode() {
     key,
     title: '',
     desc: '',
-    pri: draft.default_pri || '中',
+    pri: draft.default_pri || DEFAULT_TASK_PRIORITY,
     estimated_hours: null,
     assignee_id: null,
     predecessors: []
@@ -2003,7 +2003,7 @@ async function saveWorkflowDraft() {
       key: node.key,
       title,
       desc,
-      pri: draft.default_pri || '中',
+      pri: draft.default_pri || DEFAULT_TASK_PRIORITY,
       estimated_hours: hours,
       assignee_id: assigneeId,
       predecessors: []
@@ -5629,7 +5629,7 @@ function dispatchDemandForm(demand) {
   const lockedDeviceType = isProjectDemand && demand.project_device_type ? demand.project_device_type : null;
   const defaultEstimatedHours = isProjectDemand && demand.planned_hours > 0
     ? String(Number(Number(demand.planned_hours).toFixed(2))) : '';
-  const priority = taskPriority();
+  const priority = DEFAULT_TASK_PRIORITY;
   const dispatchKey = crypto.randomUUID();
   const kindField = lockedTaskKind ? field('任务类型', 'task_kind', TASK_KINDS[lockedTaskKind], 'readonly')
     : `<label>任务类型（必填）<select name="task_kind" required>
@@ -5817,8 +5817,11 @@ function dispatchDemandForm(demand) {
     entry?.card.querySelector('input[role="combobox"]')?.focus();
   });
 
+  let manualPriority = priority;
+  form.elements.pri.addEventListener('change', () => { manualPriority = form.elements.pri.value; });
   templateSelect?.addEventListener('change', () => {
     const selectedId = templateSelect.value;
+    form.elements.pri.value = manualPriority;
     if (!selectedId) return;
     const tpl = loadedTemplates.find(row => String(row.id) === selectedId);
     if (!tpl) return;
@@ -5864,7 +5867,7 @@ function dispatchDemandForm(demand) {
 
 function taskForm(demand) {
   if (demand) return dispatchDemandForm(demand);
-  const priority = taskPriority();
+  const priority = DEFAULT_TASK_PRIORITY;
   const ownerField = choiceField('负责人', 'assignee_id', { required: false });
   const identityFields = `<div class="form-grid">${choiceField('项目', 'proj', { allowCustom: true })}${ownerField}</div>`;
   const kindField = `<label>任务类型（必填）<select name="task_kind" required>
@@ -7410,7 +7413,7 @@ const actions = {
     if (!canManageConfig()) return;
     state.workflowDraft = {
       id: null, revision: null, name: '', description: '', default_pri: null,
-      nodes: [{ key: 'n1', title: '', desc: '', pri: '中', estimated_hours: null, assignee_id: null, predecessors: [] }]
+      nodes: [{ key: 'n1', title: '', desc: '', pri: DEFAULT_TASK_PRIORITY, estimated_hours: null, assignee_id: null, predecessors: [] }]
     };
     state.workflowSelected = 'n1';
     navigate('workflowEditor');

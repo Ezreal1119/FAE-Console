@@ -13,7 +13,7 @@ import { RequestError } from './store.mjs';
 import { changeWorkflow, listWorkflows, workflowOrder } from './workflows.mjs';
 import {
   ACTIVE_TASK_STATUSES, addWorkingDuration, calculateTaskOverdue, effectiveTaskDeadline, formatPlanningTime, formatWorkingDuration,
-  normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
+  DEFAULT_TASK_PRIORITY, normalizeTaskPriority, plannedCompletion, TASK_PRIORITIES, taskDateFields, taskDeadlineMs, taskDeliveryOverdue,
   taskResponseDeadline, taskTimings, taskWeekRange, workingDuration
 } from '../public/task-planning.mjs';
 import { pinyinSearchText } from '../public/pinyin.mjs';
@@ -35,7 +35,7 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === te
 const statuses = ['待规划', ...ACTIVE_TASK_STATUSES, '已完成', terminatedTaskStatus, blockedTaskStatus];
 const autoPlanMaxDefaultHours = 8;
 const autoPlanExcludedMemberStatuses = new Set(['已离职', '请假']);
-const defaultPriority = '中';
+const legacyPriorityFallback = '中';
 const defaultProjectStage = '立项';
 const demandCodePrefix = 'REQ';
 const legacyDemandPrefix = /^FAE-/;
@@ -116,7 +116,7 @@ function cleanFields(table, payload) {
       if (value !== null && !validId(value)) throw new RequestError(400, key === 'assignee_id' ? '负责人编号无效。' : '委托派发人编号无效。');
       patch[key] = value;
     } else if (key === 'pri') {
-      const priority = normalizeTaskPriority(optionalText(value, maximum)) || defaultPriority;
+      const priority = normalizeTaskPriority(optionalText(value, maximum)) || DEFAULT_TASK_PRIORITY;
       if (!TASK_PRIORITIES.includes(priority)) throw new RequestError(400, '任务优先级无效。');
       patch[key] = priority;
     } else {
@@ -719,7 +719,7 @@ function setTaskResponseDeadline(task, assignedAt) {
   const priority = normalizeTaskPriority(task.pri);
   task.response_started_at = Number.isFinite(Date.parse(assignedAt)) ? assignedAt : null;
   task.response_due_at = taskResponseDeadline(task.response_started_at,
-    TASK_PRIORITIES.includes(priority) ? priority : defaultPriority);
+    TASK_PRIORITIES.includes(priority) ? priority : legacyPriorityFallback);
 }
 
 function taskResponseNotice(task) {
@@ -813,7 +813,7 @@ function migrateTaskOverdue(store) {
         task.planned_due_at = addWorkingDuration(Date.parse(due), applied) ?? due;
         const oldStart = Date.parse(task.started_at);
         const oldOriginal = Date.parse(task.original_planned_due_at);
-        const buffer = legacyPriorityBufferHours[normalizeTaskPriority(task.pri)] ?? legacyPriorityBufferHours[defaultPriority];
+        const buffer = legacyPriorityBufferHours[normalizeTaskPriority(task.pri)] ?? legacyPriorityBufferHours[legacyPriorityFallback];
         const originalBudget = workingDuration(oldStart, oldOriginal) - buffer * 3_600_000;
         task.original_planned_due_at = originalBudget > 0
           ? addWorkingDuration(Date.parse(start), originalBudget) ?? due : due;
@@ -1514,7 +1514,7 @@ function taskListRow(db, index, task, facts = indexedTaskFields(db, index, task)
 
 function taskPriorityIndex(task) {
   const index = TASK_PRIORITIES.indexOf(normalizeTaskPriority(task.pri));
-  return index < 0 ? TASK_PRIORITIES.indexOf(defaultPriority) : index;
+  return index < 0 ? TASK_PRIORITIES.indexOf(legacyPriorityFallback) : index;
 }
 
 function queryTaskRows(db, user, params, at, sort = true) {
@@ -1700,7 +1700,7 @@ function insertRecord(db, user, table, patch, recordTaskChange, extra = {}) {
   if (table !== 'profiles') row.creator_id = user.id;
   if (table === 'demands') assignCode(db.demandCodeSequences ??= {}, row, demandCodePrefix, Date.now());
   if (table === 'tasks') {
-    Object.assign(row, { owner_name: null, assignee_id: null, status: row.status ?? statuses[0], pri: defaultPriority });
+    Object.assign(row, { owner_name: null, assignee_id: null, status: row.status ?? statuses[0], pri: DEFAULT_TASK_PRIORITY });
     // Workflow nodes carry their batch code; they must not consume the normal task sequence.
     if (!row.workflow_batch_id) assignCode(db.taskCodeSequences ??= {}, row, row.task_kind, Date.now());
   }
@@ -2032,7 +2032,8 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
         throw new RequestError(400, `请为「${node.title}」选择负责人。`);
       }
-      if (!TASK_PRIORITIES.includes(row.pri)) throw new RequestError(400, `请为「${node.title}」选择优先级。`);
+      const pri = row.pri ?? template.default_pri ?? node.pri ?? DEFAULT_TASK_PRIORITY;
+      if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, `请为「${node.title}」选择优先级。`);
       const hours = row.estimated_hours;
       if (hours != null && (!Number.isFinite(hours) || hours < 0.01 || hours > 9999 ||
           hours !== Number(hours.toFixed(2)) || !plannedCompletion(now(), hours))) {
@@ -2040,7 +2041,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       }
       const desc = optionalText(row.desc, 10000);
       if (!desc) throw new RequestError(400, `请填写「${node.title}」的任务描述。`);
-      return { ...node, assignee_id: assigneeId, pri: row.pri, estimated_hours: hours ?? null, desc };
+      return { ...node, assignee_id: assigneeId, pri, estimated_hours: hours ?? null, desc };
     });
     return { template, nodes };
   }
@@ -2159,7 +2160,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
     }
     if (!input || typeof input !== 'object') throw new RequestError(400, '派发内容无效。');
     const kind = demandTaskKind(source, input);
-    const pri = normalizeTaskPriority(optionalText(input.pri, fields.tasks.pri));
+    const pri = normalizeTaskPriority(optionalText(input.pri, fields.tasks.pri)) || DEFAULT_TASK_PRIORITY;
     if (!TASK_PRIORITIES.includes(pri)) throw new RequestError(400, '请选择优先级。');
     const project = resolveProjectForRecord(db, source.project_id ?? source.source_project_id, source.proj);
     const deviceType = optionalText(input.device_type, fields.tasks.device_type) ?? project?.device_type ?? source.device_type ?? null;
@@ -3263,7 +3264,7 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
       const patch = newTaskPatch(cleanFields('tasks', task));
       checkTaskPeople(task, true);
       if (!patch.assignee_id) throw new RequestError(400, '派发任务需要选择负责人。');
-      if (!optionalText(task.pri, fields.tasks.pri)) throw new RequestError(400, '请选择优先级。');
+      patch.pri ??= DEFAULT_TASK_PRIORITY;
       if (!patch.device_type) throw new RequestError(400, '请填写设备类型。');
       if (estimatedHours != null && (!Number.isFinite(estimatedHours) || estimatedHours !== Number(estimatedHours.toFixed(2)) ||
           !plannedCompletion(now(), estimatedHours))) {
