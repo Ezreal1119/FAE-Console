@@ -27,7 +27,7 @@ const isClosedTask = task => task?.status === '已完成' || task?.status === '�
 const setAiHelpEnabled = bindAiHelp(request);
 const MEMBER_STATUS = ['在职', '开发中', '会议中', '请假', '出差', '调岗', '已离职'];
 const dispatchTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' });
-const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范', shares: '经验分享', extras: '其他功能' };
+const PAGE_TITLES = { home: '工作台', tasks: '任务进程', taskLink: '任务详情', demands: '需求中心', demandApprovals: '审核事项', messages: '消息中心', projects: '项目管理', projectDetail: '项目详情', projectConfig: '项目配置', demandCatalog: '基础配置', workflowEditor: '任务模板配置', people: '人员中心', board: '数据看板', guidelines: '行为规范', shares: '经验分享', extras: '其他功能', personalFiles: '个人文件存储' };
 const attachmentMaxBytes = 100 * 1024 * 1024;
 const attachmentMaxLabel = '100 MB';
 const dictionaries = { teams: '团队', roles: '岗位' };
@@ -671,7 +671,7 @@ function currentPageRequests(force) {
       });
       return [['shareList', '经验分享', read('shares:' + params, '/api/shares?' + params)]];
     }
-    case 'extras': {
+    case 'personalFiles': {
       const params = new URLSearchParams();
       if (state.personalFolderId != null) params.set('folder_id', String(state.personalFolderId));
       return [['personalDrive', '个人文件存储', read('personalDrive:' + params, '/api/personal-files?' + params)]];
@@ -3577,13 +3577,13 @@ async function reloadPersonalDrive() {
   const result = await request('/api/personal-files?' + personalFolderQuery());
   state.personalDrive = result;
   state.personalFolderId = result.folder_id ?? null;
-  if (state.page === 'extras') render();
+  if (state.page === 'personalFiles') render();
   return result;
 }
 function applyPersonalDrive(result) {
   state.personalDrive = result;
   if (result.folder_id !== undefined) state.personalFolderId = result.folder_id;
-  if (state.page === 'extras') render();
+  if (state.page === 'personalFiles') render();
 }
 function personalMoveOptions(movingFolderId = null) {
   const tree = state.personalDrive?.folders_tree ?? [];
@@ -3604,6 +3604,15 @@ function personalMoveOptions(movingFolderId = null) {
   return [{ id: '', path: '根目录' }, ...tree.filter(folder => !blocked.has(folder.id)).map(folder => ({ id: String(folder.id), path: folder.path }))];
 }
 function extrasPage() {
+  return heading(PAGE_TITLES.extras, '选择一个功能进入。之后新增的功能也会放在这里。') +
+    `<div class="extra-cards">
+      <button type="button" class="extra-card" data-page="personalFiles">
+        <strong>个人文件存储</strong>
+        <span>只属于自己的文件和文件夹，可上传、整理和下载。</span>
+      </button>
+    </div>`;
+}
+function personalFilesPage() {
   const drive = state.personalDrive;
   const crumbs = drive?.breadcrumbs ?? [];
   const folders = drive?.folders ?? [];
@@ -3664,11 +3673,11 @@ function extrasPage() {
     : (!folders.length && !files.length
       ? '<p class="empty">这个文件夹是空的，可以上传文件或新建文件夹。</p>'
       : `<div class="personal-list">${folderRows}${fileRows}</div>`);
-  return heading(PAGE_TITLES.extras, '这里放置独立小功能。个人文件仅自己可见，可按文件夹整理。', action('刷新', 'refresh')) +
-    panel('个人文件存储', toolbar + upload + list);
+  return heading(PAGE_TITLES.personalFiles, '只属于自己的文件和文件夹。', action('返回其他功能', 'extras-home') + action('刷新', 'refresh')) +
+    panel('我的文件', toolbar + upload + list);
 }
 async function uploadPersonalFiles(incoming) {
-  if (state.page !== 'extras') return;
+  if (state.page !== 'personalFiles') return;
   const section = content.querySelector('[data-personal-file-upload]');
   const drop = section?.querySelector('[data-personal-file-drop]');
   const progress = section?.querySelector('[data-personal-upload-progress]');
@@ -3691,20 +3700,20 @@ async function uploadPersonalFiles(incoming) {
   drop.disabled = true;
   try {
     for (const [index, file] of valid.entries()) {
-      if (state.user !== session || state.page !== 'extras' || state.personalFolderId !== folderId) return;
+      if (state.user !== session || state.page !== 'personalFiles' || state.personalFolderId !== folderId) return;
       progress.textContent = `正在上传文件 ${index + 1} / ${valid.length}…`;
       progress.hidden = false;
       const { id } = await request('/api/upload?kind=personal', { method: 'POST', file });
       uploaded.push({ id, name: file.name });
     }
     const result = await post('/api/personal-files/add', { folder_id: folderId, files: uploaded });
-    if (state.user === session && state.page === 'extras') applyPersonalDrive(result);
+    if (state.user === session && state.page === 'personalFiles') applyPersonalDrive(result);
     toast('文件已保存到个人文件存储。');
   } catch (error) {
     if (uploaded.length && state.user === session) {
       void post('/api/upload/discard', { ids: uploaded.map(item => item.id) }).catch(() => {});
     }
-    if (state.user === session && state.page === 'extras' && errorEl) formError(errorEl, error.message);
+    if (state.user === session && state.page === 'personalFiles' && errorEl) formError(errorEl, error.message);
     else toast(error.message);
   } finally {
     if (progress) progress.hidden = true;
@@ -3713,10 +3722,10 @@ async function uploadPersonalFiles(incoming) {
 }
 
 const pages = { home: workspacePage, tasks: tasksPage, taskLink: taskLinkPage, demands: demandsPage, demandApprovals: demandApprovalsPage, messages: messagesPage, projects: projectsPage, projectDetail: projectDetailPage, projectConfig: projectConfigPage, demandCatalog: demandCatalogPage, workflowEditor: workflowEditorPage,
-  people: peoplePage, board: boardPage, guidelines: guidelinesPage, shares: sharesPage, extras: extrasPage };
+  people: peoplePage, board: boardPage, guidelines: guidelinesPage, shares: sharesPage, extras: extrasPage, personalFiles: personalFilesPage };
 function render() {
   if (!state.user) return;
-  const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page === 'workflowEditor' ? 'demandCatalog' : state.page;
+  const navPage = state.page === 'taskLink' ? 'tasks' : state.page === 'board' ? 'home' : projectPages.includes(state.page) ? 'projects' : state.page === 'workflowEditor' ? 'demandCatalog' : state.page === 'personalFiles' ? 'extras' : state.page;
   document.querySelectorAll('[data-page]').forEach(button => {
     const active = button.dataset.page === navPage;
     button.classList.toggle('active', active);
@@ -7211,6 +7220,7 @@ const actions = {
     catalog(kind);
   },
   password: () => passwordForm(), 'switch-user': () => switchUserForm(), 'switch-user-restore': restoreSwitchUser, 'app-update': applyAppUpdate, 'task-attachment-append': id => appendTaskFiles(JSON.parse(id)), 'export-week': exportTasks,
+  'extras-home': () => navigate('extras'),
   'personal-folder-open': async id => {
     state.personalFolderId = id ? Number(id) : null;
     state.personalDrive = null;

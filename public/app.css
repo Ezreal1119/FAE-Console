@@ -704,6 +704,11 @@ dd { margin: 3px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .upload-history-meta { min-width: 0; display: grid; gap: 2px; }
 .upload-history-meta strong, .upload-history-meta a { overflow-wrap: anywhere; }
 .upload-history-meta time { font-variant-numeric: tabular-nums; }
+.extra-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 320px)); gap: 14px; }
+.extra-card { display: grid; gap: 8px; min-height: 132px; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; text-align: left; cursor: pointer; }
+.extra-card:hover { border-color: #b7c6ea; background: #f7f9fe; }
+.extra-card strong { font-size: 1.05rem; }
+.extra-card span { color: var(--muted); line-height: 1.5; }
 .personal-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
 .personal-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .personal-breadcrumb .link { padding: 0; }
