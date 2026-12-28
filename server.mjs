@@ -64,8 +64,9 @@ const records = openRecords(store, {
   enqueueDirectMessage: direct?.enqueue
 });
 records.processAutoPlans();
+records.processScheduleReminders();
 setInterval(() => {
-  try { records.processAutoPlans(); }
+  try { records.processAutoPlans(); records.processScheduleReminders(); }
   catch (error) { console.error('自动规划巡检失败：', error.message); }
 }, 30_000).unref();
 
@@ -129,7 +130,7 @@ const apiRoutes = new Map([
   ['/api/personal-folders', 'POST'], ['/api/personal-folders/rename', 'POST'],
   ['/api/personal-folders/move', 'POST'], ['/api/personal-folders/delete', 'POST'],
   ['/api/demands/attachments', 'POST'], ['/api/demands/attachments/delete', 'POST'],
-  ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
+  ['/api/tasks/reschedule', 'POST'], ['/api/tasks/plan-preview', 'POST'], ['/api/tasks/start', 'POST'], ['/api/tasks/complete', 'POST'], ['/api/tasks/terminate', 'POST'], ['/api/demands/terminate', 'POST'], ['/api/demands/close', 'POST'], ['/api/tasks/transfer', 'POST'], ['/api/tasks/extend', 'POST'], ['/api/tasks/auto-plan', 'POST'], ['/api/tasks/helpers', 'POST'],
   ['/api/tasks/attachments', 'POST'], ['/api/tasks/attachments/delete', 'POST'], ['/api/tasks/history', 'POST'], ['/api/tasks/comments', 'POST'], ['/api/tasks/comments/change', 'POST'],
   ['/api/tasks/exceptions', 'POST'], ['/api/tasks/exceptions/change', 'POST'],
   ['/api/db', 'POST'], ['/api/upload', 'POST'], ['/api/upload/discard', 'POST']
@@ -391,6 +392,7 @@ function privateApi(url, session, body) {
     case '/api/messages/read': return records.markMessagesRead(session.user, body);
     case '/api/demands/attachments': return records.appendDemandAttachments(session.user, body);
     case '/api/demands/attachments/delete': return records.deleteDemandAttachment(session.user, body);
+    case '/api/tasks/reschedule': return records.rescheduleTask(session.user, body);
     case '/api/tasks/plan-preview': return records.previewTaskPlan(session.user, body);
     case '/api/tasks/start': return records.startTask(session.user, body);
     case '/api/tasks/complete': return records.completeTask(session.user, body);

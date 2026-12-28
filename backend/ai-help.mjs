@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describeWorkSchedule, PRIORITY_RESPONSE_HOURS, TASK_KINDS } from '../public/task-planning.mjs';
+import { describeWorkSchedule, SCHEDULE_HOURS, PRIORITY_RESPONSE_HOURS, TASK_KINDS } from '../public/task-planning.mjs';
 import { isPrimaryAdmin, userPermissions } from './accounts.mjs';
 import { RequestError } from './store.mjs';
 
@@ -66,7 +66,7 @@ export async function loadAiHelp(env, fetchCompletion = fetch) {
       '## 当前程序规则\n' +
         '任务类型：' + Object.values(TASK_KINDS).join('、') + '\n' +
         '优先级与响应时限：' + Object.entries(PRIORITY_RESPONSE_HOURS)
-          .map(([priority, hours]) => priority + ' ' + (hours == null ? '不设响应时限' : hours + ' 个工作小时')).join('、') + '\n' +
+          .map(([priority, hours]) => priority + ' ' + (hours == null ? '不设响应时限，须在 ' + SCHEDULE_HOURS + ' 个工作小时内排期' : hours + ' 个工作小时')).join('、') + '\n' +
         describeWorkSchedule()
     ].join('\n\n');
 

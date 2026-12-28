@@ -664,3 +664,142 @@ test('new tasks default to low unless the dispatcher supplies a priority', t => 
   assert.equal(manual.pri, '高');
   assert.ok(manual.response_due_at);
 });
+
+function schedulingFixture(t) {
+  const context = fixture(t, '2026-11-30T09:00:00');
+  const { records, store } = context;
+  const task = records.dispatchDemand(dispatcher, {
+    demandId: demand(records).id, dispatchKey: randomUUID(), files: [],
+    task: { assignee_id: alice.id, device_type: 'POS', task_kind: 'W', desc: '排期测试' }
+  }).task;
+  const taskId = task.id;
+  const current = () => store.read().tasks.find(row => row.id === taskId);
+  const start = (plannedStart, member = alice) => records.startTask(member, {
+    taskId, startToken: records.previewTaskPlan(member, { taskId }).startToken, plannedHours: 2, plannedStart
+  }).task;
+  const change = (patch, actor = dispatcher) => records.rescheduleTask(actor, {
+    taskId, expectedVersion: current().revision, reason: '计划变更', ...patch
+  }).task;
+  const recipients = event => store.read().messages.filter(m => m.event === event).map(m => m.recipient_id).sort();
+  return { ...context, task, current, start, change, recipients };
+}
+
+test('low priority scheduling confirms once, alerts once and keeps promised due even on late start', t => {
+  const { records, task, setTime, start, recipients, current } = schedulingFixture(t);
+  assert.equal(Date.parse(task.schedule_due_at), time('2026-12-01T18:00:00'));
+  setTime('2026-12-02T10:00:00');
+  records.processScheduleReminders();
+  records.processScheduleReminders();
+  assert.deepEqual(recipients('schedule_overdue'), [1, 2]);
+  assert.deepEqual(records.processAutoPlans(), []);
+  const scheduled = start('2026-12-03T09:00:00+08:00');
+  assert.equal(scheduled.status, '已规划');
+  assert.equal(taskTimings(scheduled).execution_ms, null);
+  assert.deepEqual(recipients('scheduled'), [1]);
+  setTime('2026-12-03T11:30:00');
+  records.processScheduleReminders();
+  records.processScheduleReminders();
+  assert.deepEqual(recipients('start_delayed'), [2]);
+  assert.equal(current().status, '已规划');
+  assert.equal(calculateTaskOverdue(current()).overdue_ms, 90 * 60000);
+  const active = start();
+  assert.equal(active.planned_due_at, scheduled.planned_due_at);
+  assert.equal(Date.parse(active.started_at), Date.now());
+  assert.equal(active.planning_confirmed_at, scheduled.planning_confirmed_at);
+  records.completeTask(alice, { taskId: task.id, expectedVersion: active.version, changes: { result: '完成' }, files: [] });
+  assert.equal(current().overdue_ms, 90 * 60000);
+  assert.equal(records.taskBoard(dispatcher).onTime, 0);
+});
+
+test('schedule changes require authority and version, transfer inherits plan and early start preserves deadline', t => {
+  const { records, change, start, task } = schedulingFixture(t);
+  const plan = start('2026-12-03T09:00:00+08:00');
+  const patch = { plannedStart: '2026-12-04T09:00:00+08:00' };
+  assert.throws(() => change(patch, alice), /仅派发人/);
+  const updated = change(patch);
+  assert.throws(() => change({ ...patch, expectedVersion: plan.version }), /任务已更新/);
+  records.transferTask(dispatcher, { taskId: task.id, expectedVersion: updated.version, assignee_id: bob.id });
+  const active = start(undefined, bob);
+  assert.equal(active.planned_due_at, updated.planned_due_at);
+  assert.throws(() => change(patch), /尚未开工/);
+});
+
+test('pending transfer resets two working days and raising priority starts a fresh response window', t => {
+  const { records, change, current, task, setTime } = schedulingFixture(t);
+  setTime('2026-12-02T10:00:00');
+  records.transferTask(dispatcher, { taskId: task.id, expectedVersion: task.version, assignee_id: bob.id });
+  assert.equal(current().schedule_due_at, plannedCompletion(new Date().toISOString(), 15));
+  assert.equal(calculateTaskOverdue(current()).overdue_ms, 0);
+  setTime('2026-12-07T10:00:00');
+  const raised = change({ priority: '中' });
+  assert.equal(raised.schedule_due_at, null);
+  assert.equal(raised.response_due_at, plannedCompletion(new Date().toISOString(), 8));
+  assert.ok(raised.previous_planning_ms > 0);
+  assert.throws(() => change({ priority: '低' }, bob), /仅派发人/);
+});
+
+test('rollout is idempotent and a planning freeze extends only the current window', t => {
+  const { store, setTime, current, task } = schedulingFixture(t);
+  store.update(db => { delete db.scheduleRolloutAt; });
+  setTime('2026-12-03T09:00:00');
+  const records = openRecords(store, {});
+  const due = current().schedule_due_at;
+  assert.equal(Date.parse(due), time('2026-12-04T18:00:00'));
+  const exception = action => records.changeTaskException(alice, {
+    taskId: task.id, action, exceptionId: 1, expectedVersion: current().revision, note: '异常处理'
+  });
+  exception('report');
+  setTime('2026-12-03T10:00:00');
+  openRecords(store, {});
+  assert.equal(current().schedule_due_at, due);
+  exception('resolve');
+  assert.equal(Date.parse(current().schedule_due_at), time('2026-12-07T10:00:00'));
+});
+
+test('priority upgrade settles the old clock, preserves first assignment and stops schedule reminders', t => {
+  const { task, records, change, current, setTime, recipients } = schedulingFixture(t);
+  setTime('2026-12-02T10:00:00');
+  const raised = change({ priority: '高' });
+  assert.equal(raised.first_assigned_at, task.first_assigned_at);
+  assert.equal(Date.parse(raised.response_due_at), time('2026-12-02T15:30:00'));
+  assert.equal(raised.previous_planning_ms, 3600000);
+  assert.throws(() => change({ priority: '高' }), /不同/);
+  setTime('2026-12-02T16:30:00');
+  records.processScheduleReminders();
+  assert.deepEqual(recipients('schedule_overdue'), [1, 2]);
+  assert.equal(calculateTaskOverdue(current()).overdue_ms, 7200000);
+});
+
+test('rescheduling retains accrued delivery lateness and a terminated demand closes frozen scheduled work', t => {
+  const { task, records, change, current, setTime, recipients, start, store } = schedulingFixture(t);
+  start('2026-12-02T09:00:00+08:00');
+  setTime('2026-12-02T12:00:00');
+  const updated = change({ plannedStart: '2026-12-03T09:00:00+08:00' });
+  assert.equal(calculateTaskOverdue(updated).overdue_ms, 3600000);
+  records.changeTaskException(alice, { taskId: task.id, action: 'report', expectedVersion: updated.version, note: '待确认' });
+  setTime('2026-12-03T12:00:00');
+  records.processScheduleReminders();
+  records.terminateDemand(dispatcher, { demandId: task.demand_id, reason: '撤销' });
+  assert.equal(current().status, '已终止');
+  assert.ok(store.read().taskExceptions[task.id].rows[0].ended_at);
+  openRecords(store, {}).processScheduleReminders();
+  assert.deepEqual(recipients('start_delayed'), [2]);
+  assert.equal(calculateTaskOverdue(current()).overdue_ms, 0);
+});
+
+test('pre-start freezes shift a plan once and never reduce actual execution time', t => {
+  const { records, current, task, start, setTime } = schedulingFixture(t);
+  start('2026-12-02T09:00:00+08:00');
+  const exception = action => records.changeTaskException(alice, {
+    taskId: task.id, action, exceptionId: 1, expectedVersion: current().revision, note: '异常'
+  });
+  exception('report');
+  setTime('2026-11-30T10:00:00');
+  exception('resolve');
+  assert.equal(Date.parse(current().planned_start_at), time('2026-12-02T10:00:00'));
+  assert.equal(Date.parse(current().planned_due_at), time('2026-12-02T12:00:00'));
+  setTime('2026-12-02T10:00:00');
+  const active = start();
+  setTime('2026-12-02T11:00:00');
+  assert.equal(taskTimings(active).execution_ms, 3600000);
+});

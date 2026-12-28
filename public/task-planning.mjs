@@ -14,6 +14,7 @@ const monthlyWorkingWeekday = 6;
 const gregorianCycleDays = 146_097;
 const workdayMinutes = workPeriods.reduce((total, [opens, closes]) => total + closes - opens, 0);
 export const WORKDAY_HOURS = workdayMinutes / 60;
+export const SCHEDULE_HOURS = 2 * WORKDAY_HOURS;
 const cycleWorkMinutes = (gregorianCycleDays / 7 * workingWeekdays.length + 400 * 12) * workdayMinutes;
 const dayMs = dayMinutes * minuteMs;
 const offsetMs = shanghaiOffset * minuteMs;
@@ -81,6 +82,7 @@ export function taskDateFields(task, at = Date.now()) {
 }
 
 export function taskDeadlineMs(task, at = Date.now()) {
+  if (task.status === '待规划' && task.schedule_due_at) return Date.parse(effectiveScheduleDeadline(task, at));
   const deadline = Date.parse(effectiveTaskDeadline(task, at));
   if (Number.isFinite(deadline)) return deadline;
   const fallback = Date.parse(task.dueDate + 'T23:59:59+08:00');
@@ -146,13 +148,16 @@ export function taskTimings(task, at = Date.now()) {
     ? end - assigned
     : null;
   if (task.completion_timings) return { ...task.completion_timings, delivery_ms: deliveryMs };
+  const executionStart = Date.parse(task.started_at);
   const recordedPlan = Date.parse(task.planning_confirmed_at ?? task.started_at);
   // Older tasks store the planning preview rounded to the minute.
   const planned = !task.planning_confirmed_at && recordedPlan < assigned && assigned - recordedPlan < minuteMs
     ? assigned : recordedPlan;
   const activeFreeze = closed ? 0 : workingDuration(Date.parse(task.exception_active?.started_at), end);
   const planningApplied = task.planning_exception_applied_ms ?? 0;
-  const responseDeduction = planningApplied + (pending && !closed ? activeFreeze : 0);
+  const freezeStart = Math.max(Date.parse(task.exception_active?.started_at), Date.parse(task.schedule_origin_at) || 0);
+  const responseDeduction = (task.schedule_frozen_ms ?? planningApplied) +
+    (pending && !closed && Number.isFinite(freezeStart) ? workingDuration(freezeStart, end) : 0);
   const executionApplied = Math.max(0, (task.exception_applied_ms ?? 0) - planningApplied);
   const executionDeduction = Math.max(0, executionApplied + (!pending && !closed ? activeFreeze : 0) - (task.exception_applied_before_replan_ms ?? 0));
   const duration = (from, to, excluded = 0) =>
@@ -161,8 +166,9 @@ export function taskTimings(task, at = Date.now()) {
       : null;
 
   return {
-    response_ms: duration(assigned, pending || (terminated && !Number.isFinite(planned)) ? end : planned, responseDeduction),
-    execution_ms: pending || (terminated && !Number.isFinite(planned)) ? null : duration(planned, end, executionDeduction),
+    response_ms: duration(Date.parse(task.schedule_origin_at) || assigned, pending || (terminated && !Number.isFinite(planned)) ? end : planned, responseDeduction),
+    execution_ms: pending || task.status === '已规划' || (terminated && !Number.isFinite(executionStart))
+      ? null : duration(Number.isFinite(executionStart) ? executionStart : planned, end, executionDeduction),
     delivery_ms: deliveryMs,
     exception_ms: (task.exception_frozen_ms ?? 0) + activeFreeze
   };
@@ -197,6 +203,12 @@ export function effectiveTaskDeadline(task, at = Date.now()) {
   if (!task.exception_active || !task.planned_due_at) return task.planned_due_at;
   const frozen = workingDuration(Date.parse(task.exception_active.started_at), at);
   return addWorkingDuration(Date.parse(task.planned_due_at), frozen) ?? task.planned_due_at;
+}
+
+export function effectiveScheduleDeadline(task, at = Date.now()) {
+  if (!task.schedule_due_at || !task.exception_active || task.status !== '待规划') return task.schedule_due_at;
+  const start = Math.max(Date.parse(task.schedule_origin_at), Date.parse(task.exception_active.started_at));
+  return addWorkingDuration(Date.parse(task.schedule_due_at), workingDuration(start, at)) ?? task.schedule_due_at;
 }
 
 export function effectiveResponseDeadline(task, at = Date.now()) {
@@ -239,6 +251,15 @@ function legacyDeliveryWasLate(task, at) {
   return deliveryEnd(task, at) > Date.parse(deliveryDeadline(task));
 }
 
+export function planningOverdueMs(task, at = Date.now()) {
+  const end = task.status === '待规划'
+    ? Math.min(Date.parse(task.exception_active?.started_at) || at, at)
+    : Date.parse(task.planning_confirmed_at ?? task.started_at);
+  const due = task.schedule_due_at ?? (task.pri === '低' && !task.planned_start_at ? null : task.response_due_at);
+  if (task.early_started || (!due && task.pri === '低')) return 0;
+  return overdueDuringWork(Date.parse(task.planning_cutoff_at) > Date.parse(due) ? task.planning_cutoff_at : due, end);
+}
+
 export function calculateTaskOverdue(task, at = Date.now()) {
   // A task waiting for its predecessors has no clock running yet.
   if (task.status === '等待前置') return { is_overdue: null, overdue_ms: null };
@@ -247,13 +268,10 @@ export function calculateTaskOverdue(task, at = Date.now()) {
   // An early-started task does not incur overdue until all predecessors finish and anchor its deadline.
   if (task.early_started && !task.planned_due_at) return { is_overdue: false, overdue_ms: 0 };
   const pending = task.status === '待规划';
-  const pausedAt = pending ? Date.parse(task.exception_active?.started_at) : NaN;
-  const planningEnd = pending
-    ? (Number.isFinite(pausedAt) ? Math.min(at, pausedAt) : at)
-    : Date.parse(task.planning_confirmed_at ?? task.started_at);
-  const planning = task.early_started || normalizeTaskPriority(task.pri) === '低'
-    ? 0 : overdueDuringWork(task.response_due_at, planningEnd);
-  const delivery = pending ? 0 : taskDeliveryOverdue(task, at);
+  const current = planningOverdueMs(task, at);
+  const planning = current == null ? null : (task.previous_planning_ms || 0) + current;
+  const elapsed = pending ? 0 : taskDeliveryOverdue(task, at);
+  const delivery = elapsed == null ? null : (task.previous_delivery_ms || 0) + elapsed;
   const overdueMs = planning == null || delivery == null ? null : planning + delivery;
   return {
     is_overdue: planning > 0 || delivery > 0 || (!pending && legacyDeliveryWasLate(task, at)) ? true

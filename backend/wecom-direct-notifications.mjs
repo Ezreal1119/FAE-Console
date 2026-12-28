@@ -106,7 +106,9 @@ function buildTaskLines(db, task, at, message) {
       lines.push('> **阶段进度**：等待前置任务完成后激活');
     }
   } else if (task.status === '待规划') {
-    if (task.response_due_at) {
+    if (task.schedule_due_at) {
+      lines.push(`> **排期截止**：${escapeMd(formatPlanningTime(task.schedule_due_at, at), 40)}`);
+    } else if (task.response_due_at) {
       lines.push(`> **响应截止**：${escapeMd(formatPlanningTime(task.response_due_at, at), 40)}`);
     }
     if (task.estimated_hours != null) {
@@ -114,6 +116,7 @@ function buildTaskLines(db, task, at, message) {
     }
   } else {
     const timeParts = [];
+    if (task.planned_start_at) timeParts.push(`**计划开始**：${escapeMd(formatPlanningTime(task.planned_start_at, at), 40)}`);
     if (task.planned_hours != null) {
       const tag = task.auto_planned ? '（自动规划）' : task.early_started ? '（提前开始）' : '';
       timeParts.push(`**计划工时**：${task.planned_hours}h${tag}`);
