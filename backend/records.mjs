@@ -1635,8 +1635,8 @@ function canAppendAttachment(db, user, task, kind, demand) {
 }
 
 function canDeleteDeliveryAttachment(user, task, file = null) {
-  if (!ACTIVE_TASK_STATUSES.includes(task.status)) return false;
-  if (task.assignee_id === user.id) return true;
+  if (task.status !== '已完成' && !ACTIVE_TASK_STATUSES.includes(task.status)) return false;
+  if (isPrimaryAdmin(user) || task.assignee_id === user.id) return true;
   if (isTaskHelper(user, task)) return file ? file.uploaded_by === user.id : true;
   return false;
 }
@@ -4662,6 +4662,11 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
           item.kind === 'delivery' && item.state === 'bound');
         if (!file) throw new RequestError(404, '未找到这份交付文件。');
         if (!canDeleteDeliveryAttachment(user, row, file)) throw new RequestError(403, '你没有权限删除这份交付文件。');
+        if (row.status === '已完成' && !db.attachments.some(item =>
+          item.task_id === id && item.kind === 'delivery' && item.state === 'bound' && item.id !== fileId
+        )) {
+          throw new RequestError(409, '已完成任务需保留至少一份交付文件，请先由任务负责人补传正确文件，再删除这份文件。');
+        }
         file.state = 'deleting';
         row.revision = (row.revision ?? 0) + 1;
         row.updated_at = now();

@@ -598,3 +598,47 @@ test('task assignee can manage helpers excluding same-demand assignees, and help
   records.updateTaskHelpers(alice, { taskId: taskA.id, helper_ids: [] });
   assert.equal(records.taskList(carol).items.some(row => row.id === taskA.id), false);
 });
+
+test('completed tasks allow delivery corrections but always retain a bound delivery', t => {
+  const { records, store } = fixture(t);
+  const shape = template(records, [node('n1', '收样'), node('n2', '维修', ['n1'])]);
+  const [task] = dispatch(records, demand(records), {
+    template_id: shape.id, nodes: nodesFor(shape, [alice, bob])
+  }).tasks;
+  const taskId = task.id;
+  const { startToken } = records.previewTaskPlan(alice, { taskId });
+  records.startTask(alice, { taskId, startToken, plannedHours: 2 });
+  records.updateTaskHelpers(alice, { taskId, helper_ids: [carol.id] });
+  function upload(user, name) {
+    const id = randomUUID();
+    store.update(db => db.attachments.push({
+      id, name, uploaded_by: user.id, state: 'pending', kind: 'delivery', size: 100, created_at: Date.now()
+    }));
+    records.appendTaskAttachments(user, { taskId, kind: 'delivery', files: [{ id, name }] });
+    return id;
+  }
+  const wrong = upload(alice, '错误.pdf');
+  const helper = upload(carol, '协助.pdf');
+  const current = () => store.read().tasks.find(row => row.id === taskId);
+  records.completeTask(alice, { taskId, expectedVersion: current().revision, changes: { result: '完成' }, files: [] });
+  const before = { ...current() };
+  const remove = (user, fileId) => records.deleteTaskAttachment(user, { taskId, fileId });
+  assert.throws(() => remove(carol, wrong), /没有权限/);
+  remove(carol, helper);
+  assert.throws(() => remove(alice, wrong), /补传/);
+  assert.throws(() => remove(dispatcher, wrong), /补传/);
+  const correct = upload(alice, '正确.pdf');
+  remove(alice, wrong);
+  const extra = upload(alice, '重复.pdf');
+  const updated = remove(dispatcher, extra).task;
+  assert.deepEqual(updated.attachments.map(file => file.id), [correct]);
+  assert.deepEqual(current(), { ...before, revision: current().revision, updated_at: current().updated_at });
+  const log = records.listTaskHistory(dispatcher, { taskId }).history[0];
+  assert.equal(log.actor_name, dispatcher.name);
+  assert.match(log.summary, /删除交付文件：重复.pdf/);
+  assert.ok(log.at);
+  store.update(db => {
+    db.tasks.find(row => row.id === taskId).status = '已终止';
+  });
+  assert.throws(() => remove(dispatcher, correct), /没有权限/);
+});

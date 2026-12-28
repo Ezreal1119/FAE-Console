@@ -7980,7 +7980,12 @@ $('#task-upload-history-body').addEventListener('click', async event => {
   const task = getRow('tasks', uploadHistoryTaskId);
   const fileId = button.dataset.uploadDelete;
   const file = task.attachments.find(item => item.id === fileId && item.kind === 'delivery');
-  if (!file || !window.confirm(`确定删除交付文件「${file.name}」？`)) return;
+  if (!file) return;
+  if (task.status === '已完成' && !task.attachments.some(item => item.kind === 'delivery' && item.id && item.id !== fileId)) {
+    window.alert('这是已完成任务的最后一份交付文件。请先由任务负责人补传正确文件，再删除这份文件。');
+    return;
+  }
+  if (!window.confirm(`确定删除交付文件「${file.name}」？`)) return;
   const session = state.user;
   button.disabled = true;
   try {
