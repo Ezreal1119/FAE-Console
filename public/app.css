@@ -1110,3 +1110,5 @@ dialog::backdrop { background: #0f183677; }
 .project-import-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: .82rem; color: var(--ink); }
 .project-name-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .project-mark-tag { font-size: .72rem; padding: 1px 6px; line-height: 1.3; }
+.open-api-prefix { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; color: var(--muted); }
+.open-api-secret-box { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f4f7fb; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86rem; word-break: break-all; user-select: all; color: var(--ink); }

@@ -58,9 +58,11 @@ export function openStore(directory) {
     data = {
       version: 1, users: [], profiles: [], tasks: [], demands: [], sessions: [], attachments: [], shares: [], shareTags: [],
       personalFolders: [],
+      openApiTokens: [],
+      deletedTasks: [],
       demandOptions: { proj: [...defaultProjects], proposer: [], ...structuredClone(defaultTaskOptions) },
       projectPresetsSeeded: true,
-      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1, shareTag: 1, personalFolder: 1 }
+      seq: { user: 1, profile: 1, task: 1, demand: 1, share: 1, shareTag: 1, personalFolder: 1, openApiToken: 1 }
     };
   }
 
@@ -100,7 +102,12 @@ export function openStore(directory) {
     : 0;
   const needsPersonalFolders = !Array.isArray(data.personalFolders) || !Number.isSafeInteger(data.seq?.personalFolder) ||
     data.seq.personalFolder <= maxPersonalFolderId;
-  if (missingOptions.length || needsProjectPresets || needsShares || needsShareTags || needsPersonalFolders) {
+  const maxOpenApiTokenId = Array.isArray(data.openApiTokens)
+    ? data.openApiTokens.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0)
+    : 0;
+  const needsOpenApi = !Array.isArray(data.openApiTokens) || !Array.isArray(data.deletedTasks) ||
+    !Number.isSafeInteger(data.seq?.openApiToken) || data.seq.openApiToken <= maxOpenApiTokenId;
+  if (missingOptions.length || needsProjectPresets || needsShares || needsShareTags || needsPersonalFolders || needsOpenApi) {
     update(db => {
       if (!Array.isArray(db.shares)) db.shares = [];
       const nextShareId = db.shares.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
@@ -112,6 +119,12 @@ export function openStore(directory) {
       const nextPersonalFolderId = db.personalFolders.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
       if (!Number.isSafeInteger(db.seq.personalFolder) || db.seq.personalFolder < nextPersonalFolderId) {
         db.seq.personalFolder = nextPersonalFolderId;
+      }
+      if (!Array.isArray(db.openApiTokens)) db.openApiTokens = [];
+      if (!Array.isArray(db.deletedTasks)) db.deletedTasks = [];
+      const nextOpenApiTokenId = db.openApiTokens.reduce((max, row) => Number.isSafeInteger(row?.id) ? Math.max(max, row.id) : max, 0) + 1;
+      if (!Number.isSafeInteger(db.seq.openApiToken) || db.seq.openApiToken < nextOpenApiTokenId) {
+        db.seq.openApiToken = nextOpenApiTokenId;
       }
       db.demandOptions ??= Object.fromEntries(demandOptionKinds.map(key => {
         const names = db.demands.map(row => typeof row[key] === 'string' ? row[key].trim() : '').filter(Boolean);

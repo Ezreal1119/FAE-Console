@@ -521,6 +521,10 @@ export function openAccounts(store, settings, { guidelinesEnabled = false } = {}
         db.profiles = db.profiles.filter(item => item.owner_id !== user.id);
         db.sessions = db.sessions.filter(item => item.user_id !== user.id);
         db.personalFolders = (db.personalFolders ?? []).filter(folder => folder.owner_id !== user.id);
+        const revokedAt = now();
+        for (const token of db.openApiTokens ?? []) {
+          if (token.user_id === user.id && !token.revoked_at) token.revoked_at = revokedAt;
+        }
         for (const file of db.attachments) {
           if (file.kind === 'personal' && file.uploaded_by === user.id && file.state !== 'deleting') file.state = 'deleting';
         }

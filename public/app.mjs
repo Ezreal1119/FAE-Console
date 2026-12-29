@@ -59,6 +59,7 @@ const state = {
   hiddenTaskFields: new Set(),
   catalog: { teams: [], roles: [] },
   demandCatalog: null, demandCatalogError: '', demandCatalogKind: 'proposer',
+  openApiTokens: null, openApiUsers: [], openApiTokensError: '',
   workflows: null, workflowError: '', workflowDraft: null, workflowSelected: null, workflowPeople: [],
   projectCatalog: null, projectCatalogError: '', projectDetail: null, projectDetailError: '', projectStageTab: null,
   projectCenterTab: 'list', myProjectApplications: null, myProjectApplicationsError: '',
@@ -252,6 +253,9 @@ function showAuth(error = '') {
   state.demandCatalog = null;
   state.demandCatalogError = '';
   state.demandCatalogKind = 'proposer';
+  state.openApiTokens = null;
+  state.openApiUsers = [];
+  state.openApiTokensError = '';
   state.projectCatalog = null;
   state.projectCatalogError = '';
   state.projectDetail = null;
@@ -782,7 +786,12 @@ async function loadPageData({ force = false, partial = false } = {}) {
 async function openPage(force = false) {
   if (!state.user) return;
   void loadBadges(force);
-  if (state.page === 'demandCatalog') return state.demandCatalogKind === 'workflow' ? loadWorkflows(force) : loadDemandCatalog(force);
+  if (state.page === 'demandCatalog') {
+    if (state.demandCatalogKind === 'open_api' && !primaryAdmin()) state.demandCatalogKind = 'proposer';
+    if (state.demandCatalogKind === 'workflow') return loadWorkflows(force);
+    if (state.demandCatalogKind === 'open_api') return loadOpenApiTokens(force);
+    return loadDemandCatalog(force);
+  }
   if (state.page === 'workflowEditor') { render(); return; }
   if (state.page === 'projects') return state.projectCenterTab === 'applications'
     ? loadMyProjectApplications(force) : loadProjects(force);
@@ -1724,22 +1733,162 @@ function toggleTaskSort(button) {
   void loadPageData({ partial: true });
 }
 
+function visibleCatalogTabs() {
+  return primaryAdmin() ? [...catalogTabs, ['open_api', '开放 API 密钥']] : catalogTabs;
+}
+
 function demandCatalogPage() {
+  const tabsList = visibleCatalogTabs();
+  if (!tabsList.some(([key]) => key === state.demandCatalogKind)) state.demandCatalogKind = 'proposer';
   const kind = state.demandCatalogKind;
-  const label = kind === 'workflow' ? '任务模板配置' : catalogLabels[kind];
-  const tabs = catalogTabs.map(([key, title]) =>
+  const label = kind === 'workflow' ? '任务模板配置' : kind === 'open_api' ? '开放 API 密钥' : catalogLabels[kind];
+  const tabs = tabsList.map(([key, title]) =>
     `<button type="button" class="button" data-action="demand-catalog-tab" data-id="${key}" aria-pressed="${key === kind}">${title}</button>`).join('');
-  const header = heading(PAGE_TITLES.demandCatalog, kind === 'workflow'
+  const subtitle = kind === 'workflow'
     ? '配置常用的并行任务模板（可预设默认负责人和预计工时），派发需求时可以直接套用。'
-    : '维护任务与需求表单中的下拉选项。') +
+    : kind === 'open_api'
+      ? '仅超级管理员可签发或吊销只读 Bearer Token，用于外部看板或 Agent 安全接入。'
+      : '维护任务与需求表单中的下拉选项。';
+  const header = heading(PAGE_TITLES.demandCatalog, subtitle) +
     `<div class="catalog-tabs" role="group" aria-label="配置类别">${tabs}</div>`;
   if (kind === 'workflow') return header + workflowPanel();
+  if (kind === 'open_api') return header + openApiTokensPanel();
   if (kind === 'task_status') {
     const rows = ACTIVE_TASK_STATUSES.map(status => `<tr><td>${statusBadge(status)}</td></tr>`).join('');
     return header + panel(label, table([label], rows, '暂无任务状态。'));
   }
   const options = state.demandCatalog ? state.demandCatalog[kind] ?? [] : null;
   return header + catalogOptionsPanel(kind, options, state.demandCatalogError, 'demand-catalog-load');
+}
+
+const openApiStatusLabels = {
+  active: ['done', '启用'],
+  revoked: ['terminated', '已吊销'],
+  expired: ['warn', '已过期'],
+  user_unavailable: ['danger', '账号不可用']
+};
+
+function openApiTokensPanel() {
+  const addButton = action('＋ 新建密钥', 'open-api-token-new', '', 'button primary');
+  if (state.openApiTokens === null) {
+    return panel('开放 API 密钥', state.openApiTokensError
+      ? `<p class="form-error" role="alert">${text(state.openApiTokensError)}</p>` + action('重新加载', 'open-api-tokens-load', '', 'link')
+      : '<p class="empty" role="status">正在加载密钥列表…</p>', addButton);
+  }
+  const formatTime = value => value ? text(dispatchTimeFormat.format(new Date(value))) : '—';
+  const rows = state.openApiTokens.map(token => {
+    const [badgeCls, badgeLabel] = openApiStatusLabels[token.status] ?? ['', token.status];
+    const bound = token.account ? `${token.user_name || ''}（${token.account}）` : (token.user_name || '—');
+    const owners = token.allowed_owner_names?.length ? token.allowed_owner_names.join('、') : '全部可见';
+    const expiry = token.expires_at ? formatTime(token.expires_at) : '永不过期';
+    const revoke = token.status !== 'revoked'
+      ? action('吊销', 'open-api-token-revoke', token.id, 'link danger')
+      : '<span class="muted text-small">—</span>';
+    return `<tr>
+      <td>${text(token.name)}</td>
+      <td><code class="open-api-prefix">${text(token.prefix)}…</code></td>
+      <td>${text(bound)}</td>
+      <td>${text(owners)}</td>
+      <td>${expiry}</td>
+      <td>${formatTime(token.last_used_at)}</td>
+      <td><span class="tag ${badgeCls}">${badgeLabel}</span></td>
+      <td>${revoke}</td>
+    </tr>`;
+  }).join('');
+  return panel('开放 API 密钥（仅只读 tasks:read）',
+    table(['用途名称', '密钥前缀', '绑定账号', '限定负责人', '有效期', '最近调用', '状态', '操作'], rows, '还没有开放 API 密钥。'),
+    addButton);
+}
+
+let openApiTokensLoad;
+async function loadOpenApiTokens(force = false) {
+  if (!primaryAdmin()) return;
+  const session = state.user;
+  state.openApiTokensError = '';
+  if (state.page === 'demandCatalog' && state.demandCatalogKind === 'open_api') render();
+  const pending = request('/api/admin/open-api-tokens', { cache: force ? 'no-store' : 'default' });
+  openApiTokensLoad = pending;
+  try {
+    const result = await pending;
+    if (openApiTokensLoad === pending && session === state.user) {
+      state.openApiTokens = result.tokens ?? [];
+      state.openApiUsers = result.users ?? [];
+    }
+  } catch (error) {
+    if (openApiTokensLoad === pending && session === state.user) state.openApiTokensError = error.message;
+  }
+  if (openApiTokensLoad === pending && session === state.user && state.page === 'demandCatalog' && state.demandCatalogKind === 'open_api') render();
+}
+
+function showOpenApiSecretModal(tokenRow, secret) {
+  const body = `<div class="stack">
+    <p class="muted text-small">密钥仅在本次创建时显示一次，请立即复制并妥善保存。如丢失只能吊销后重新生成。</p>
+    <div class="open-api-secret-box" id="open-api-secret-value" tabindex="0">${text(secret)}</div>
+    ${details([
+      ['用途名称', tokenRow.name],
+      ['绑定账号', `${tokenRow.user_name || ''}（${tokenRow.account || ''}）`],
+      ['权限范围', '只读（tasks:read）'],
+      ['限定负责人', tokenRow.allowed_owner_names?.length ? tokenRow.allowed_owner_names.join('、') : '继承绑定账号的全部可见范围'],
+      ['有效期', tokenRow.expires_at ? dispatchTimeFormat.format(new Date(tokenRow.expires_at)) : '永不过期']
+    ])}
+    <div class="dialog-actions">
+      <button type="button" class="button" data-action="close">我已保存</button>
+      <button type="button" class="button primary" id="open-api-secret-copy">复制密钥</button>
+    </div>
+  </div>`;
+  modal('密钥已创建', '请使用请求头 Authorization: Bearer <密钥> 调用开放 API。', body, false, '', true);
+  dialog.querySelector('#open-api-secret-copy')?.addEventListener('click', async () => {
+    const copied = await navigator.clipboard?.writeText(secret).then(() => true, () => false);
+    if (!copied) {
+      const input = document.createElement('textarea');
+      input.className = 'clipboard-copy-source';
+      input.value = secret;
+      input.readOnly = true;
+      dialog.appendChild(input);
+      input.select();
+      try { document.execCommand('copy'); } catch {}
+      input.remove();
+    }
+    toast('已复制 API 密钥。');
+  });
+}
+
+async function openApiTokenCreateForm() {
+  if (!primaryAdmin()) return;
+  if (!state.openApiUsers.length) await loadOpenApiTokens(true);
+  if (!state.openApiUsers.length) {
+    toast(state.openApiTokensError || '暂无可绑定的成员账号。');
+    return;
+  }
+  const userOptions = state.openApiUsers.map(user =>
+    `<option value="${text(user.id)}">${text(user.name)} · ${text(user.account)}${user.team ? ' · ' + text(user.team) : ''} · ${text(user.role)}</option>`).join('');
+  const expiryOptions = [
+    ['90', '90 天'],
+    ['180', '180 天'],
+    ['365', '365 天（推荐）'],
+    ['', '永不过期']
+  ].map(([val, label]) => `<option value="${val}"${val === '365' ? ' selected' : ''}>${label}</option>`).join('');
+  const fields = field('用途名称（必填）', 'name', '', 'maxlength="80" placeholder="例如：李椋涛桌面看板" required') +
+    `<label>绑定成员账号（必选）<select name="userId" required>${userOptions}</select></label>` +
+    `<label>限定可查负责人（选填）<textarea name="allowedOwnerNames" rows="2" maxlength="500" placeholder="留空则继承绑定账号的可见范围；填写多名时用逗号、顿号或换行分隔，例如：陈泽浩, 方瑶, 李椋涛"></textarea></label>` +
+    `<label>有效期<select name="expiresDays">${expiryOptions}</select></label>` +
+    '<p class="muted text-small" style="margin:0;">权限固定为只读（<code>tasks:read</code>），不可通过开放 API 修改、完成或删除任何业务数据。</p>';
+  modalForm('新建开放 API 密钥', '密钥明文仅展示一次，服务端仅保存 SHA-256 哈希。', fields, async values => {
+    const result = await post('/api/admin/open-api-tokens/create', {
+      name: values.name,
+      userId: Number(values.userId),
+      allowedOwnerNames: values.allowedOwnerNames || '',
+      expiresDays: values.expiresDays === '' ? null : Number(values.expiresDays)
+    });
+    if (Array.isArray(state.openApiTokens)) {
+      state.openApiTokens = [result.token, ...state.openApiTokens];
+      if (state.page === 'demandCatalog' && state.demandCatalogKind === 'open_api') render();
+    } else {
+      void loadOpenApiTokens(true);
+    }
+    showOpenApiSecretModal(result.token, result.secret);
+    return false;
+  }, { submit: '生成密钥' });
 }
 
 function catalogOptionsPanel(kind, options, error, retry) {
@@ -7492,11 +7641,24 @@ const actions = {
   'project-remove': projectDeleteForm,
   'demand-catalog-load': loadDemandCatalog,
   'demand-catalog-tab': kind => {
-    if (!catalogTabs.some(([key]) => key === kind)) return;
+    if (!visibleCatalogTabs().some(([key]) => key === kind)) return;
     state.demandCatalogKind = kind;
     render();
     if (kind === 'workflow') void loadWorkflows();
+    if (kind === 'open_api') void loadOpenApiTokens();
     content.querySelector('.catalog-tabs [aria-pressed="true"]')?.focus();
+  },
+  'open-api-tokens-load': () => loadOpenApiTokens(true),
+  'open-api-token-new': () => openApiTokenCreateForm(),
+  'open-api-token-revoke': id => {
+    const row = (state.openApiTokens ?? []).find(item => same(item.id, id));
+    if (!row) return;
+    confirmDelete('吊销开放 API 密钥', `确定吊销「${row.name}」（${row.prefix}…）？吊销后使用该密钥的外部看板或 Agent 将立即收到 401 错误。`, async () => {
+      const result = await post('/api/admin/open-api-tokens/revoke', { tokenId: row.id });
+      state.openApiTokens = (state.openApiTokens ?? []).map(item => same(item.id, row.id) ? result.token : item);
+      render();
+      toast('API 密钥已吊销。');
+    });
   },
   'workflow-load': () => loadWorkflows(true),
   'workflow-new': () => {
@@ -7702,6 +7864,10 @@ async function applyUserSessionSwitch(result, targetUserId) {
   state.taskExtensions = [];
   state.demandCatalog = null;
   state.demandCatalogError = '';
+  state.openApiTokens = null;
+  state.openApiUsers = [];
+  state.openApiTokensError = '';
+  if (state.demandCatalogKind === 'open_api' && !primaryAdmin()) state.demandCatalogKind = 'proposer';
   state.workflows = null;
   state.workflowError = '';
   state.workflowDraft = null;

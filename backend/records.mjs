@@ -2971,6 +2971,16 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
             }
             const [row] = list.splice(index, 1);
             if (table === 'tasks') {
+              if (row.code) {
+                if (!Array.isArray(db.deletedTasks)) db.deletedTasks = [];
+                db.deletedTasks.push({
+                  code: row.code,
+                  owner_name: taskOwnerName(db, row) ?? null,
+                  assignee_id: row.assignee_id ?? null,
+                  deleted_at: now()
+                });
+                if (db.deletedTasks.length > 2000) db.deletedTasks = db.deletedTasks.slice(-2000);
+              }
               delete db.taskComments?.[row.id];
               delete db.taskHistory?.[row.id];
               delete db.taskExceptions?.[row.id];
@@ -5501,6 +5511,185 @@ export function openRecords(store, { recordTaskChange, cleanupAttachments, enque
         return row;
       });
       return { share: publicShare(store.read(), user, share, { detail: true }) };
+    },
+
+    openApiTasks(user, params = {}, constraints = {}) {
+      const parseList = (value, maxItems = 200) => {
+        if (value == null || value === '') return [];
+        const raw = Array.isArray(value) ? value : String(value).split(',');
+        const items = [...new Set(raw.map(item => String(item ?? '').trim()).filter(Boolean))];
+        if (items.length > maxItems) throw new RequestError(400, `筛选列表最多支持 ${maxItems} 项。`);
+        return items;
+      };
+      const parsePositiveInt = (value, fallback, min, max, label) => {
+        if (value == null || value === '') return fallback;
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+          throw new RequestError(400, `${label}须为 ${min} 到 ${max} 之间的整数。`);
+        }
+        return parsed;
+      };
+
+      const ownerNames = parseList(params.owner_names, 100);
+      const statusList = parseList(params.status, 50);
+      const excludeCodes = new Set(parseList(params.exclude_codes, 2000));
+      const page = parsePositiveInt(params.page, 1, 1, 100000, 'page ');
+      const pageSize = parsePositiveInt(params.page_size, 100, 1, 500, 'page_size ');
+
+      let updatedAfterMs = null;
+      if (params.updated_after != null && String(params.updated_after).trim() !== '') {
+        const parsed = Date.parse(String(params.updated_after).trim());
+        if (!Number.isFinite(parsed)) {
+          throw new RequestError(400, 'updated_after 须为有效的 ISO 时间格式。');
+        }
+        updatedAfterMs = parsed;
+      }
+
+      const allowedOwners = Array.isArray(constraints.allowedOwnerNames) && constraints.allowedOwnerNames.length
+        ? new Set(constraints.allowedOwnerNames.map(item => String(item ?? '').trim()).filter(Boolean))
+        : null;
+      const requestedOwners = ownerNames.length ? new Set(ownerNames) : null;
+      const requestedStatuses = statusList.length ? new Set(statusList) : null;
+
+      const db = store.read();
+      const index = readIndex(db);
+      const existingCodes = new Set();
+      const matched = [];
+      for (const task of db.tasks) {
+        if (task.code) existingCodes.add(task.code);
+        if (!readableTask(db, user, task)) continue;
+        const ownerName = taskOwnerName(db, task) ?? null;
+        if (allowedOwners && !allowedOwners.has(ownerName)) continue;
+        if (requestedOwners && !requestedOwners.has(ownerName)) continue;
+        if (requestedStatuses && !requestedStatuses.has(task.status)) continue;
+        if (task.code && excludeCodes.has(task.code)) continue;
+        const effectiveUpdatedAt = task.updated_at || task.completed_at || task.terminated_at ||
+          task.started_at || task.created_at || null;
+        const updatedMs = effectiveUpdatedAt ? Date.parse(effectiveUpdatedAt) : NaN;
+        if (updatedAfterMs !== null && (!Number.isFinite(updatedMs) || updatedMs <= updatedAfterMs)) continue;
+        matched.push({ task, ownerName, effectiveUpdatedAt, updatedMs: Number.isFinite(updatedMs) ? updatedMs : -Infinity });
+      }
+
+      matched.sort((a, b) => {
+        if (a.updatedMs !== b.updatedMs) return b.updatedMs - a.updatedMs;
+        return (b.task.id ?? 0) - (a.task.id ?? 0);
+      });
+
+      const total = matched.length;
+      const offset = (page - 1) * pageSize;
+      const slice = matched.slice(offset, offset + pageSize);
+      const items = slice.map(({ task, ownerName, effectiveUpdatedAt }) => {
+        const demand = index.demands.get(task.demand_id) ?? null;
+        const files = taskAttachments(db, task, index);
+        const pub = publicTask(db, user, task, demand, files);
+        const activeException = activeTaskException(db, task.id);
+        return {
+          id: task.id,
+          code: task.code ?? null,
+          proj: pub.proj ?? null,
+          project_stage: pub.project_stage ?? null,
+          device_type: pub.device_type ?? null,
+          task_kind: pub.task_kind ?? null,
+          status: pub.status ?? null,
+          pri: pub.pri ?? null,
+          desc: pub.desc ?? null,
+          owner_name: ownerName,
+          started_at: pub.started_at ?? null,
+          planned_due_at: pub.planned_due_at ?? null,
+          completed_at: pub.completed_at ?? null,
+          end_time: pub.end_time ?? null,
+          terminated_at: pub.terminated_at ?? null,
+          created_at: pub.created_at ?? null,
+          updated_at: effectiveUpdatedAt,
+          planned_hours: pub.planned_hours ?? null,
+          estimated_hours: pub.estimated_hours ?? null,
+          result: pub.result ?? null,
+          version: task.revision ?? 0,
+          is_overdue: Boolean(pub.is_overdue),
+          overdue_ms: Number(pub.overdue_ms) || 0,
+          exception_frozen: Boolean(activeException),
+          exception_active: activeException ? {
+            started_at: activeException.started_at ?? null,
+            note: activeException.reason ?? null
+          } : null,
+          exception_frozen_ms: Number(pub.exception_frozen_ms) || 0,
+          exception_count: Number(pub.exception_count) || 0,
+          has_delivery_files: files.some(file => file.kind === 'delivery'),
+          is_deleted: false,
+          deleted_at: null
+        };
+      });
+
+      const deletedCodes = [];
+      if (updatedAfterMs !== null) {
+        const seen = new Set();
+        const canSeeAll = canViewAllTasks(user);
+        for (const entry of db.deletedTasks ?? []) {
+          if (!entry?.code || existingCodes.has(entry.code) || seen.has(entry.code)) continue;
+          const deletedMs = Date.parse(entry.deleted_at);
+          if (!Number.isFinite(deletedMs) || deletedMs <= updatedAfterMs) continue;
+          if (!canSeeAll && entry.assignee_id !== user.id) continue;
+          if (allowedOwners && !allowedOwners.has(entry.owner_name)) continue;
+          if (requestedOwners && !requestedOwners.has(entry.owner_name)) continue;
+          if (excludeCodes.has(entry.code)) continue;
+          seen.add(entry.code);
+          deletedCodes.push(entry.code);
+        }
+      }
+
+      return {
+        total,
+        page,
+        page_size: pageSize,
+        has_more: offset + slice.length < total,
+        deleted_codes: deletedCodes,
+        items
+      };
+    },
+
+    openApiWorkload(user, params = {}, constraints = {}) {
+      const parseList = (value, maxItems = 100) => {
+        if (value == null || value === '') return [];
+        const raw = Array.isArray(value) ? value : String(value).split(',');
+        const items = [...new Set(raw.map(item => String(item ?? '').trim()).filter(Boolean))];
+        if (items.length > maxItems) throw new RequestError(400, `筛选列表最多支持 ${maxItems} 项。`);
+        return items;
+      };
+      const ownerNames = parseList(params.owner_names, 100);
+      const allowedOwners = Array.isArray(constraints.allowedOwnerNames) && constraints.allowedOwnerNames.length
+        ? new Set(constraints.allowedOwnerNames.map(item => String(item ?? '').trim()).filter(Boolean))
+        : null;
+      const requestedOwners = ownerNames.length ? new Set(ownerNames) : null;
+
+      const db = store.read();
+      const index = readIndex(db);
+      const unassigned = groupByKey(db.tasks.filter(task => task.assignee_id == null), task => task.owner_name);
+      const at = Date.now();
+      const items = [];
+      for (const profile of db.profiles) {
+        if (profile.owner_id !== user.id && ((!canManagePeople(user) && !canViewAllTasks(user)) || index.users.get(profile.owner_id)?.primary_admin)) continue;
+        const ownerName = profile.display_name ?? null;
+        if (allowedOwners && !allowedOwners.has(ownerName)) continue;
+        if (requestedOwners && !requestedOwners.has(ownerName)) continue;
+        const assigned = [...(index.tasksByAssignee.get(profile.owner_id) ?? []), ...(unassigned.get(profile.display_name) ?? [])]
+          .filter(task => visibleTask(user, task));
+        const active = assigned.filter(task => !isClosedTask(task) && task.status !== blockedTaskStatus);
+        const completedCount = assigned.filter(task => task.status === '已完成').length;
+        const overdueCount = active.filter(task => calculateTaskOverdue({
+          ...task,
+          exception_active: activeTaskException(db, task.id)
+        }, at).is_overdue).length;
+        items.push({
+          owner_name: ownerName,
+          emp_no: profile.emp_no ?? null,
+          team: profile.team ?? null,
+          active_count: active.length,
+          active_hours: roundHours(active.reduce((sum, task) => sum + (Number(task.planned_hours ?? task.estimated_hours ?? task.hours) || 0), 0)),
+          completed_count: completedCount,
+          overdue_count: overdueCount
+        });
+      }
+      return { items };
     }
   };
 }

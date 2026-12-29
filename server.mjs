@@ -10,6 +10,7 @@ import {
 } from './backend/accounts.mjs';
 import { loadAiHelp } from './backend/ai-help.mjs';
 import { openAttachments } from './backend/attachments.mjs';
+import { openOpenApi } from './backend/open-api.mjs';
 import { openPersonalFiles } from './backend/personal-files.mjs';
 import { MEMBER_IMPORT_LIMIT_BYTES, readMemberWorkbook } from './backend/member-import.mjs';
 import { PROJECT_IMPORT_LIMIT_BYTES, buildProjectExportWorkbook, readProjectWorkbook } from './backend/project-import.mjs';
@@ -63,6 +64,7 @@ const records = openRecords(store, {
   ...openWecomNotifications(store, process.env.WECOM_GROUP_WEBHOOK_URL), cleanupAttachments: attachments.cleanup,
   enqueueDirectMessage: direct?.enqueue
 });
+const openApi = openOpenApi(store, records);
 records.processAutoPlans();
 records.processScheduleReminders();
 setInterval(() => {
@@ -101,6 +103,7 @@ const apiRoutes = new Map([
   ['/api/projects', 'GET'], ['/api/projects/detail', 'GET'],
   ['/api/projects/my-applications', 'GET'],
   ['/api/admin/member-role', 'POST'], ['/api/admin/member-permissions', 'POST'], ['/api/admin/projects', 'GET'], ['/api/admin/projects/change', 'POST'],
+  ['/api/admin/open-api-tokens', 'GET'], ['/api/admin/open-api-tokens/create', 'POST'], ['/api/admin/open-api-tokens/revoke', 'POST'],
   ['/api/admin/projects/export-template', 'GET'], ['/api/admin/projects/import-preview', 'POST'], ['/api/admin/projects/import-apply', 'POST'],
   ['/api/admin/projects/detail', 'GET'], ['/api/admin/projects/requirements/change', 'POST'],
   ['/api/admin/projects/requirements/push', 'POST'],
@@ -231,7 +234,9 @@ function checkAdminRoutePermission(path, user) {
   if (!path.startsWith('/api/admin/')) return;
   if (path === '/api/admin/member-role' || path === '/api/admin/member-permissions' ||
       path === '/api/admin/projects/export-template' || path === '/api/admin/projects/import-preview' ||
-      path === '/api/admin/projects/import-apply') {
+      path === '/api/admin/projects/import-apply' ||
+      path === '/api/admin/open-api-tokens' || path === '/api/admin/open-api-tokens/create' ||
+      path === '/api/admin/open-api-tokens/revoke') {
     if (!isPrimaryAdmin(user)) throw new RequestError(403, '仅超级管理员可以执行此操作。');
     return;
   }
@@ -331,6 +336,9 @@ function privateApi(url, session, body) {
     case '/api/admin/member-wecom': return accounts.setWecomUserId(session.user, body);
     case '/api/admin/member-role': return accounts.setAdminRole(session.user, body);
     case '/api/admin/member-permissions': return accounts.setPermissions(session.user, body);
+    case '/api/admin/open-api-tokens': return openApi.listTokens(session.user);
+    case '/api/admin/open-api-tokens/create': return openApi.createToken(session.user, body);
+    case '/api/admin/open-api-tokens/revoke': return openApi.revokeToken(session.user, body);
     case '/api/projects':
     case '/api/admin/projects': return records.projectCatalog();
     case '/api/projects/my-applications': return records.listMyProjectApplications(session.user, url.searchParams.get('id'));
@@ -539,6 +547,24 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Content-Length': content.length });
       return res.end(req.method === 'HEAD' ? undefined : content);
     }
+    if (path.startsWith('/api/open/v1/')) {
+      if (req.method !== 'GET') throw new RequestError(405, '开放 API 仅支持只读 GET 请求。');
+      if (path === '/api/open/v1/health') {
+        return sendJson(res, 200, { ok: true, ...openApi.health() });
+      }
+      const auth = openApi.authenticate(req, clientAddress(req));
+      const params = Object.fromEntries(url.searchParams);
+      if (path === '/api/open/v1/me') {
+        return sendJson(res, 200, { ok: true, ...openApi.me(auth) });
+      }
+      if (path === '/api/open/v1/tasks') {
+        return sendJson(res, 200, { ok: true, ...openApi.tasks(auth, params) });
+      }
+      if (path === '/api/open/v1/workload') {
+        return sendJson(res, 200, { ok: true, ...openApi.workload(auth, params) });
+      }
+      throw new RequestError(404, '开放 API 接口不存在。');
+    }
     const attachmentRoute = path.match(/^\/api\/attachments\/(\d+)(?:\/([a-f0-9-]{36}))?$/);
     const demandAttachmentRoute = path.match(/^\/api\/demand-attachments\/(\d+)\/([a-f0-9-]{36})$/);
     const projectAttachmentRoute = path.match(/^\/api\/(?:admin\/)?project-attachments\/([a-f0-9-]{36})$/);
@@ -557,8 +583,13 @@ const server = createServer(async (req, res) => {
     const status = known ? error.status : 500;
     const message = known ? error.message : '服务暂时不可用，请稍后再试。';
     if (!known) console.error('请求处理失败：', error.code || error.message);
-    const clearCookie = status === 401 && !['/api/login', '/api/register'].includes(req.url);
-    sendJson(res, status, { ok: false, error: message, message }, clearCookie ? { 'Set-Cookie': sessionHeader() } : {});
+    const isOpenApiPath = String(req.url || '').startsWith('/api/open/v1/');
+    const clearCookie = status === 401 && !isOpenApiPath && !['/api/login', '/api/register'].includes(req.url);
+    const headers = {
+      ...(clearCookie ? { 'Set-Cookie': sessionHeader() } : {}),
+      ...(error?.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {})
+    };
+    sendJson(res, status, { ok: false, error: message, message }, headers);
   }
 });
 
